@@ -1,0 +1,44 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import type { AppConfig } from '../config.js';
+import type Database from 'better-sqlite3-multiple-ciphers';
+import { createAuthMiddleware } from '../middleware/auth.js';
+import { asyncHandler } from '../middleware/error.js';
+import { validate } from '../middleware/validate.js';
+import type { AuditService } from '../services/auditService.js';
+import type { GpioProvider, LedMode } from '../services/gpio/index.js';
+
+const GPIO_ROLES = ['superadmin', 'admin', 'healthworker'];
+
+const modeSchema = z.object({ mode: z.enum(['off', 'ir', 'white'] as const satisfies readonly LedMode[]) });
+const intensitySchema = z.object({ percent: z.number().min(0).max(100) });
+
+export function createGpioRouter(
+  db: Database.Database,
+  config: AppConfig,
+  gpio: GpioProvider,
+  audit: AuditService,
+): Router {
+  const router = Router();
+  const { requireRole } = createAuthMiddleware(db, config);
+
+  router.get('/status', requireRole(...GPIO_ROLES), asyncHandler(async (_req, res) => {
+    res.json(await gpio.getStatus());
+  }));
+
+  router.post('/mode', requireRole(...GPIO_ROLES), validate(modeSchema), asyncHandler(async (req, res) => {
+    const { mode } = req.body as z.infer<typeof modeSchema>;
+    await gpio.setMode(mode);
+    audit.log({ actorId: req.user!.id, action: 'gpio.mode_changed', entityType: 'gpio', details: { mode } });
+    res.json({ mode });
+  }));
+
+  router.post('/intensity', requireRole(...GPIO_ROLES), validate(intensitySchema), asyncHandler(async (req, res) => {
+    const { percent } = req.body as z.infer<typeof intensitySchema>;
+    await gpio.setIntensity(percent);
+    audit.log({ actorId: req.user!.id, action: 'gpio.intensity_changed', entityType: 'gpio', details: { percent } });
+    res.json({ percent });
+  }));
+
+  return router;
+}

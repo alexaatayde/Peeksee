@@ -1,0 +1,113 @@
+import { expect, test } from '@playwright/test';
+import fs from 'node:fs';
+import path from 'node:path';
+
+/**
+ * Phase 2 checks: patient list + registration screenshots at the three
+ * viewports, and the full walk-in workflow (create patient → verify →
+ * screening session → IR/white LED sequence → capture → finish).
+ */
+
+const SHOTS_DIR = path.resolve(process.cwd(), 'docs', 'screenshots', 'phase2');
+fs.mkdirSync(SHOTS_DIR, { recursive: true });
+
+const VIEWPORTS = [
+  { name: '1366x768', width: 1366, height: 768 },
+  { name: '1024x600', width: 1024, height: 600 },
+  { name: '390x844', width: 390, height: 844 },
+];
+
+const HEALTHWORKER = { email: 'hw@peeksee.local', password: 'dev-hw-password' };
+
+async function login(page: import('@playwright/test').Page) {
+  await page.goto('/login/healthworker');
+  await page.getByLabel(/Email address/).fill(HEALTHWORKER.email);
+  await page.getByLabel(/^Password/).fill(HEALTHWORKER.password);
+  await page.getByRole('button', { name: /Sign In/i }).click();
+  await expect(page).toHaveURL(/\/dashboard/);
+}
+
+test.describe('Phase 2 viewport pass', () => {
+  for (const vp of VIEWPORTS) {
+    test.describe(`viewport ${vp.name}`, () => {
+      test.use({ viewport: { width: vp.width, height: vp.height } });
+
+      test('patient list', async ({ page }) => {
+        await login(page);
+        await page.goto('/patients');
+        await expect(page.getByText('Peter Parker', { exact: false }).first()).toBeVisible();
+        await page.screenshot({ path: path.join(SHOTS_DIR, `patients-${vp.name}.png`), fullPage: true });
+      });
+
+      test('patient registration (sign-up)', async ({ page }) => {
+        await page.goto('/register/patient');
+        await expect(page.getByRole('heading', { name: 'Patient Registration' })).toBeVisible();
+        await page.screenshot({ path: path.join(SHOTS_DIR, `registration-${vp.name}.png`), fullPage: true });
+      });
+
+      test('walk-in patient form', async ({ page }) => {
+        await login(page);
+        await page.goto('/patients/new');
+        await expect(page.getByRole('heading', { name: 'New Patient' })).toBeVisible();
+        await page.screenshot({ path: path.join(SHOTS_DIR, `patient-new-${vp.name}.png`), fullPage: true });
+      });
+    });
+  }
+
+  test('walk-in workflow: create → verify → screening → LED sequence → capture → finish', async ({ page }) => {
+    test.setTimeout(120_000);
+    await login(page);
+
+    // 1. Create a walk-in patient (unique name per run — leftovers from
+    //    earlier runs stay in the dev DB).
+    const patientName = `Walk In ${Date.now() % 100000}`;
+    await page.goto('/patients/new');
+    await page.getByLabel(/Full Name/).fill(patientName);
+    await page.getByLabel(/Date of Birth/).fill('1962-07-14');
+    await page.getByLabel(/^Gender/).selectOption('female');
+    await page.getByLabel(/Phone Number/).fill('+63 900 111 2222');
+    await page.getByRole('button', { name: /Create Patient/i }).click();
+    await expect(page).toHaveURL(/\/patients\/\d+/);
+    await expect(page.getByText('Not issued yet')).toBeVisible();
+
+    // 2. Verify as admin (issue the Patient ID). The new login replaces the
+    //    httpOnly session cookie, so no explicit logout is needed.
+    await page.goto('/login/admin');
+    await page.getByLabel(/Email address/).fill('admin@peeksee.local');
+    await page.getByLabel(/^Password/).fill('dev-admin-password');
+    await page.getByRole('button', { name: /Sign In/i }).click();
+    await expect(page).toHaveURL(/\/dashboard/);
+    await page.goto('/patients?status=pending');
+    await page.getByPlaceholder(/Search Patients/).fill(patientName);
+    await expect(page.getByText(patientName, { exact: false }).first()).toBeVisible();
+    await page.getByRole('button', { name: /View Patient Record/i }).first().click();
+    await expect(page.getByText('Patient ID: Not issued yet')).toBeVisible();
+    await page.getByRole('button', { name: /Verify & Issue Patient ID/i }).click();
+    await page.getByRole('button', { name: /Confirm & Issue Patient ID/i }).click();
+    await expect(page.getByText(/P\d{3}/)).toBeVisible();
+
+    // 3. Start a screening session as the healthworker.
+    await login(page);
+    await page.goto('/patients');
+    await page.getByPlaceholder(/Search Patients/).fill(patientName);
+    await page.getByRole('button', { name: /View Patient Record/i }).first().click();
+    await page.getByRole('link', { name: /Start Screening/i }).click();
+    await expect(page.getByText('Choose Eye')).toBeVisible();
+    await page.getByRole('button', { name: /Scan Right Eye/i }).click();
+    await page.getByRole('button', { name: /Start Session/i }).click();
+    await expect(page).toHaveURL(/\/screenings\/\d+/);
+
+    // 4. LED sequence: IR for alignment, then white for capture.
+    await expect(page.getByRole('timer')).toBeVisible();
+    await page.getByRole('button', { name: /IR Alignment/i }).click();
+    await expect(page.getByText(/Active · mock/)).toBeVisible();
+    await page.getByRole('button', { name: /Capture Right Eye/i }).click();
+    await expect(page.getByText(/OS/i).first()).toBeVisible();
+
+    // 5. Finish the session.
+    await page.getByRole('button', { name: /Finish Session/i }).click();
+    await page.getByRole('button', { name: 'Finish', exact: true }).click();
+    await expect(page).toHaveURL(/\/patients\/\d+/);
+    await page.screenshot({ path: path.join(SHOTS_DIR, 'workflow-finished.png'), fullPage: true });
+  });
+});

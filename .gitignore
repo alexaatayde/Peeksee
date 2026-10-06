@@ -1,0 +1,16 @@
+node_modules/
+dist/
+*.local
+.env
+!.env.example
+data/
+*.log
+.DS_Store
+.vite/
+playwright-report/
+test-results/
+__pycache__/
+.venv/
+*.pyc
+models/*.onnx
+sidecar/models/

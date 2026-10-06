@@ -1,0 +1,217 @@
+<!DOCTYPE html><html lang="en" style="width: 1280px; height: 1024px; overflow: hidden; position: relative;"><head>
+<meta charset="utf-8">
+<meta content="width=device-width, initial-scale=1.0" name="viewport">
+<title>Peeksee - Activity Logs</title>
+<!-- Tailwind CSS v3 with Plugins -->
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            brand: {
+              50: '#f0f7ff',
+              100: '#e0effe',
+              500: '#257fd6',
+              600: '#1a64b2',
+              700: '#185699', /* Main Peeksee Cobalt */
+              800: '#13457a',
+              900: '#0f3863',
+            },
+            canvas: '#f4f7fb'
+          },
+          fontFamily: {
+            sans: ['"Inter"', 'system-ui', '-apple-system', 'sans-serif']
+          }
+        }
+      }
+    }
+  </script>
+<!-- Google Fonts -->
+<link href="https://fonts.googleapis.com" rel="preconnect">
+<link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+<style data-purpose="custom-scrollbars">
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #f1f5f9;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #cbd5e1;
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #94a3b8;
+    }
+  </style>
+</head>
+<body class="bg-canvas text-slate-800 font-sans antialiased min-h-screen flex flex-col selection:bg-brand-100 selection:text-brand-900">
+<!-- BEGIN: RootLayout -->
+<div class="flex h-screen overflow-hidden">
+<!-- BEGIN: LeftSidebar -->
+<aside class="bg-white border-r border-slate-200/80 flex flex-col justify-between shrink-0 shadow-[2px_0_12px_rgba(0,0,0,0.02)] z-20 w-56" data-purpose="left-navigation-sidebar"><div><!-- Brand Logo Header --><div class="px-4 py-5 border-b border-slate-100 flex items-center gap-2.5"><div class="w-8 h-8 rounded-xl bg-gradient-to-tr from-sky-600 to-cyan-400 flex items-center justify-center text-white shadow-md shadow-sky-500/20 shrink-0"><svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" viewBox="0 0 24 24"><path d="M12 2L2 12l10 10 10-12L12 2z"></path><circle cx="12" cy="12" r="3"></circle></svg></div><div class="min-w-0 flex-1"><h1 class="text-base font-bold tracking-tight text-slate-900 leading-none truncate">Peeksee</h1><span class="text-[9px] font-semibold uppercase text-sky-600 tracking-wider truncate block mt-0.5">EYE AI</span></div></div><!-- Navigation Menu --><nav aria-label="Main Navigation" class="mt-4 px-2 space-y-1"><a class="flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition-all group font-medium text-sm truncate" href="#"><svg class="w-4 h-4 text-slate-400 group-hover:text-slate-700 transition shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"></path></svg><span class="truncate">Dashboard</span></a><a class="flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition-all group font-medium text-sm truncate" href="#"><svg class="w-4 h-4 text-slate-400 group-hover:text-slate-700 transition shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"></path></svg><span class="truncate">Patient Reports</span></a><a class="flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition-all group font-medium text-sm truncate" href="#"><svg class="w-4 h-4 text-slate-400 group-hover:text-slate-700 transition shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"></path></svg><span class="truncate">Appointments</span></a><a class="relative flex items-center justify-between px-3 py-2.5 rounded-xl font-semibold text-sm overflow-hidden truncate transition-all shadow-sm" style="background-color: rgb(24, 86, 153); color: rgb(255, 255, 255); border: 1px solid rgb(21, 76, 132);" href="#"><div class="flex items-center gap-2.5 truncate"><svg class="w-4 h-4 shrink-0 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"></path></svg><span class="truncate">Activity Logs</span></div><span class="w-2 h-2 rounded-full bg-white/90 shadow-sm animate-pulse shrink-0"></span></a><a class="flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition-all group font-medium text-sm truncate" href="#"><svg class="w-4 h-4 text-slate-400 group-hover:text-slate-700 transition shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"></path><circle cx="12" cy="12" r="3"></circle></svg><span class="truncate">Settings</span></a></nav></div><!-- User Profile Card & Quick Actions Popover Area --><div class="p-3 border-t border-slate-200/80 bg-white shrink-0 mt-auto"><div class="flex items-center justify-between gap-2"><div class="flex items-center gap-2 min-w-0"><div class="relative shrink-0"><div class="w-8 h-8 rounded-full bg-gradient-to-tr from-sky-200 to-indigo-100 flex items-center justify-center font-bold text-sky-800 text-xs ring-1 ring-white shadow-inner" style="background: linear-gradient(135deg, rgb(227, 239, 250) 0%, rgb(212, 231, 248) 100%); color: rgb(24, 86, 153);">JG</div><span class="absolute bottom-0 right-0 w-2 h-2 bg-emerald-500 rounded-full ring-1 ring-white"></span></div><div class="min-w-0 flex-1"><p class="text-xs font-semibold text-slate-800 truncate leading-tight">Jean Grey</p><p class="text-[10px] text-slate-400 truncate leading-tight mt-0.5">Admin</p></div></div><button aria-label="Log out" class="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-slate-100 transition shrink-0" title="Log out" type="button"><svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path><polyline points="16 17 21 12 16 7"></polyline><line x1="21" x2="9" y1="12" y2="12"></line></svg></button></div></div></aside>
+<!-- END: LeftSidebar -->
+<!-- BEGIN: MainContentArea -->
+<div class="flex-1 flex flex-col min-w-0 overflow-hidden">
+<!-- BEGIN: TopHeader -->
+<header class="h-16 bg-white border-b border-slate-200/80 px-8 flex items-center justify-between shrink-0 z-10" data-purpose="top-navigation-bar">
+<!-- Breadcrumb -->
+<nav aria-label="Breadcrumb" class="flex items-center space-x-2 text-xs font-medium text-slate-400">
+<a class="hover:text-slate-600 transition" href="#">Dashboard</a>
+<svg class="w-3.5 h-3.5 text-slate-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+<path d="M9 5l7 7-7 7" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"></path>
+</svg>
+<span class="text-slate-800 font-semibold">Activity Logs</span>
+</nav>
+<!-- Global Search Bar in Header -->
+
+<!-- Top Right: Notification Bell Badge + How To? -->
+<div class="flex items-center gap-3">
+<button aria-label="Notifications" class="relative w-8 h-8 rounded-full text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition shadow-sm border border-slate-200/80 flex items-center justify-center bg-white" type="button">
+<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+<path d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"></path>
+</svg>
+<span class="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 text-white text-[10px] font-bold rounded-full flex items-center justify-center ring-2 ring-white leading-none bg-brand-700">5</span>
+</button>
+<button aria-label="Help" class="w-8 h-8 rounded-full text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition shadow-sm border border-slate-200/80 flex items-center justify-center bg-white" title="Help" type="button"><svg class="w-4 h-4 text-brand-700" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093m0 3h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"></path></svg></button>
+</div>
+</header>
+<!-- END: TopHeader -->
+<!-- BEGIN: MainContentWorkspace -->
+<main class="flex-1 overflow-y-auto p-8 space-y-6" data-purpose="activity-logs-workspace">
+<!-- Controls Bar: Search & Filter Trigger -->
+<div class="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4" data-purpose="search-filter-toolbar">
+<!-- Search Input Bar with Filter Button -->
+<div class="flex items-center gap-3 w-full max-w-xl relative">
+<div class="relative flex-1">
+<div class="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
+<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+<circle cx="11" cy="11" r="8" stroke-width="2"></circle>
+<line stroke-linecap="round" stroke-width="2" x1="21" x2="16.65" y1="21" y2="16.65"></line>
+</svg>
+</div>
+<input class="w-full pl-10 pr-12 py-2.5 bg-white border border-slate-300 rounded-xl text-sm placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-brand-700/20 focus:border-brand-700 shadow-sm transition" placeholder="Search Patients, actions, or details..." type="text">
+<span class="absolute inset-y-0 right-0 pr-3 flex items-center pointer-events-none">
+<kbd class="px-1.5 py-0.5 text-[10px] font-semibold text-slate-400 bg-slate-100 border border-slate-300 rounded">⌘K</kbd>
+</span>
+</div>
+<!-- Filter Button with Interactive Dropdown Container -->
+<div class="relative" data-purpose="filter-dropdown-container">
+<button aria-expanded="false" aria-haspopup="true" class="p-2.5 bg-white border border-slate-300 hover:border-brand-700 hover:bg-brand-50/50 rounded-xl text-slate-600 hover:text-brand-700 shadow-sm transition-colors flex items-center justify-center group" id="filterButton" title="Filter &amp; Sort" type="button">
+<!-- Filter Funnel Icon matching sketch -->
+<svg class="w-5 h-5 text-slate-600 group-hover:text-brand-700 transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+<path d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"></path>
+</svg>
+</button>
+<!-- Filter Dropdown Popover (Wireframe itemized: A-Z ↕, ID 🏷️, Date 📅) -->
+<div class="absolute left-0 sm:right-0 sm:left-auto mt-2 w-48 bg-white rounded-xl shadow-xl border border-slate-200/90 py-1.5 z-40 hidden animate-in fade-in slide-in-from-top-2 duration-150" id="filterMenu" role="menu">
+<div class="px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400 border-b border-slate-100">
+                  Sort &amp; Filter By
+                </div>
+<!-- Option 1: A-Z ↕ -->
+<button class="w-full text-left px-3.5 py-2 text-sm text-slate-700 hover:bg-brand-50 hover:text-brand-700 flex items-center justify-between group transition-colors" type="button">
+<span class="flex items-center gap-2">
+<span class="font-medium">A–Z</span>
+<span class="text-xs text-slate-400">Alphabetical</span>
+</span>
+<svg class="w-4 h-4 text-slate-400 group-hover:text-brand-700" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+<path d="M7 16V4m0 0L3 8m4-4l4 4m6 0v12m0 0l4-4m-4 4l-4-4" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"></path>
+</svg>
+</button>
+<!-- Option 2: ID 🏷️ -->
+<button class="w-full text-left px-3.5 py-2 text-sm text-slate-700 hover:bg-brand-50 hover:text-brand-700 flex items-center justify-between group transition-colors" type="button">
+<span class="flex items-center gap-2">
+<span class="font-medium">Patient ID</span>
+<span class="text-xs text-slate-400">Numerical</span>
+</span>
+<svg class="w-4 h-4 text-slate-400 group-hover:text-brand-700" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+<path d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"></path>
+</svg>
+</button>
+<!-- Option 3: Date 📅 (Active) -->
+<button class="w-full text-left px-3.5 py-2 text-sm text-brand-700 bg-brand-50/70 font-semibold flex items-center justify-between transition-colors" type="button">
+<span class="flex items-center gap-2">
+<span class="">Date &amp; Time</span>
+<span class="text-[10px] bg-brand-100 text-brand-800 px-1.5 py-0.5 rounded font-bold">Newest</span>
+</span>
+<svg class="w-4 h-4 text-brand-700" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+<rect height="18" rx="2" stroke-width="2" width="18" x="3" y="4"></rect>
+<line stroke-linecap="round" stroke-width="2" x1="16" x2="16" y1="2" y2="6"></line>
+<line stroke-linecap="round" stroke-width="2" x1="8" x2="8" y1="2" y2="6"></line>
+<line stroke-width="2" x1="3" x2="21" y1="10" y2="10"></line>
+</svg>
+</button>
+</div>
+</div>
+</div>
+<!-- Fast Date Filter Pills -->
+<div class="flex items-center gap-2 self-end sm:self-center">
+<span class="text-xs text-slate-500 font-medium">Timeline:</span>
+<div class="inline-flex rounded-lg p-0.5 bg-slate-200/70 text-xs font-medium">
+<button class="px-2.5 py-1 rounded-md bg-white text-slate-900 shadow-sm font-semibold">Today</button>
+<button class="px-2.5 py-1 rounded-md text-slate-600 hover:text-slate-900">Past 7 Days</button>
+<button class="px-2.5 py-1 rounded-md text-slate-600 hover:text-slate-900">This Month</button>
+</div>
+</div>
+</div>
+<!-- Main Card: Activity Logs Table Container -->
+<div class="bg-white rounded-2xl border border-slate-200/90 shadow-sm overflow-hidden" data-purpose="activity-table-card">
+<!-- Outer Table Wrapper -->
+<div class="overflow-x-auto">
+<table class="w-full text-left border-collapse" id="activity-logs-table">
+<!-- Table Header directly matching wireframe: Time/Date | Action | Patient | Details | Status -->
+<thead>
+<tr class="border-b border-slate-200 bg-slate-50/80 text-slate-500 text-xs font-semibold uppercase tracking-wider"><th class="py-2.5 px-5 w-[18%] whitespace-nowrap text-left text-[11px] font-semibold tracking-wider text-slate-500 uppercase" scope="col">Time / Date</th><th class="py-2.5 px-5 w-[20%] whitespace-nowrap text-left text-[11px] font-semibold tracking-wider text-slate-500 uppercase" scope="col">Action</th><th class="py-2.5 px-5 w-[22%] whitespace-nowrap text-left text-[11px] font-semibold tracking-wider text-slate-500 uppercase" scope="col">Patient</th><th class="py-2.5 px-5 w-[28%] text-left text-[11px] font-semibold tracking-wider text-slate-500 uppercase" scope="col">Details</th><th class="py-2.5 px-5 w-[12%] text-center whitespace-nowrap text-[11px] font-semibold tracking-wider text-slate-500 uppercase" scope="col">Status</th></tr>
+</thead>
+<!-- Table Body - Rounded spacious clinical rows matching wireframe -->
+<tbody class="divide-y divide-slate-100 text-sm"><tr class="hover:bg-slate-50/60 transition-colors group"><td class="py-2.5 px-5 whitespace-nowrap"><div class="text-xs font-semibold text-slate-800">Mon, 8/24/26</div><div class="text-[11px] text-slate-400 font-normal leading-tight">4:00 PM</div></td><td class="py-2.5 px-5 whitespace-nowrap"><span class="inline-flex items-center gap-2 text-xs font-medium text-slate-700"><span class="w-2 h-2 rounded-full bg-blue-500 shrink-0"></span>Patient Registered</span></td><td class="py-2.5 px-5 whitespace-nowrap"><div class="flex items-center gap-2.5"><div class="w-7 h-7 rounded-full bg-sky-100 text-brand-700 flex items-center justify-center font-bold text-[11px] shrink-0">TS</div><div><div class="text-xs font-semibold text-slate-900 group-hover:text-brand-700 transition-colors leading-tight">Tony Stark</div><div class="text-[11px] text-slate-400 leading-tight">ID: P001</div></div></div></td><td class="py-2.5 px-5 text-xs text-slate-600 truncate max-w-md">New patient record created</td><td class="py-2.5 px-5 text-center whitespace-nowrap"><span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200/80 shadow-[0_1px_2px_rgba(0,0,0,0.02)]">Success</span></td></tr><tr class="hover:bg-slate-50/60 transition-colors group"><td class="py-2.5 px-5 whitespace-nowrap"><div class="text-xs font-semibold text-slate-800">Mon, 8/24/26</div><div class="text-[11px] text-slate-400 font-normal leading-tight">4:00 PM</div></td><td class="py-2.5 px-5 whitespace-nowrap"><span class="inline-flex items-center gap-2 text-xs font-medium text-slate-700"><span class="w-2 h-2 rounded-full bg-blue-500 shrink-0"></span>Patient Registered</span></td><td class="py-2.5 px-5 whitespace-nowrap"><div class="flex items-center gap-2.5"><div class="w-7 h-7 rounded-full bg-sky-100 text-brand-700 flex items-center justify-center font-bold text-[11px] shrink-0">TS</div><div><div class="text-xs font-semibold text-slate-900 group-hover:text-brand-700 transition-colors leading-tight">Tony Stark</div><div class="text-[11px] text-slate-400 leading-tight">ID: P001</div></div></div></td><td class="py-2.5 px-5 text-xs text-slate-600 truncate max-w-md">New patient record created</td><td class="py-2.5 px-5 text-center whitespace-nowrap"><span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200/80 shadow-[0_1px_2px_rgba(0,0,0,0.02)]">Success</span></td></tr><tr class="hover:bg-slate-50/60 transition-colors group"><td class="py-2.5 px-5 whitespace-nowrap"><div class="text-xs font-semibold text-slate-800">Mon, 8/24/26</div><div class="text-[11px] text-slate-400 font-normal leading-tight">3:45 PM</div></td><td class="py-2.5 px-5 whitespace-nowrap"><span class="inline-flex items-center gap-2 text-xs font-medium text-slate-700"><span class="w-2 h-2 rounded-full bg-purple-500 shrink-0"></span>Diagnostic Eye Scan</span></td><td class="py-2.5 px-5 whitespace-nowrap"><div class="flex items-center gap-2.5"><div class="w-7 h-7 rounded-full bg-purple-100 text-purple-700 flex items-center justify-center font-bold text-[11px] shrink-0">PP</div><div><div class="text-xs font-semibold text-slate-900 group-hover:text-brand-700 transition-colors leading-tight">Peter Parker</div><div class="text-[11px] text-slate-400 leading-tight">ID: P002</div></div></div></td><td class="py-2.5 px-5 text-xs text-slate-600 truncate max-w-md">Left and Right Fundus photography uploaded &amp; AI analyzed</td><td class="py-2.5 px-5 text-center whitespace-nowrap"><span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200/80 shadow-[0_1px_2px_rgba(0,0,0,0.02)]">Success</span></td></tr><tr class="hover:bg-slate-50/60 transition-colors group"><td class="py-2.5 px-5 whitespace-nowrap"><div class="text-xs font-semibold text-slate-800">Mon, 8/24/26</div><div class="text-[11px] text-slate-400 font-normal leading-tight">2:15 PM</div></td><td class="py-2.5 px-5 whitespace-nowrap"><span class="inline-flex items-center gap-2 text-xs font-medium text-slate-700"><span class="w-2 h-2 rounded-full bg-teal-500 shrink-0"></span>Screening Report Generated</span></td><td class="py-2.5 px-5 whitespace-nowrap"><div class="flex items-center gap-2.5"><div class="w-7 h-7 rounded-full bg-sky-100 text-brand-700 flex items-center justify-center font-bold text-[11px] shrink-0">TS</div><div><div class="text-xs font-semibold text-slate-900 group-hover:text-brand-700 transition-colors leading-tight">Tony Stark</div><div class="text-[11px] text-slate-400 leading-tight">ID: P001</div></div></div></td><td class="py-2.5 px-5 text-xs text-slate-600 truncate max-w-md">Preliminary Cataract Screening Report compiled</td><td class="py-2.5 px-5 text-center whitespace-nowrap"><span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200/80 shadow-[0_1px_2px_rgba(0,0,0,0.02)]">Success</span></td></tr><tr class="hover:bg-slate-50/60 transition-colors group"><td class="py-2.5 px-5 whitespace-nowrap"><div class="text-xs font-semibold text-slate-800">Mon, 8/24/26</div><div class="text-[11px] text-slate-400 font-normal leading-tight">1:30 PM</div></td><td class="py-2.5 px-5 whitespace-nowrap"><span class="inline-flex items-center gap-2 text-xs font-medium text-slate-700"><span class="w-2 h-2 rounded-full bg-amber-500 shrink-0"></span>Appointment Rescheduled</span></td><td class="py-2.5 px-5 whitespace-nowrap"><div class="flex items-center gap-2.5"><div class="w-7 h-7 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center font-bold text-[11px] shrink-0">BB</div><div><div class="text-xs font-semibold text-slate-900 group-hover:text-brand-700 transition-colors leading-tight">Bruce Banner</div><div class="text-[11px] text-slate-400 leading-tight">ID: P004</div></div></div></td><td class="py-2.5 px-5 text-xs text-slate-600 truncate max-w-md">Rescheduled to Aug 26, 2026, 10:30 AM</td><td class="py-2.5 px-5 text-center whitespace-nowrap"><span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-blue-50 text-brand-700 border border-brand-200/80 shadow-[0_1px_2px_rgba(0,0,0,0.02)]">Completed</span></td></tr><tr class="hover:bg-slate-50/60 transition-colors group"><td class="py-2.5 px-5 whitespace-nowrap"><div class="text-xs font-semibold text-slate-800">Mon, 8/24/26</div><div class="text-[11px] text-slate-400 font-normal leading-tight">11:15 AM</div></td><td class="py-2.5 px-5 whitespace-nowrap"><span class="inline-flex items-center gap-2 text-xs font-medium text-slate-700"><span class="w-2 h-2 rounded-full bg-indigo-500 shrink-0"></span>Clinical Remarks Updated</span></td><td class="py-2.5 px-5 whitespace-nowrap"><div class="flex items-center gap-2.5"><div class="w-7 h-7 rounded-full bg-rose-100 text-rose-700 flex items-center justify-center font-bold text-[11px] shrink-0">WM</div><div><div class="text-xs font-semibold text-slate-900 group-hover:text-brand-700 transition-colors leading-tight">Wanda Maximoff</div><div class="text-[11px] text-slate-400 leading-tight">ID: P003</div></div></div></td><td class="py-2.5 px-5 text-xs text-slate-600 truncate max-w-md">Follow-up ophthalmology notes recorded by Dr. Banner</td><td class="py-2.5 px-5 text-center whitespace-nowrap"><span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200/80 shadow-[0_1px_2px_rgba(0,0,0,0.02)]">Success</span></td></tr></tbody>
+</table>
+</div>
+<!-- Bottom Pagination Controls -->
+<div class="px-5 py-3 border-t border-slate-100 bg-slate-50/50 flex flex-col sm:flex-row items-center justify-between gap-3" data-purpose="pagination-footer"><span class="text-xs text-slate-500 font-medium">Showing <span class="font-semibold text-slate-700">1</span>–<span class="font-semibold text-slate-700">6</span> of <span class="font-semibold text-slate-700">24</span> activity logs</span><div class="flex items-center gap-1.5"><button class="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-400 hover:text-slate-600 hover:border-slate-300 disabled:opacity-50 transition" disabled="">Previous</button><button class="w-7 h-7 rounded-lg bg-brand-700 text-white text-xs font-semibold shadow-sm flex items-center justify-center">1</button><button class="w-7 h-7 rounded-lg bg-white border border-slate-200 text-slate-600 hover:bg-slate-100 text-xs font-medium flex items-center justify-center transition">2</button><button class="w-7 h-7 rounded-lg bg-white border border-slate-200 text-slate-600 hover:bg-slate-100 text-xs font-medium flex items-center justify-center transition">3</button><button class="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-600 hover:text-slate-900 hover:border-slate-300 transition">Next</button></div></div>
+</div>
+<!-- END: Activity Logs Table Container -->
+</main>
+<!-- END: MainContentWorkspace -->
+</div>
+<!-- END: MainContentArea -->
+</div>
+<!-- END: RootLayout -->
+<!-- BEGIN: Script Interactivity -->
+<script data-purpose="filter-menu-toggle">
+    // Simple toggle handler for the sketched filter button dropdown
+    document.addEventListener('DOMContentLoaded', () => {
+      const filterButton = document.getElementById('filterButton');
+      const filterMenu = document.getElementById('filterMenu');
+
+      if (filterButton && filterMenu) {
+        filterButton.addEventListener('click', (event) => {
+          event.stopPropagation();
+          const isExpanded = filterButton.getAttribute('aria-expanded') === 'true';
+          filterButton.setAttribute('aria-expanded', !isExpanded);
+          filterMenu.classList.toggle('hidden');
+        });
+
+        // Close dropdown when clicked outside
+        document.addEventListener('click', (event) => {
+          if (!filterMenu.contains(event.target) && !filterButton.contains(event.target)) {
+            filterMenu.classList.add('hidden');
+            filterButton.setAttribute('aria-expanded', 'false');
+          }
+        });
+      }
+    });
+  </script>
+<!-- END: Script Interactivity -->
+
+
+
+
+
+
+
+
+<div id="snapdom-sandbox" data-snapdom-sandbox="true" aria-hidden="true" style="position: absolute; left: -9999px; top: -9999px; width: 0px; height: 0px; overflow: hidden;"></div></body></html>

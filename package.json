@@ -1,0 +1,31 @@
+{
+  "name": "peeksee",
+  "version": "0.1.0",
+  "private": true,
+  "description": "PeekSee — portable AI-assisted cataract screening for Rural Health Units",
+  "workspaces": [
+    "frontend",
+    "backend"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "concurrently -n backend,frontend -c blue,green \"npm:dev:backend\" \"npm:dev:frontend\"",
+    "dev:backend": "npm run dev --workspace backend",
+    "dev:frontend": "npm run dev --workspace frontend",
+    "build": "npm run build --workspace backend && npm run build --workspace frontend",
+    "test": "npm run test --workspace backend && npm run test --workspace frontend",
+    "test:backend": "npm run test --workspace backend",
+    "test:frontend": "npm run test --workspace frontend",
+    "test:e2e": "playwright test --config tests/e2e/playwright.config.ts",
+    "db:init": "npm run db:init --workspace backend",
+    "seed:dev": "npm run seed:dev --workspace backend",
+    "keygen": "node scripts/gen-key.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.48.0",
+    "@types/node": "^22.9.0",
+    "concurrently": "^9.0.1"
+  }
+}

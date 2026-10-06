@@ -1,0 +1,131 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { randomBytes } from 'node:crypto';
+import type { Express } from 'express';
+import type Database from 'better-sqlite3-multiple-ciphers';
+import request from 'supertest';
+import { DEFAULT_TEST_CONFIG, type AppConfig } from '../src/config.js';
+import { createApp } from '../src/app.js';
+import { openDatabase } from '../src/db/index.js';
+import { createAuditService, type AuditService } from '../src/services/auditService.js';
+import { createCameraService, type CameraService } from '../src/services/camera/index.js';
+import { createGpioService, type GpioProvider } from '../src/services/gpio/index.js';
+import { seedSuperAdmin } from '../src/seed/superadmin.js';
+import { hashPassword } from '../src/lib/argon.js';
+
+export interface TestContext {
+  app: Express;
+  server: http.Server;
+  port: number;
+  db: Database.Database;
+  config: AppConfig;
+  audit: AuditService;
+  camera: CameraService;
+  gpio: GpioProvider;
+  tempDir: string;
+  cleanup: () => void;
+}
+
+/** Cheap argon2 parameters for tests (production defaults are 64 MiB / 3 iterations). */
+export const TEST_HASH_OPTIONS = { memoryCost: 4096, timeCost: 2, parallelism: 1 } as const;
+
+export function makeTestConfig(): AppConfig {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'peeksee-test-'));
+  return {
+    ...DEFAULT_TEST_CONFIG,
+    DB_PATH: path.join(tempDir, 'test.db'),
+    DATA_DIR: path.join(tempDir, 'data'),
+    DB_KEY: randomBytes(16).toString('hex'),
+    JWT_SECRET: randomBytes(16).toString('hex'),
+  };
+}
+
+export async function createTestContext(overrides: Partial<AppConfig> = {}): Promise<TestContext> {
+  const config = { ...makeTestConfig(), ...overrides };
+  const db = openDatabase(config);
+  const audit = createAuditService(db);
+  await seedSuperAdmin(db, config, audit);
+  const camera = createCameraService(config);
+  const gpio = createGpioService(config);
+  const app = createApp({ db, config, camera, gpio, audit, logger: false });
+  const server = await new Promise<http.Server>((resolve) => {
+    const s = app.listen(0, () => resolve(s));
+  });
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  const tempDir = path.dirname(config.DB_PATH);
+
+  return {
+    app,
+    server,
+    port,
+    db,
+    config,
+    audit,
+    camera,
+    gpio,
+    tempDir,
+    cleanup: () => {
+      server.close();
+      db.close();
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    },
+  };
+}
+
+/** Raw HTTP GET for streaming routes; stops after `bytesUntilStop` and resolves. */
+export function fetchStream(
+  port: number,
+  pathname: string,
+  cookieHeader?: string,
+  bytesUntilStop = 5000,
+): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: Buffer }> {
+  return new Promise((resolve, reject) => {
+    const req = http.get(
+      { host: '127.0.0.1', port, path: pathname, headers: cookieHeader ? { Cookie: cookieHeader } : {} },
+      (res) => {
+        const chunks: Buffer[] = [];
+        const finish = () =>
+          resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks) });
+        res.on('data', (chunk: Buffer) => {
+          chunks.push(chunk);
+          if (Buffer.concat(chunks).length >= bytesUntilStop) {
+            res.destroy();
+            finish();
+          }
+        });
+        res.on('end', finish);
+        res.on('close', finish);
+        res.on('error', reject);
+      },
+    );
+    req.on('error', reject);
+  });
+}
+
+/** Logs in via supertest and returns the raw Cookie header for http requests. */
+export async function loginCookie(app: Express, email: string, password: string): Promise<string> {
+  const res = await request(app).post('/api/auth/login').send({ email, password });
+  if (res.status !== 200) throw new Error(`login failed for ${email}: ${res.status}`);
+  const setCookie = res.headers['set-cookie'] as unknown as string[];
+  return setCookie[0].split(';')[0];
+}
+
+/** Directly inserts an ACTIVE user with a fast test hash, bypassing the register flow. */
+export async function insertActiveUser(
+  db: Database.Database,
+  role: string,
+  email: string,
+  password = 'password-123',
+): Promise<number> {
+  const passwordHash = await hashPassword(password, TEST_HASH_OPTIONS);
+  const result = db
+    .prepare(
+      `INSERT INTO users (email, password_hash, full_name, role, status)
+       VALUES (?, ?, ?, ?, 'active')`,
+    )
+    .run(email, passwordHash, `Test ${role}`, role);
+  return Number(result.lastInsertRowid);
+}

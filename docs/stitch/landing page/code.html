@@ -1,0 +1,239 @@
+<!DOCTYPE html><html lang="en" style=""><head>
+<meta charset="utf-8">
+<meta content="width=device-width, initial-scale=1.0" name="viewport">
+<title>Peeksee Eye AI - Clinical Solution &amp; Portal Workspace</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com" rel="preconnect">
+<link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect">
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&amp;family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet">
+<script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Plus Jakarta Sans', 'Inter', 'sans-serif'],
+          },
+          colors: {
+            brand: {
+              50: '#eff6ff',
+              100: '#e3effa',
+              200: '#d4e7f8',
+              500: '#0284c7',
+              600: '#185699',
+              700: '#154c84',
+              800: '#0e3358',
+              900: '#09213a',
+            }
+          }
+        }
+      }
+    }
+</script>
+<style>
+    body {
+      font-family: 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    }
+    .portal-card {
+      transition: all 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .portal-card:hover {
+      transform: translateY(-5px);
+      box-shadow: 0 20px 36px -10px rgba(15, 23, 42, 0.08), 0 8px 18px -6px rgba(24, 86, 153, 0.07);
+      border-color: #badcf7;
+    }
+    .hero-img-card {
+      box-shadow: 0 20px 40px -12px rgba(15, 23, 42, 0.12);
+    }
+</style>
+</head>
+<body class="bg-[#f8fafc] text-slate-800 antialiased relative min-h-screen flex flex-col justify-between selection:bg-[#e3effa] selection:text-[#185699] overflow-x-hidden">
+<!-- Ambient Medical-Tech Background Glow -->
+<div class="fixed inset-0 pointer-events-none -z-10 overflow-hidden">
+<div class="absolute -top-32 left-1/3 w-[680px] h-[400px] bg-gradient-to-b from-sky-100/50 via-blue-50/30 to-transparent blur-3xl rounded-full"></div>
+<div class="absolute top-1/2 -right-24 w-[420px] h-[360px] bg-sky-100/30 blur-3xl rounded-full"></div>
+<div class="absolute bottom-10 left-10 w-[380px] h-[300px] bg-blue-50/40 blur-3xl rounded-full"></div>
+</div>
+<!-- 1. TOP NAVIGATION / HEADER -->
+<header class="w-full bg-white/80 backdrop-blur-md border-b border-slate-200/80 sticky top-0 z-50">
+<div class="max-w-7xl mx-auto px-6 sm:px-8 py-4 flex items-center justify-between">
+<!-- Left: Brand Logo & Title -->
+<a class="flex items-center gap-3 group" href="#">
+<img alt="Peeksee Logo" class="w-auto object-contain transition-transform group-hover:scale-105 h-16" src="https://lh3.googleusercontent.com/aida-public/AB6AXuDxNaO2kGrGavzjqdpkK0L90dAuQlptFmNFPKyqSM8fBugI56xWI_0hM2a07JOsOqh2Hc54bKNXr6bOi-Hx_5ea8Gmfik7scAZWWbfDkx3VLc7NliUh6MzeHAsG6CXHwRfPH35kV11ycQsEq6RN9y9LM8MBZwMrleFsTaDojZuAma-_mtytoQDIACOtkXGIJOXStLdL4lhwoMQ-D6HpV-MkdSdyuZyQzC3A_3hr50hEDmLuUuboEuhhUckX4elCUZwIC9Q">
+</a>
+<!-- Center Navigation Links -->
+<!-- Right Side: Status Badge & Primary CTA -->
+<div class="flex items-center gap-4">
+<a class="inline-flex items-center gap-1.5 border border-[#185699] hover:bg-slate-50 text-[#185699] text-xs font-semibold py-1.5 px-3.5 rounded-full shadow-sm hover:shadow-md transition-all duration-200 active:scale-95 group" href="#portals"><span class="">Access Portals</span><svg class="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3" stroke-linecap="round" stroke-linejoin="round"></path></svg></a>
+</div>
+</div>
+</header>
+<!-- 2. HERO SECTION (Mirroring Reference Image Composition) -->
+<section class="w-full max-w-7xl mx-auto px-6 sm:px-8 pt-10 md:pt-16 pb-16 md:pb-24">
+<div class="grid grid-cols-1 lg:grid-cols-12 gap-10 md:gap-12 items-center">
+<!-- Left Hero Column -->
+<div class="lg:col-span-6 flex flex-col items-start pr-0 lg:pr-4">
+<!-- Top rating badge -->
+<!-- Large Bold Headline -->
+<h1 class="text-3xl sm:text-4xl md:text-5xl lg:text-[46px] font-extrabold text-slate-900 tracking-tight leading-[1.18] mb-5">Bringing <span class="text-[#185699]">Early Cataract Screening</span> to Underserved Communities</h1>
+<!-- Subtitle -->
+<p class="text-base sm:text-lg text-slate-600 font-normal leading-relaxed mb-8 max-w-xl">Empowering rural healthcare workers with portable, AI-assisted fundus imaging to prevent blindness and accelerate specialist referrals.</p>
+<!-- Primary Action CTA Button -->
+<div class="mb-9">
+<a class="inline-flex items-center gap-2.5 bg-[#185699] hover:bg-[#154c84] text-white font-medium py-3.5 px-8 rounded-full text-base shadow-md hover:shadow-lg transition-all transform hover:-translate-y-0.5" href="#portals">
+<span class="">Get Started</span>
+<span class="text-lg font-semibold">→</span>
+</a>
+</div>
+<!-- Social Proof / Patient & Clinician Count -->
+<div class="flex items-center gap-3 pt-2">
+<div class="flex -space-x-2.5 overflow-hidden">
+<img alt="Patient user" class="inline-block h-9 w-9 rounded-full ring-2 ring-white object-cover" src="https://lh3.googleusercontent.com/aida-public/AB6AXuC3XH_RgOZkNtbUNTpjTx1TT0mHP9YtdiOA5bvfC5QlI8zIj-PaT3_ZyxK2d6NlEdimJQCp7I0TB7OXHAgSTZmXhdPHvCpARHcScSkvxJiOAe6DEF_aqJ-7AjTp0JGJL4_A00Lqd4nRbcIMp-_xHzr_QNrn4ENb5yQupcs_15C7TZPIFsAQj_me8n8lu3ZkdqT6uEXgXlj71v1CWzW87Qs3Jhw8niF5pTnQgDbBf_hB6nSrAVYH0Av0cg">
+<img alt="Clinician user" class="inline-block h-9 w-9 rounded-full ring-2 ring-white object-cover" src="https://lh3.googleusercontent.com/aida-public/AB6AXuCvQOP-RGLs3h0JJaDrLlfWjwNiS9G7vuNCO7IjH7fEHflmqvMvsHmC_o8n-KAGd21otsbp8dIVaHDV3zB9PoNKmuavtjwmZVZg6XM__EeVxzPq_klrhUivxSzeRAZnJSxt9bfdT0-JQfYdKwnp_B8EmMVIvBFqpaaRO0URKloFilDWPvhK3NeV2VEIhy9GbdMuaQBuLCGegisr2uoKriOR-1I9yu2lC4oWNfHhzGOkocA_8cKJaqHlGQ">
+<img alt="Doctor user" class="inline-block h-9 w-9 rounded-full ring-2 ring-white object-cover" src="https://lh3.googleusercontent.com/aida-public/AB6AXuD5SAK_Hp5WFQQtMUItmzUk7v1wU_gYUwDoA7J0adMnU1cLQzj8rcYdfiM3JKFfi8QCjLb4w2aouC-jW-_rfWtw1E9-uqDZQBIV5QMhAWIBmLsOttFcNxjPFLhtw_4JXHaax7tpGUno2Mm7NAbPMWHpaNcfaTEd7P2m81bGUvf3kBSN4YH_wTT_qqwsOc_rIqIWS2nVU3e0lh57PFLXWjSCVKHveKoWwXEV4Z1oFvdl9ElwAeS9V4dfyQ">
+<div class="inline-flex h-9 w-9 items-center justify-center rounded-full ring-2 ring-white bg-sky-100 text-[#185699] text-xs font-bold">
+            +
+          </div>
+</div>
+<p class="text-xs sm:text-sm font-medium text-slate-600">
+<span class="font-bold text-slate-900">500+ Screenings Completed</span>&nbsp; across rural health centers</p>
+</div>
+</div>
+<!-- Right Hero Visual Layout (Asymmetrical multi-card composition from reference) -->
+<div class="lg:col-span-6 grid grid-cols-1 sm:grid-cols-12 gap-5 items-stretch">
+<!-- Center Tall Rounded Card: Clinical Examination Scene -->
+<div class="sm:col-span-7 bg-white rounded-3xl p-3 border border-slate-200/80 hero-img-card relative overflow-hidden flex flex-col">
+<div class="relative w-full h-[360px] sm:h-[430px] rounded-2xl overflow-hidden bg-slate-100">
+<img alt="Clinical eye and patient evaluation" class="w-full h-full object-cover object-center transition-transform hover:scale-105 duration-700" src="https://lh3.googleusercontent.com/aida-public/AB6AXuDt-43hZy7Lu75GzuAZ0epHnH90fyma-_aIWVL-zslWYsOqrO_75TYCBAWq5mSJzrOnUh9bBu0kFvfEV-KyvgxUXoGDiqvvBSws0_kwJ4XqVqTJhBW2GUMlepJf5hT_vEI4gUDq_5a0Qa_XOwwO6i02gfOZEUqusvVbl5r2XYn7beNIMfXT3qBgTl-ypTuvoEiu4jbtvJzJCPEuFSoTka_HO3SzrNcaPkKevboF9zb3nnfKXY3twHTaq7fH_6JT-yRVcra0B_X6ws5dDDk">
+<div class="absolute inset-0 bg-gradient-to-t from-slate-950/70 via-transparent to-transparent"></div>
+<!-- Badge overlay -->
+
+</div>
+</div>
+<!-- Side Section: Top floating card + Secondary specialist photo -->
+<div class="sm:col-span-5 flex flex-col justify-between gap-5">
+<!-- Floating Card: You Deserve Best Care -->
+<div class="bg-white rounded-3xl p-5 border border-slate-200/80 shadow-sm flex flex-col justify-center">
+<h3 class="text-lg font-bold text-slate-900 leading-snug">Closing The Screening Gap</h3>
+<p class="text-xs text-slate-500 mt-1 mb-4 leading-relaxed">Empowering rural health centers with accessible, point-of-care early screening.</p>
+<a class="inline-flex items-center gap-2 text-xs font-bold text-[#185699] hover:text-[#154c84] transition-colors group" href="#how-it-works">
+<span class="w-6 h-6 rounded-full bg-sky-100 flex items-center justify-center text-[#185699] group-hover:scale-110 transition-transform">
+<svg class="w-3 h-3 fill-current ml-0.5" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+</span>
+<span class="">How PeekSee Works</span>
+</a>
+</div>
+<!-- Secondary Card: Eyecare Specialist / Clinician reviewing results -->
+<div class="bg-white rounded-3xl p-3 border border-slate-200/80 shadow-sm flex-1 overflow-hidden flex flex-col">
+<div class="w-full h-[220px] rounded-2xl overflow-hidden bg-slate-100 relative">
+<img alt="Ophthalmologist &amp; Specialist Doctor" class="w-full h-full object-cover object-top transition-transform hover:scale-105 duration-700" src="https://lh3.googleusercontent.com/aida-public/AB6AXuBPD3YHJbmE8KPPnm6TFz_p8zeMj9ainduky0SOJselbMx_Ecegq_VXsGqrRoztvh9SNATWoFJurx0IsAV9IQdskQRVRZiqs7OmXDdex_Gj28N48JncVDDPYE8m2EVuzKNNamJ9Wx05ElAT8v5TrAuW_DsAKmAxowqvYKxND3EZnKcvPOr2x7yku-c-rO4bYs3e9BHJKvEHJ_OpGe0KFTJqIwVgrWpLrfi9Mm8IAg5JSPshUUttfpyUNhryy85GiGHAxJuzApR7aAgQp0s">
+
+</div>
+</div>
+</div>
+</div>
+</div>
+</section>
+<!-- 3. LOWER SECTION (Mirroring "Meet With Our Experience Doctor" 3-Card Grid) -->
+<section class="w-full bg-[#edf3f9] border-t border-slate-200/80 py-16 md:py-24" id="portals">
+<div class="max-w-7xl mx-auto px-6 sm:px-8">
+<!-- Centered Section Header -->
+<div class="text-center max-w-2xl mx-auto mb-12 md:mb-16">
+<h2 class="text-2xl sm:text-3xl md:text-4xl font-extrabold text-slate-900 tracking-tight">Explore Our Dedicated Portals&nbsp;<!-- --></h2>
+<p class="text-sm md:text-base text-slate-600 mt-3 font-normal leading-relaxed">Connecting RHU administrators, frontline health workers, and patients through specialized digital portals.</p>
+</div>
+<!-- 3 Clean Vertical Cards Mirroring Doctor Profile Cards -->
+<div class="grid grid-cols-1 md:grid-cols-3 gap-6 lg:gap-8 max-w-6xl mx-auto">
+<!-- Card 1: SuperAdmin -->
+<div class="portal-card bg-white rounded-3xl p-5 border border-slate-200/90 shadow-sm flex flex-col justify-between">
+<div>
+<!-- Top Visual Banner / Graphic Header -->
+<div class="w-full h-56 rounded-2xl overflow-hidden bg-gradient-to-br from-slate-100 to-sky-50 relative flex items-center justify-center mb-5 border border-slate-100">
+<img alt="SuperAdmin Governance" class="w-full h-full object-cover" src="https://lh3.googleusercontent.com/aida-public/AB6AXuCc3v-RiJTkhyJuOXHx4OlVLS2APRUUViYNRSEefX9lQza3rg7Phs8AGqFR4ib-Y8Hf1NVuLPenSOX-oL1jHvXh6LmFT3pRIp8zUVhVF6D5voQ6-zHJ41VMfALMgWtJHdB3ML-quddsDYobu4uKk4-u5vTApdKrvKt8A0qoIc-eTqX61wH-1dtnwiUG1maT95_0XIa3LItJ5CjPLyshU4CI7SP50IWLvURBAT4NG-Tu9pG-asHvscZ3zg">
+<div class="absolute inset-0 bg-slate-900/20"></div>
+
+</div>
+<div class="px-2 text-center">
+<div class="flex items-center justify-center gap-2 mb-1"><h3 class="text-xl font-bold text-slate-900">Admin Portal</h3><div class="flex items-center gap-1 text-slate-400"><span class="material-symbols-outlined text-base">shield</span></div></div>
+
+<p class="text-xs text-slate-600 leading-relaxed mb-4">Provision accounts, assign role-based access levels, and manage credentials for Rural Health Workers (RHWs), Barangay Health Workers (BHWs), and system operators.</p>
+
+</div>
+</div>
+<!-- Card CTA -->
+<div class="pt-6 px-2 text-center">
+<button class="w-full bg-[#185699] hover:bg-[#154c84] text-white font-medium py-2.5 px-4 rounded-full text-center shadow-xs flex items-center justify-center gap-2 transition-all group">
+<span class="text-sm">Open portal</span>
+<span class="text-base font-semibold transition-transform group-hover:translate-x-1">→</span>
+</button>
+</div>
+</div>
+<!-- Card 2: Healthworker (Featured / Clinical) -->
+<div class="portal-card bg-white rounded-3xl p-5 border border-sky-300/80 shadow-md ring-1 ring-sky-200/60 flex flex-col justify-between relative">
+<div>
+<!-- Top Visual Banner / Graphic Header -->
+<div class="w-full h-56 rounded-2xl overflow-hidden bg-gradient-to-br from-sky-50 to-blue-100 relative flex items-center justify-center mb-5 border border-slate-100">
+<img alt="Healthworker Clinical Triage" class="w-full h-full object-cover" src="https://lh3.googleusercontent.com/aida-public/AB6AXuBIYbKzPLYd6HVRNiYUKdDgu7uOceg59enlsqFKAADRO301eRd4J8Ltl0oOvHxP6Tlf1jH3io4EUDloWIi6vsdk-55ww98HNaF3Veoaf55-d5qpVC93yTDCxbTa2Gp9lPm8TOS6grATinKgs1r_4dLGc2kIqPsVsY6bfnx6g9ouWEjMNjduGA-MJaf6mLDpijpxNogagRI6LADPJ6Yvex5TPT_0rXc-w21cSutvWfULuqtwf5NImx6xzw">
+<div class="absolute inset-0 bg-slate-900/15"></div>
+
+</div>
+<div class="px-2 text-center">
+<div class="flex items-center justify-center gap-2 mb-1"><h3 class="text-xl font-bold text-slate-900">Healthworker Portal</h3><div class="flex items-center gap-1 text-[#185699]"><span class="material-symbols-outlined text-base">verified</span></div></div>
+
+<p class="text-xs text-slate-600 leading-relaxed mb-4">Streamlined fundus capture, deep learning evaluation, and seamless patient referral designed for frontline care.</p>
+
+</div>
+</div>
+<!-- Card CTA -->
+<div class="pt-6 px-2 text-center">
+<button class="w-full bg-[#185699] hover:bg-[#154c84] text-white font-medium py-2.5 px-4 rounded-full text-center shadow-sm flex items-center justify-center gap-2 transition-all group">
+<span class="text-sm">Open portal</span>
+<span class="text-base font-semibold transition-transform group-hover:translate-x-1">→</span>
+</button>
+</div>
+</div>
+<!-- Card 3: Patient -->
+<div class="portal-card bg-white rounded-3xl p-5 border border-slate-200/90 shadow-sm flex flex-col justify-between">
+<div>
+<!-- Top Visual Banner / Graphic Header -->
+<div class="w-full h-56 rounded-2xl overflow-hidden bg-gradient-to-br from-blue-50 to-slate-100 relative flex items-center justify-center mb-5 border border-slate-100">
+<img alt="Patient Self Service" class="w-full h-full object-cover" src="https://lh3.googleusercontent.com/aida-public/AB6AXuDSLw0AE7SotJm6CCvDUX_n467ozKh9lNwD4m_B0kMr0R80caAcR4aCfYpWgGHZZ7d2qpdWnfmXlc7zOmbG1OXAvzk1MuUcnehxuxmBRfyoTlYDcAjd1hIALoNNzt2ejMPNoQxsGNaeBDdt4nBYRcgHOhlGQZonfqigT2KMkUhfwRKBv5Fco0WG_LiA9W8fP7in5Zp-nB5gjx5HQ4AR6NexZ_GWmVQgHLFqLCe1_exTEzAzzSKfayEldQ">
+<div class="absolute inset-0 bg-slate-900/15"></div>
+
+</div>
+<div class="px-2 text-center">
+<div class="flex items-center mb-1 justify-center gap-2">
+<h3 class="text-xl font-bold text-slate-900">
+                Patient Portal
+              </h3>
+<div class="flex items-center gap-1 text-slate-400">
+<span class="material-symbols-outlined text-base">person</span>
+</div>
+</div>
+
+<p class="text-xs text-slate-600 leading-relaxed mb-4">View your cataract screening results, download reports, and track specialist referrals.</p>
+
+</div>
+</div>
+<!-- Card CTA -->
+<div class="pt-6 px-2 text-center">
+<button class="w-full bg-[#185699] hover:bg-[#154c84] text-white font-medium py-2.5 px-4 rounded-full text-center shadow-xs flex items-center justify-center gap-2 transition-all group">
+<span class="text-sm">Open portal</span>
+<span class="text-base font-semibold transition-transform group-hover:translate-x-1">→</span>
+</button>
+</div>
+</div>
+</div>
+<!-- Quick Help Banner -->
+
+</div>
+</section>
+<!-- 4. GLOBAL COMPLIANCE FOOTER -->
+<footer class="w-full border-t border-slate-200 bg-white py-6" id="compliance">
+<div class="max-w-7xl mx-auto px-6 sm:px-8 flex flex-col md:flex-row items-center justify-between gap-4 text-xs text-slate-500"><div class="flex items-center justify-center w-full text-center"><span class="font-medium text-slate-600">© 2026 Peeksee . All rights reserved.</span></div></div>
+</footer>
+
+
+
+
+</body></html>
