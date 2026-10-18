@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { StatusBadge } from '../components/Badges';
 import { ApiError, get, post } from '../lib/api';
 import type { ManagedUser, UserListResponse } from '../lib/types';
@@ -15,7 +16,12 @@ const ROLE_PILLS = [
  *  visual language follows the patients table.) */
 export function Users() {
   const [roleFilter, setRoleFilter] = useState('');
-  const [statusFilter, setStatusFilter] = useState('');
+  const [searchParams] = useSearchParams();
+  // Deep links (e.g. from the notifications panel) may preselect the status filter.
+  const [statusFilter, setStatusFilter] = useState(() => {
+    const initial = searchParams.get('status') ?? '';
+    return ['pending', 'active', 'disabled'].includes(initial) ? initial : '';
+  });
   const [q, setQ] = useState('');
   const [data, setData] = useState<UserListResponse | null>(null);
   const [error, setError] = useState<string | null>(null);

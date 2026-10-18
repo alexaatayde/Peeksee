@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import type { RequestHandler } from 'express';
 import { z } from 'zod';
 import type { AppConfig } from '../config.js';
 import type Database from 'better-sqlite3-multiple-ciphers';
@@ -20,20 +21,22 @@ export function createGpioRouter(
   audit: AuditService,
 ): Router {
   const router = Router();
-  const { requireRole } = createAuthMiddleware(db, config);
+  const { requireRole, requirePortal } = createAuthMiddleware(db, config);
+  // Operator route group (portal-bound; role checks run first, unchanged).
+  const operator: RequestHandler[] = [requireRole(...GPIO_ROLES), requirePortal('admin', 'healthworker')];
 
-  router.get('/status', requireRole(...GPIO_ROLES), asyncHandler(async (_req, res) => {
+  router.get('/status', ...operator, asyncHandler(async (_req, res) => {
     res.json(await gpio.getStatus());
   }));
 
-  router.post('/mode', requireRole(...GPIO_ROLES), validate(modeSchema), asyncHandler(async (req, res) => {
+  router.post('/mode', ...operator, validate(modeSchema), asyncHandler(async (req, res) => {
     const { mode } = req.body as z.infer<typeof modeSchema>;
     await gpio.setMode(mode);
     audit.log({ actorId: req.user!.id, action: 'gpio.mode_changed', entityType: 'gpio', details: { mode } });
     res.json({ mode });
   }));
 
-  router.post('/intensity', requireRole(...GPIO_ROLES), validate(intensitySchema), asyncHandler(async (req, res) => {
+  router.post('/intensity', ...operator, validate(intensitySchema), asyncHandler(async (req, res) => {
     const { percent } = req.body as z.infer<typeof intensitySchema>;
     await gpio.setIntensity(percent);
     audit.log({ actorId: req.user!.id, action: 'gpio.intensity_changed', entityType: 'gpio', details: { percent } });

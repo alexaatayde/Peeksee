@@ -1,6 +1,8 @@
 import { Router } from 'express';
+import type { RequestHandler } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type Database from 'better-sqlite3-multiple-ciphers';
 import type { AppConfig } from '../config.js';
@@ -10,7 +12,19 @@ import { validate } from '../middleware/validate.js';
 import type { AuditService } from '../services/auditService.js';
 import type { CameraService } from '../services/camera/index.js';
 import type { GpioProvider } from '../services/gpio/index.js';
-import { Errors } from '../lib/ApiError.js';
+import type { ImageProcessingProvider } from '../services/imageProcessingService.js';
+import type { Classification, InferenceProvider } from '../services/inferenceService.js';
+import type { PrinterProvider } from '../services/printerService.js';
+import {
+  generateReport,
+  getReport,
+  listReports,
+  REPORT_TYPE_TITLES,
+  type ReportType,
+} from '../services/reportService.js';
+import { patientIdNotIssued, PATIENT_ID_PENDING_MESSAGE } from '../services/patientService.js';
+import { emitScreeningEvent } from '../socket/events.js';
+import { ApiError, Errors } from '../lib/ApiError.js';
 
 const createSchema = z.object({
   patientId: z.number().int().positive(),
@@ -19,7 +33,24 @@ const createSchema = z.object({
   patientIdEntryMs: z.number().int().min(0).max(600_000).optional(),
 });
 
+/** Patient Reports index: Completed vs Pending Review (any non-cancelled
+ *  screening that has not been finished yet). */
+const listQuerySchema = z.object({
+  q: z.string().max(120).optional(),
+  status: z.enum(['completed', 'pending']).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(8),
+  sort: z.enum(['name', 'code', 'date']).default('date'),
+});
+
 const captureSchema = z.object({ eye: z.enum(['od', 'os']) });
+const analyzeSchema = z.object({ eye: z.enum(['od', 'os']), seed: z.string().min(1).max(128).optional() });
+
+/** :type path params are validated inline (the validate middleware covers body/query only). */
+function parseReportType(value: string): ReportType {
+  if (value === 'provider_chart' || value === 'patient_sheet') return value;
+  throw new ApiError(400, 'VALIDATION', `Unknown report type: ${value}`);
+}
 
 const SCREENING_WRITE_ROLES = ['superadmin', 'admin', 'healthworker'];
 
@@ -30,6 +61,8 @@ export interface ScreeningRow {
   operator_id: number;
   laterality: string;
   status: string;
+  classification: string | null;
+  confidence: number | null;
   timings: string;
   started_at: string | null;
   completed_at: string | null;
@@ -56,19 +89,42 @@ function getScreening(db: Database.Database, id: number): ScreeningRow {
   return row;
 }
 
+function parseTimings(row: ScreeningRow): Record<string, number> {
+  return JSON.parse(row.timings || '{}') as Record<string, number>;
+}
+
+/** Aggregate classification across eyes: referral > inconclusive > normal. */
+const CLASS_SEVERITY: Record<Classification, number> = { normal: 0, inconclusive: 1, referral: 2 };
+
+/** Saves a derived image under the captures dir. Filenames must match the
+ *  capture-serving whitelist `^[a-f0-9-]{10,}\.(png|jpg|jpeg)$`, so the
+ *  suffixes are hex-ish: -01 processed visual, -02 Grad-CAM overlay. */
+function saveDerivedImage(dataDir: string, b64: string, suffix: '01' | '02'): string {
+  const capturesDir = path.join(dataDir, 'captures');
+  fs.mkdirSync(capturesDir, { recursive: true });
+  const file = path.join(capturesDir, `${randomUUID()}-${suffix}.png`);
+  fs.writeFileSync(file, Buffer.from(b64, 'base64'));
+  return file;
+}
+
 export function createScreeningsRouter(
   db: Database.Database,
   config: AppConfig,
   camera: CameraService,
   gpio: GpioProvider,
+  imageProcessing: ImageProcessingProvider,
+  inference: InferenceProvider,
+  printer: PrinterProvider,
   audit: AuditService,
 ): Router {
   const router = Router();
-  const { requireAuth, requireRole } = createAuthMiddleware(db, config);
-  const write = requireRole(...SCREENING_WRITE_ROLES);
+  const { requireAuth, requireRole, requirePortal } = createAuthMiddleware(db, config);
+  // Write routes are an operator route group: role checks first (unchanged),
+  // then the portal claim (patient-portal sessions never reach them).
+  const write: RequestHandler[] = [requireRole(...SCREENING_WRITE_ROLES), requirePortal('admin', 'healthworker')];
 
   /** Session start: select patient, confirm, choose eye → screenings row + timer. */
-  router.post('/', write, validate(createSchema), (req, res) => {
+  router.post('/', ...write, validate(createSchema), (req, res) => {
     const body = req.body as z.infer<typeof createSchema>;
     const patient = db.prepare(`SELECT * FROM patients WHERE id = ? AND deleted_at IS NULL`).get(body.patientId) as
       | { id: number; status: string; full_name: string }
@@ -93,7 +149,58 @@ export function createScreeningsRouter(
       entityId: id,
       details: { patientId: patient.id, laterality: body.laterality },
     });
+    emitScreeningEvent(id, 'screening:started', { laterality: body.laterality, patientId: patient.id });
     res.status(201).json({ screening: getScreening(db, id), patient });
+  });
+
+  /** Patient Reports index: one row per screening (cancelled excluded), with
+   *  search over patient name / ID / date and the per-status pill counts. */
+  router.get('/', requirePortal('admin', 'healthworker'), validate(listQuerySchema, 'query'), (req, res) => {
+    const query = req.query as unknown as z.infer<typeof listQuerySchema>;
+    const where: string[] = [`s.status != 'cancelled'`, 'p.deleted_at IS NULL'];
+    const args: unknown[] = [];
+    if (query.q) {
+      where.push(
+        `(p.full_name LIKE ? COLLATE NOCASE OR p.patient_code LIKE ? COLLATE NOCASE OR s.screening_code LIKE ? COLLATE NOCASE
+          OR date(s.created_at, 'localtime') LIKE ? OR strftime('%m/%d/%Y', s.created_at, 'localtime') LIKE ?)`,
+      );
+      const like = `%${query.q}%`;
+      args.push(like, like, like, like, like);
+    }
+    const base = `FROM screenings s JOIN patients p ON p.id = s.patient_id WHERE ${where.join(' AND ')}`;
+    const counts = db
+      .prepare(
+        `SELECT count(*) AS total,
+                coalesce(sum(CASE WHEN s.status = 'completed' THEN 1 ELSE 0 END), 0) AS completed
+         ${base}`,
+      )
+      .get(...args) as { total: number; completed: number };
+    const statusClause =
+      query.status === 'completed' ? ` AND s.status = 'completed'` : query.status === 'pending' ? ` AND s.status != 'completed'` : '';
+    const orderBy =
+      query.sort === 'name'
+        ? 'p.full_name COLLATE NOCASE, s.created_at DESC'
+        : query.sort === 'code'
+          ? 'p.patient_code, s.created_at DESC'
+          : 's.created_at DESC, s.id DESC';
+    const rows = db
+      .prepare(
+        `SELECT s.id, s.status, s.laterality, s.classification, s.created_at AS createdAt,
+                s.started_at AS startedAt, s.completed_at AS completedAt,
+                p.id AS patientId, p.patient_code AS patientCode, p.full_name AS patientName
+         ${base}${statusClause}
+         ORDER BY ${orderBy} LIMIT ? OFFSET ?`,
+      )
+      .all(...args, query.pageSize, (query.page - 1) * query.pageSize);
+    const total =
+      query.status === 'completed' ? counts.completed : query.status === 'pending' ? counts.total - counts.completed : counts.total;
+    res.json({
+      screenings: rows,
+      total,
+      page: query.page,
+      pageSize: query.pageSize,
+      counts: { all: counts.total, completed: counts.completed, pending: counts.total - counts.completed },
+    });
   });
 
   router.get('/:id', requireAuth, (req, res) => {
@@ -102,15 +209,30 @@ export function createScreeningsRouter(
     if (req.user!.role === 'patient') {
       const own = db.prepare(`SELECT 1 FROM patients WHERE id = ? AND user_id = ?`).get(screening.patient_id, req.user!.id);
       if (!own) throw Errors.forbidden('You can only view your own screenings');
+      // Screening results stay hidden until the Patient ID is issued.
+      if (patientIdNotIssued(db, req.user!)) {
+        throw new ApiError(403, 'PATIENT_ID_PENDING', PATIENT_ID_PENDING_MESSAGE);
+      }
     }
-    const images = db.prepare(`SELECT * FROM screening_images WHERE screening_id = ? ORDER BY captured_at`).all(screening.id);
+    const images = db
+      .prepare(`SELECT * FROM screening_images WHERE screening_id = ? ORDER BY captured_at, id`)
+      .all(screening.id);
+    const aiResults = db
+      .prepare(`SELECT * FROM ai_results WHERE screening_id = ? ORDER BY created_at, id`)
+      .all(screening.id);
     const patient = db.prepare(`SELECT * FROM patients WHERE id = ?`).get(screening.patient_id);
-    res.json({ screening, images, patient });
+    const reports = listReports(db, screening.id);
+    res.json({ screening, images, aiResults, reports, patient });
   });
 
-  /** Per-eye capture through the LED sequence: IR (operator confirmed) →
-   *  white → camera capture → IR restore. GPIO failure is a 503, never a crash. */
-  router.post('/:id/capture', write, validate(captureSchema), asyncHandler(async (req, res) => {
+  /**
+   * Triple-shot capture through the LED sequence: operator confirms IR
+   * alignment, then white light comes on for CAPTURE_SHOTS exposures
+   * (temporal averaging input), then IR is restored. Progress is broadcast
+   * per shot on the screening room. A new capture group for an eye replaces
+   * the previous one (retake). GPIO/camera failure is a 503, never a crash.
+   */
+  router.post('/:id/capture', ...write, validate(captureSchema), asyncHandler(async (req, res) => {
     const { eye } = req.body as z.infer<typeof captureSchema>;
     const screening = getScreening(db, Number(req.params.id));
     if (screening.status === 'completed' || screening.status === 'cancelled') {
@@ -120,71 +242,386 @@ export function createScreeningsRouter(
     const started = Date.now();
     const capturesDir = path.join(config.DATA_DIR, 'captures');
     fs.mkdirSync(capturesDir, { recursive: true });
+    const group = randomUUID();
 
-    const { steps, result } = await gpio.runCaptureSequence(async () => {
-      const capture = await camera.captureStill();
-      const filename = capture.path.split(/[\\/]/).pop() ?? `${capture.id}.bin`;
+    const persist = (shot: { id: string; path: string; data?: Buffer; mime: string; width: number; height: number; provider: string; capturedAt: string }) => {
+      const filename = shot.path.split(/[\\/]/).pop() ?? `${shot.id}.bin`;
       const targetPath = path.join(capturesDir, filename);
-      if (capture.data) fs.writeFileSync(targetPath, capture.data);
-      else if (fs.existsSync(capture.path)) fs.renameSync(capture.path, targetPath);
-      return { ...capture, path: targetPath };
-    });
-    const captureMs = Date.now() - started;
+      if (shot.data) fs.writeFileSync(targetPath, shot.data);
+      else if (fs.existsSync(shot.path)) fs.renameSync(shot.path, targetPath);
+      return { ...shot, path: targetPath };
+    };
 
-    const timings = JSON.parse(screening.timings || '{}') as Record<string, number>;
-    timings[`capture_${eye}`] = (timings[`capture_${eye}`] ?? 0) + captureMs;
+    const shots: Awaited<ReturnType<CameraService['captureStill']>>[] = [];
+    try {
+      const { steps } = await gpio.runCaptureSequence(async () => {
+        for (let i = 0; i < config.CAPTURE_SHOTS; i++) {
+          const shot = await camera.captureStill();
+          shots.push(shot);
+          emitScreeningEvent(screening.id, 'screening:capture', {
+            eye,
+            shot: i + 1,
+            of: config.CAPTURE_SHOTS,
+          });
+        }
+        return shots[shots.length - 1];
+      });
+      const captureMs = Date.now() - started;
 
-    const insert = db.transaction(() => {
-      db.prepare(`INSERT INTO screening_images (screening_id, eye, image_path) VALUES (?, ?, ?)`).run(
-        screening.id,
+      // Replace any previous group for this eye (retake = capture again).
+      const previous = db
+        .prepare(`SELECT * FROM screening_images WHERE screening_id = ? AND eye = ? AND capture_group IS NOT NULL`)
+        .all(screening.id, eye) as { image_path: string }[];
+      const timings = parseTimings(screening);
+      timings[`capture_${eye}`] = (timings[`capture_${eye}`] ?? 0) + captureMs;
+
+      const savedShots = shots.map((shot) => persist(shot));
+      const insert = db.transaction(() => {
+        db.prepare(`DELETE FROM screening_images WHERE screening_id = ? AND eye = ? AND capture_group IS NOT NULL`).run(
+          screening.id,
+          eye,
+        );
+        const stmt = db.prepare(
+          `INSERT INTO screening_images (screening_id, eye, image_path, shot_index, capture_group) VALUES (?, ?, ?, ?, ?)`,
+        );
+        savedShots.forEach((saved, i) => stmt.run(screening.id, eye, saved.path, i, group));
+        db.prepare(
+          `UPDATE screenings SET status = 'captured', timings = ?, updated_by = ?, updated_at = datetime('now') WHERE id = ?`,
+        ).run(JSON.stringify(timings), req.user!.id, screening.id);
+      });
+      insert();
+      for (const prev of previous) {
+        if (fs.existsSync(prev.image_path)) fs.unlinkSync(prev.image_path);
+      }
+      audit.log({
+        actorId: req.user!.id,
+        action: 'screening.image_captured',
+        entityType: 'screening',
+        entityId: screening.id,
+        details: { eye, shots: shots.length, provider: shots[0]?.provider, captureMs },
+      });
+
+      res.status(201).json({ image: { ...savedShots[0], eye }, shots: shots.length, group, steps, timings, captureMs });
+    } catch (err) {
+      // Remove any shots already written for this group before surfacing the error.
+      for (const shot of shots) {
+        const filename = shot.path.split(/[\\/]/).pop() ?? '';
+        const targetPath = path.join(capturesDir, filename);
+        if (fs.existsSync(targetPath)) fs.unlinkSync(targetPath);
+      }
+      const message = err instanceof Error ? err.message : 'Capture failed';
+      emitScreeningEvent(screening.id, 'screening:failed', { eye, stage: 'capture', message });
+      throw err;
+    }
+  }));
+
+  /**
+   * Analyze: run the preprocessing pipeline and inference over the eye's
+   * latest capture group, persist to ai_results, update timings and the
+   * screening aggregate, and broadcast progress/result/failure events.
+   */
+  router.post('/:id/analyze', ...write, validate(analyzeSchema), asyncHandler(async (req, res) => {
+    const { eye, seed } = req.body as z.infer<typeof analyzeSchema>;
+    const screening = getScreening(db, Number(req.params.id));
+    if (screening.status === 'completed' || screening.status === 'cancelled') {
+      throw Errors.conflict('Screening has already ended');
+    }
+
+    const latestGroup = db
+      .prepare(
+        `SELECT capture_group FROM screening_images
+         WHERE screening_id = ? AND eye = ? AND capture_group IS NOT NULL
+         ORDER BY captured_at DESC, id DESC LIMIT 1`,
+      )
+      .get(screening.id, eye) as { capture_group: string } | undefined;
+    if (!latestGroup) {
+      throw Errors.conflict('Capture this eye before analyzing');
+    }
+    const shots = db
+      .prepare(
+        `SELECT image_path FROM screening_images WHERE screening_id = ? AND capture_group = ? ORDER BY shot_index`,
+      )
+      .all(screening.id, latestGroup.capture_group) as { image_path: string }[];
+    const imagePaths = shots.map((s) => s.image_path);
+
+    try {
+      emitScreeningEvent(screening.id, 'screening:processing', { eye, stage: 'preprocessing' });
+      const pre = await imageProcessing.preprocess(imagePaths, { seed });
+
+      emitScreeningEvent(screening.id, 'screening:processing', { eye, stage: 'inference' });
+      const result = await inference.infer({
+        imagePaths,
+        seed,
+        gradCam: true,
+        budgetMs: config.GRADCAM_BUDGET_MS,
+      });
+
+      const processedPath = saveDerivedImage(config.DATA_DIR, result.processedImage.b64, '01');
+      const gradCamPath = result.gradCam ? saveDerivedImage(config.DATA_DIR, result.gradCam.b64, '02') : null;
+
+      const timings = parseTimings(screening);
+      timings[`preprocessing_${eye}`] = pre.elapsedMs;
+      timings[`inference_${eye}`] = result.inferenceTimeMs;
+
+      const insert = db.transaction(() => {
+        const aiRes = db
+          .prepare(
+            `INSERT INTO ai_results (screening_id, eye, classification, confidence, inference_time_ms,
+                                     model_version, provider, preprocess_time_ms, grad_cam_path,
+                                     processed_image_path, seed)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            screening.id,
+            eye,
+            result.classification,
+            result.confidence,
+            result.inferenceTimeMs,
+            result.modelVersion,
+            result.provider,
+            pre.elapsedMs,
+            gradCamPath,
+            processedPath,
+            result.seed,
+          );
+        // Aggregate across eyes: worst class wins.
+        const rows = db
+          .prepare(`SELECT classification FROM ai_results WHERE screening_id = ?`)
+          .all(screening.id) as { classification: Classification }[];
+        const worst = rows.reduce(
+          (acc, r) => (CLASS_SEVERITY[r.classification] > CLASS_SEVERITY[acc] ? r.classification : acc),
+          'normal' as Classification,
+        );
+        const latest = db
+          .prepare(`SELECT confidence FROM ai_results WHERE screening_id = ? ORDER BY id DESC LIMIT 1`)
+          .get(screening.id) as { confidence: number };
+        db.prepare(
+          `UPDATE screenings SET status = 'analyzed', classification = ?, confidence = ?, timings = ?,
+                                  updated_by = ?, updated_at = datetime('now') WHERE id = ?`,
+        ).run(worst, latest.confidence, JSON.stringify(timings), req.user!.id, screening.id);
+        return Number(aiRes.lastInsertRowid);
+      });
+      const aiResultId = insert();
+
+      audit.log({
+        actorId: req.user!.id,
+        action: 'ai.inference_completed',
+        entityType: 'screening',
+        entityId: screening.id,
+        details: {
+          aiResultId,
+          eye,
+          classification: result.classification,
+          provider: result.provider,
+          inferenceTimeMs: result.inferenceTimeMs,
+        },
+      });
+      emitScreeningEvent(screening.id, 'screening:result', {
         eye,
-        result.path,
-      );
-      db.prepare(
-        `UPDATE screenings SET status = 'captured', timings = ?, updated_by = ?, updated_at = datetime('now') WHERE id = ?`,
-      ).run(JSON.stringify(timings), req.user!.id, screening.id);
-    });
-    insert();
-    audit.log({
-      actorId: req.user!.id,
-      action: 'screening.image_captured',
-      entityType: 'screening',
-      entityId: screening.id,
-      details: { eye, provider: result.provider, captureMs },
-    });
+        classification: result.classification,
+        confidence: result.confidence,
+        hasHeatmap: gradCamPath !== null,
+        modelVersion: result.modelVersion,
+        provider: result.provider,
+      });
 
-    res.status(201).json({ image: { ...result, eye }, steps, timings, captureMs });
+      res.status(201).json({
+        result: {
+          id: aiResultId,
+          eye,
+          classification: result.classification,
+          confidence: result.confidence,
+          inferenceTimeMs: result.inferenceTimeMs,
+          modelVersion: result.modelVersion,
+          provider: result.provider,
+          preprocessTimeMs: pre.elapsedMs,
+          hasHeatmap: gradCamPath !== null,
+          seed: result.seed,
+        },
+        screening: getScreening(db, screening.id),
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Analysis failed';
+      emitScreeningEvent(screening.id, 'screening:failed', {
+        eye,
+        stage: 'analysis',
+        code: (err as { code?: string }).code ?? 'ANALYSIS_FAILED',
+        message,
+      });
+      throw err;
+    }
   }));
 
   /** Finish: mark completed, stamp total time. */
-  router.post('/:id/finish', write, (req, res) => {
+  router.post('/:id/finish', ...write, (req, res) => {
     const screening = getScreening(db, Number(req.params.id));
-    const timings = JSON.parse(screening.timings || '{}') as Record<string, number>;
+    const timings = parseTimings(screening);
     timings.total = screening.started_at ? Date.now() - new Date(screening.started_at + 'Z').getTime() : 0;
     db.prepare(
       `UPDATE screenings SET status = 'completed', timings = ?, completed_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`,
     ).run(JSON.stringify(timings), screening.id);
     audit.log({ actorId: req.user!.id, action: 'screening.completed', entityType: 'screening', entityId: screening.id });
+    emitScreeningEvent(screening.id, 'screening:completed', { status: 'completed' });
     res.json({ screening: getScreening(db, screening.id) });
   });
 
-  router.post('/:id/cancel', write, (req, res) => {
+  router.post('/:id/cancel', ...write, (req, res) => {
     const screening = getScreening(db, Number(req.params.id));
-    const timings = JSON.parse(screening.timings || '{}') as Record<string, number>;
+    const timings = parseTimings(screening);
     timings.total = screening.started_at ? Date.now() - new Date(screening.started_at + 'Z').getTime() : 0;
     db.prepare(
       `UPDATE screenings SET status = 'cancelled', timings = ?, completed_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`,
     ).run(JSON.stringify(timings), screening.id);
     audit.log({ actorId: req.user!.id, action: 'screening.cancelled', entityType: 'screening', entityId: screening.id });
+    // Stale open tabs learn the session ended.
+    emitScreeningEvent(screening.id, 'screening:stale', { reason: 'cancelled' });
     res.json({ screening: getScreening(db, screening.id) });
   });
 
   router.get('/:id/timings', requireAuth, (req, res) => {
     const screening = getScreening(db, Number(req.params.id));
-    const timings = JSON.parse(screening.timings || '{}') as Record<string, number>;
+    // Same patient-portal gate: timing data is screening results.
+    if (patientIdNotIssued(db, req.user!)) {
+      throw new ApiError(403, 'PATIENT_ID_PENDING', PATIENT_ID_PENDING_MESSAGE);
+    }
+    const timings = parseTimings(screening);
     const elapsed = screening.started_at ? Date.now() - new Date(screening.started_at + 'Z').getTime() : 0;
-    res.json({ timings, elapsedMs: Math.max(0, elapsed), budgetMs: 150_000 });
+    res.json({ timings, elapsedMs: Math.max(0, elapsed), budgetMs: 150_000, totalMs: timings.total ?? null });
   });
+
+  /* ------------------------------------------------------------ reports --- */
+
+  router.get('/:id/reports', requireAuth, (req, res) => {
+    const screening = getScreening(db, Number(req.params.id));
+    if (req.user!.role === 'patient') {
+      const own = db.prepare(`SELECT 1 FROM patients WHERE id = ? AND user_id = ?`).get(screening.patient_id, req.user!.id);
+      if (!own) throw Errors.forbidden('You can only view your own screenings');
+      // Reports stay hidden until the Patient ID is issued.
+      if (patientIdNotIssued(db, req.user!)) {
+        throw new ApiError(403, 'PATIENT_ID_PENDING', PATIENT_ID_PENDING_MESSAGE);
+      }
+    }
+    const reports = listReports(db, screening.id).map((r) => {
+      const lastJob = db
+        .prepare(`SELECT status, job_ref, created_at FROM print_jobs WHERE report_id = ? ORDER BY id DESC LIMIT 1`)
+        .get(r.id);
+      return { ...r, title: REPORT_TYPE_TITLES[r.report_type], lastPrint: lastJob ?? null };
+    });
+    res.json({ reports });
+  });
+
+  router.post('/:id/reports/:type/generate', ...write, asyncHandler(async (req, res) => {
+    const screening = getScreening(db, Number(req.params.id));
+    const type = parseReportType(req.params.type);
+    // Idempotent: an existing report is returned unchanged (regenerate is the
+    // explicit re-render path).
+    const existing = getReport(db, screening.id, type);
+    if (existing && fs.existsSync(existing.pdf_path)) {
+      res.status(200).json({ report: existing, regenerated: false });
+      return;
+    }
+    const { report } = await generateReport(db, config, screening.id, type, req.user!.id);
+    audit.log({
+      actorId: req.user!.id,
+      action: 'report.generated',
+      entityType: 'screening',
+      entityId: screening.id,
+      details: { reportId: report.id, reportType: type, reference: report.reference, version: report.version },
+    });
+    res.status(201).json({ report, regenerated: false });
+  }));
+
+  router.post('/:id/reports/:type/regenerate', ...write, asyncHandler(async (req, res) => {
+    const screening = getScreening(db, Number(req.params.id));
+    const type = parseReportType(req.params.type);
+    const { report } = await generateReport(db, config, screening.id, type, req.user!.id);
+    audit.log({
+      actorId: req.user!.id,
+      action: 'report.regenerated',
+      entityType: 'screening',
+      entityId: screening.id,
+      details: { reportId: report.id, reportType: type, reference: report.reference, version: report.version },
+    });
+    res.status(201).json({ report, regenerated: true });
+  }));
+
+  router.get('/:id/reports/:type/pdf', requireAuth, (req, res) => {
+    const screening = getScreening(db, Number(req.params.id));
+    if (req.user!.role === 'patient') {
+      const own = db.prepare(`SELECT 1 FROM patients WHERE id = ? AND user_id = ?`).get(screening.patient_id, req.user!.id);
+      if (!own) throw Errors.forbidden('You can only view your own screenings');
+      // Report PDFs stay hidden until the Patient ID is issued.
+      if (patientIdNotIssued(db, req.user!)) {
+        throw new ApiError(403, 'PATIENT_ID_PENDING', PATIENT_ID_PENDING_MESSAGE);
+      }
+    }
+    const type = parseReportType(req.params.type);
+    const report = getReport(db, screening.id, type);
+    if (!report || !fs.existsSync(report.pdf_path)) throw Errors.notFound('Report');
+    const download = req.query.download === '1';
+    if (download) {
+      audit.log({
+        actorId: req.user!.id,
+        action: 'report.exported',
+        entityType: 'screening',
+        entityId: screening.id,
+        details: { reportId: report.id, reportType: type, reference: report.reference },
+      });
+      res.download(report.pdf_path, path.basename(report.pdf_path));
+    } else {
+      res.type('application/pdf').sendFile(report.pdf_path);
+    }
+  });
+
+  router.post('/:id/reports/:type/print', ...write, asyncHandler(async (req, res) => {
+    const screening = getScreening(db, Number(req.params.id));
+    const type = parseReportType(req.params.type);
+    let report = getReport(db, screening.id, type);
+    if (!report) {
+      const generated = await generateReport(db, config, screening.id, type, req.user!.id);
+      report = generated.report;
+      audit.log({
+        actorId: req.user!.id,
+        action: 'report.generated',
+        entityType: 'screening',
+        entityId: screening.id,
+        details: { reportId: report.id, reportType: type, reference: report.reference, version: report.version },
+      });
+    }
+    const job = db
+      .prepare(`INSERT INTO print_jobs (report_id, status, printer, requested_by) VALUES (?, 'queued', ?, ?)`)
+      .run(report.id, config.PRINTER_NAME || 'default', req.user!.id);
+    const jobId = Number(job.lastInsertRowid);
+    try {
+      const printed = await printer.print({ pdfPath: report.pdf_path, jobName: report.reference });
+      db.prepare(`UPDATE print_jobs SET status = 'printed', job_ref = ?, completed_at = datetime('now') WHERE id = ?`).run(
+        printed.jobId,
+        jobId,
+      );
+      audit.log({
+        actorId: req.user!.id,
+        action: 'report.printed',
+        entityType: 'screening',
+        entityId: screening.id,
+        details: { reportId: report.id, reportType: type, printJobId: jobId, jobRef: printed.jobId },
+      });
+      res.status(201).json({ printJob: { id: jobId, status: 'printed', jobRef: printed.jobId } });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Print failed';
+      db.prepare(`UPDATE print_jobs SET status = 'failed', error = ?, completed_at = datetime('now') WHERE id = ?`).run(
+        message,
+        jobId,
+      );
+      audit.log({
+        actorId: req.user!.id,
+        action: 'report.print_failed',
+        entityType: 'screening',
+        entityId: screening.id,
+        details: { reportId: report.id, reportType: type, printJobId: jobId },
+      });
+      throw err;
+    }
+  }));
 
   return router;
 }

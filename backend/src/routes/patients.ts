@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import type { RequestHandler } from 'express';
 import { z } from 'zod';
 import type Database from 'better-sqlite3-multiple-ciphers';
 import type { AppConfig } from '../config.js';
@@ -13,8 +14,12 @@ import {
   updatePatient,
   verifyPatient,
   ageOf,
+  patientIdNotIssued,
+  PATIENT_ID_PENDING_MESSAGE,
 } from '../services/patientService.js';
-import { Errors } from '../lib/ApiError.js';
+import { emitPatientUpdated } from '../socket/patientEvents.js';
+import { ApiError, Errors } from '../lib/ApiError.js';
+import { findUserById } from '../db/index.js';
 
 const patientInputSchema = z.object({
   fullName: z.string().min(2, 'Enter the full name').max(120),
@@ -24,6 +29,26 @@ const patientInputSchema = z.object({
   email: z.string().email('Enter a valid email address').max(120).optional(),
   address: z.string().max(300).optional(),
 });
+
+/** Manual email-verification override (offline units): reason is required and
+ *  audit-logged; Admin-only on the server. */
+const verifyEmailSchema = z.object({
+  reason: z.string().min(5, 'Enter a reason for the override').max(300),
+});
+
+/** Email verification state of the patient's linked login account
+ *  (null = no linked account, e.g. walk-in records created by an operator). */
+export function emailVerificationFor(
+  db: Database.Database,
+  patient: { user_id: number | null },
+): { linked: boolean; verified: boolean; verifiedAt: string | null } | null {
+  if (patient.user_id == null) return null;
+  const user = db
+    .prepare(`SELECT email_verified, email_verified_at FROM users WHERE id = ?`)
+    .get(patient.user_id) as { email_verified: number; email_verified_at: string | null } | undefined;
+  if (!user) return null;
+  return { linked: true, verified: user.email_verified === 1, verifiedAt: user.email_verified_at };
+}
 
 const listQuerySchema = z.object({
   q: z.string().max(120).optional(),
@@ -39,7 +64,14 @@ const PATIENT_VERIFY_ROLES = ['superadmin', 'admin'];
 
 export function createPatientsRouter(db: Database.Database, config: AppConfig, audit: AuditService): Router {
   const router = Router();
-  const { requireAuth, requireRole } = createAuthMiddleware(db, config);
+  const { requireAuth, requireRole, requirePortal } = createAuthMiddleware(db, config);
+  // Write/verify/delete are an operator route group: role checks first
+  // (unchanged), then the portal claim.
+  const writeRoles: RequestHandler[] = [requireRole(...PATIENT_WRITE_ROLES), requirePortal('admin', 'healthworker')];
+  const deleteRoles: RequestHandler[] = [requireRole(...PATIENT_DELETE_ROLES), requirePortal('admin', 'healthworker')];
+  const verifyRoles: RequestHandler[] = [requireRole(...PATIENT_VERIFY_ROLES), requirePortal('admin', 'healthworker')];
+  // Email override: Admins only (superadmin + admin), via the Admin portal.
+  const emailVerifyRoles: RequestHandler[] = [requireRole(...PATIENT_VERIFY_ROLES), requirePortal('admin')];
 
   router.get(
     '/',
@@ -84,16 +116,23 @@ export function createPatientsRouter(db: Database.Database, config: AppConfig, a
       entityId: id,
       details: { byRole: req.user!.role },
     });
-    const screenings = db
-      .prepare(`SELECT * FROM screenings WHERE patient_id = ? ORDER BY created_at DESC`)
-      .all(id);
-    res.json({ patient, screenings });
+    // Patient portal: screening history stays hidden until the Patient ID is
+    // issued. The record itself remains readable so the portal can show the
+    // pending-ID notice.
+    const screenings = patientIdNotIssued(db, req.user!)
+      ? []
+      : db.prepare(`SELECT * FROM screenings WHERE patient_id = ? ORDER BY created_at DESC`).all(id);
+    res.json({ patient, screenings, emailVerification: emailVerificationFor(db, patient) });
   });
 
   /** Screening history for a patient. */
   router.get('/:id/screenings', requireAuth, (req, res) => {
     const id = Number(req.params.id);
     assertCanViewPatient(db, id, req.user!);
+    // Server-side gate: no screenings until the Patient ID is issued.
+    if (patientIdNotIssued(db, req.user!)) {
+      throw new ApiError(403, 'PATIENT_ID_PENDING', PATIENT_ID_PENDING_MESSAGE);
+    }
     const screenings = db
       .prepare(`SELECT * FROM screenings WHERE patient_id = ? ORDER BY created_at DESC`)
       .all(id);
@@ -102,7 +141,7 @@ export function createPatientsRouter(db: Database.Database, config: AppConfig, a
 
   router.post(
     '/',
-    requireRole(...PATIENT_WRITE_ROLES),
+    ...writeRoles,
     validate(patientInputSchema),
     (req, res) => {
       const body = req.body as z.infer<typeof patientInputSchema>;
@@ -113,7 +152,7 @@ export function createPatientsRouter(db: Database.Database, config: AppConfig, a
 
   router.patch(
     '/:id',
-    requireRole(...PATIENT_WRITE_ROLES),
+    ...writeRoles,
     validate(patientInputSchema.partial()),
     (req, res) => {
       const id = Number(req.params.id);
@@ -124,19 +163,57 @@ export function createPatientsRouter(db: Database.Database, config: AppConfig, a
         return;
       }
       const patient = updatePatient(db, audit, id, body, req.user!.id);
+      // Live fan-out: the patient's phone and any open screening tabs update.
+      emitPatientUpdated(db, id, { updatedAt: patient.updated_at });
       res.json({ patient });
     },
   );
 
-  router.delete('/:id', requireRole(...PATIENT_DELETE_ROLES), (req, res) => {
+  router.delete('/:id', ...deleteRoles, (req, res) => {
     softDeletePatient(db, audit, Number(req.params.id), req.user!.id);
     res.json({ ok: true });
   });
 
-  router.post('/:id/verify', requireRole(...PATIENT_VERIFY_ROLES), (req, res) => {
+  router.post('/:id/verify', ...verifyRoles, (req, res) => {
     const patient = verifyPatient(db, audit, Number(req.params.id), req.user!.id);
     res.json({ patient });
   });
+
+  /** Admin override for offline units: mark the linked account's email as
+   *  verified manually. Separate from Patient-ID verification — a patient
+   *  still signs in only once BOTH checks pass. Reason required; audit-logged. */
+  router.post(
+    '/:id/verify-email',
+    ...emailVerifyRoles,
+    validate(verifyEmailSchema),
+    (req, res) => {
+      const patient = assertCanViewPatient(db, Number(req.params.id), req.user!);
+      if (patient.user_id == null) {
+        throw Errors.conflict('This patient record has no linked account');
+      }
+      const user = findUserById(db, patient.user_id);
+      if (!user) throw Errors.notFound('Linked account');
+      if (user.email_verified === 1) throw Errors.conflict('This email is already verified');
+
+      // Per the activation rule, verifying the email (even manually) makes
+      // the account active — no Admin approval is needed to sign in.
+      db.prepare(
+        `UPDATE users
+         SET email_verified = 1, email_verified_at = COALESCE(email_verified_at, datetime('now')),
+             status = 'active', updated_at = datetime('now')
+         WHERE id = ?`,
+      ).run(user.id);
+      const body = req.body as z.infer<typeof verifyEmailSchema>;
+      audit.log({
+        actorId: req.user!.id,
+        action: 'email.manually_verified',
+        entityType: 'user',
+        entityId: user.id,
+        details: { patientId: patient.id, reason: body.reason },
+      });
+      res.json({ ok: true, emailVerification: emailVerificationFor(db, patient) });
+    },
+  );
 
   // Age helper surfaced for the profile view (computed server-side).
   router.get('/:id/age', requireAuth, (req, res) => {

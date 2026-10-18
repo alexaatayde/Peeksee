@@ -19,13 +19,21 @@
     "test:backend": "npm run test --workspace backend",
     "test:frontend": "npm run test --workspace frontend",
     "test:e2e": "playwright test --config tests/e2e/playwright.config.ts",
+    "test:e2e:ci": "playwright test --config tests/e2e/playwright.ci.config.ts",
     "db:init": "npm run db:init --workspace backend",
     "seed:dev": "npm run seed:dev --workspace backend",
     "keygen": "node scripts/gen-key.mjs"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.13.0",
     "@playwright/test": "^1.48.0",
     "@types/node": "^22.9.0",
     "concurrently": "^9.0.1"
+  },
+  "allowScripts": {
+    "better-sqlite3-multiple-ciphers@11.10.0": true,
+    "argon2@0.41.1": true,
+    "esbuild@0.28.2": true,
+    "esbuild@0.25.12": true
   }
 }

@@ -139,8 +139,35 @@ CREATE TABLE users (
   facility_id   INTEGER REFERENCES facilities(id),
   patient_id    INTEGER REFERENCES patients(id), -- non-null for role='patient'
   last_login_at TEXT,
+  email_verified    INTEGER NOT NULL DEFAULT 0,  -- patient gate #1 (migration 007)
+  email_verified_at TEXT,
   created_at    TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at    TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- 007_email_verification.sql — real-SMTP email verification (no mock mode).
+CREATE TABLE email_tokens (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id    INTEGER NOT NULL REFERENCES users(id),
+  purpose    TEXT NOT NULL DEFAULT 'email_verification',
+  token_hash TEXT NOT NULL UNIQUE,               -- SHA-256; raw token only inside the email
+  expires_at TEXT NOT NULL,                      -- 24 h default
+  used_at    TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE email_outbox (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id    INTEGER REFERENCES users(id),
+  "to"       TEXT NOT NULL,
+  subject    TEXT NOT NULL,
+  body       TEXT NOT NULL,                      -- contains the verification link
+  status     TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','sent','failed')),
+  attempts   INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT,
+  sent_at    TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 CREATE TABLE facilities (
@@ -256,10 +283,13 @@ no stack traces, no secrets, no patient data.
 
 | Method & path | Roles | Notes |
 |---|---|---|
-| `POST /auth/login` | public | sets cookie; returns `{user, mode labels}` |
+| `POST /auth/:portal/login` | public, rate-limited | **portal ∈ {admin, healthworker, patient}** — the portal comes from the route, never the body. Password verified first (generic invalid-credentials on failure), then the account's role is compared to the portal: mismatch → 403 `PORTAL_MISMATCH` (no cookie, audit-logged). Admin portal accepts `superadmin`+`admin`; healthworker portal `healthworker`; patient portal `patient`. Sets cookie; returns `{user, portal, patientId?}` |
+| `POST /auth/:portal/signup` | public, **rate-limited** | role assigned by the route (any role/portal/status fields in the body are ignored). Same-portal duplicate email → 409; email belonging to another portal → 403 `PORTAL_MISMATCH`. Patient sign-up also sends a verification email and returns the honest delivery outcome (`{email: {delivery: sent\|queued\|unavailable, message}}`); Admin/HealthWorker approval flows unchanged |
+| `POST /auth/patient/verify-email` | public | one-time token in body **or** query (`?token=` from the emailed link); hashed, expiring, single-use. Distinct codes: `INVALID_TOKEN` / `TOKEN_USED` / `TOKEN_EXPIRED`. Success sets `users.email_verified = 1` AND activates the account (`status = 'active'`) — email verification alone unlocks sign-in |
+| `POST /auth/patient/resend-verification` | public, **rate-limited** per address | invalidates earlier tokens and issues a new one; identical generic response whether or not the email exists (its delivery field mirrors what a real send would produce — no account enumeration) |
+| `POST /auth/login` · `POST /auth/register` | public | **legacy compatibility shims** (existing tests/seed flows; the frontend does not call them). Login derives the portal from the account's role; register keeps the old role-in-body contract and only ever creates pending accounts |
 | `POST /auth/logout` | any | revokes session, clears cookie |
-| `GET  /auth/me` | any | current user + facility |
-| `POST /auth/register` | public, **rate-limited** | body `role`; HW→pending; patient→pending patient record (per policy); **admin→pending access request, cannot sign in (no self-activation)** — SuperAdmin approves/rejects in user management |
+| `GET  /auth/me` | any | current user + facility + `portal` claim + `patientId` (patient role) |
 | `POST /auth/forgot-password` | public | **Decided flow:** records a reset request (admin queue in user management); response is the "ask your administrator for a temporary password" notice. SuperAdmin/Admin fulfills via `POST /users/:id/reset-password` |
 | `GET  /users` · `POST /users` | superadmin,admin | list/create users (also the "Users" gap screen). SuperAdmin may create Admins directly |
 | `PATCH /users/:id` · `POST /users/:id/approve` · `POST /users/:id/reject` · `POST /users/:id/deactivate` · `POST /users/:id/reset-password` | superadmin | approve/reject pending Admin access requests and HW registrations (audit-logged); reset = admin-issued temporary password |
@@ -267,7 +297,8 @@ no stack traces, no secrets, no patient data.
 | `POST /patients` | hw,admin,public(register) | create (walk-in) or self-registration (pending) |
 | `GET  /patients/:id` | hw,admin | detail |
 | `PATCH /patients/:id` | hw,admin | edit (last-write-wins by updated_at) |
-| `POST /patients/:id/verify` | admin | issue `patient_code`, status verified→active (policy: Admin issues Patient ID) |
+| `POST /patients/:id/verify` | admin | identity verification only: issues `patient_code` (policy: Admin issues Patient ID). Never blocks sign-in — activation is email-driven; the issued ID gates screening results/reports (`PATIENT_ID_PENDING` on patient-readable routes until then) |
+| `POST /patients/:id/verify-email` | admin | **manual email-verification override for offline units** (separate from Patient-ID verification); required `reason`, audit-logged (`email.manually_verified`); Admin portal only |
 | `GET  /patients/:id/screenings` | hw,admin,patient(own) | session history |
 | `GET  /screenings` · `GET /screenings/:id` | hw,admin | list/detail (patient gets own only) |
 | `POST /screenings` | hw | start session (patient + laterality) |
@@ -347,11 +378,32 @@ paths are never branched by `if (mock)` inside real code.
 - SQLCipher key strictly from `DB_KEY` env; migration files contain no data.
 - argon2id (memory ~64 MiB) for passwords; JWT short-lived (e.g. 60 min) in httpOnly
   SameSite=Strict cookie; role checks in middleware on every route.
+- **Portal isolation** (2026-10-06 hardening): each Stitch portal has its own sign-in and
+  sign-up endpoints; the portal comes from the route, never from the request body.
+  The JWT carries a `portal` claim (admin | healthworker | patient) set at sign-in from
+  the account's role — tokens without the claim are invalid. Operator route groups
+  (camera, gpio, dashboard, print queue, patients write/verify/delete, screenings
+  write/analyze/reports/print, users) run `requirePortal('admin','healthworker')` on top
+  of the role checks, so patient-portal sessions are rejected even on manipulated URLs
+  or direct API calls. Shared read routes keep the existing own-record scoping.
+  `/auth/me` and `/auth/logout` serve every portal's session. Every denied cross-portal
+  attempt is audit-logged (`auth.portal_denied` — attempted portal, actual role, email;
+  never password data) and sets no cookie.
 - **SuperAdmin bootstrap**: first SuperAdmin comes only from `SUPERADMIN_EMAIL` +
   `SUPERADMIN_PASSWORD` env at startup (idempotent seed). No self-activation anywhere:
   admin sign-up requests and HW registrations stay pending until a SuperAdmin approves.
 - Sign-up route is rate-limited (e.g. per-IP, in-memory limiter).
 - Pairing tokens: 12+ random bytes, stored hashed, single-use, short TTL.
+- Email verification (patient portal): tokens are 32 random bytes stored SHA-256
+  hashed, single-use, 24 h TTL; resend invalidates earlier tokens. Mail flows only
+  through `email_outbox` + real SMTP (nodemailer) with a retry worker — no mock
+  mode, no endpoint exposes outbox bodies (they contain the raw link). Verification
+  links come from `APP_BASE_URL`, which must be reachable from the patient's phone
+  (never localhost in production). Resend answers generically (no account
+  enumeration); its delivery field mirrors `expectedDelivery`, the outcome a real
+  send would produce right now. Audit events (`email.sent/failed/…`) never include
+  tokens or SMTP credentials. Admin manual override requires a reason and is
+  audit-logged.
 - Captures and PDFs live under `data/` outside the static web root; only served through
   authenticated routes.
 - pino logs: request ids, route, duration, status — never bodies, PHI, or stack traces in prod.

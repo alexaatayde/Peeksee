@@ -1,0 +1,32 @@
+# PeekSee backend (Express + SQLCipher + Socket.IO) — Raspberry Pi systemd unit.
+# Install: sudo cp deploy/peeksee-backend.service /etc/systemd/system/ &&
+#           sudo systemctl daemon-reload && sudo systemctl enable --now peeksee-backend
+#
+# Environment (DB_KEY, JWT_SECRET, SUPERADMIN_*, modes) lives in
+# /etc/peeksee/peeksee.env — see docs/architecture.md and README.
+
+[Unit]
+Description=PeekSee screening backend (Express + SQLite/SQLCipher)
+After=network-online.target peeksee-sidecar.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=peeksee
+Group=peeksee
+WorkingDirectory=/opt/peeksee/backend
+EnvironmentFile=/etc/peeksee/peeksee.env
+# Built JS runs under Node 20+; no transpiler on the Pi.
+ExecStart=/usr/bin/node dist/server.js
+Restart=on-failure
+RestartSec=5
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/peeksee/backend/data
+ReadOnlyPaths=/opt/peeksee/backend/dist /opt/peeksee/frontend/dist
+
+[Install]
+WantedBy=multi-user.target

@@ -23,4 +23,11 @@ export const Errors = {
   pendingApproval: () =>
     new ApiError(403, 'PENDING_APPROVAL', 'Account is pending approval and cannot sign in yet'),
   disabledAccount: () => new ApiError(403, 'ACCOUNT_DISABLED', 'Account is disabled'),
+  /** Wrong portal for the account type (sign-in / sign-up / route groups). */
+  portalMismatch: () =>
+    new ApiError(
+      403,
+      'PORTAL_MISMATCH',
+      'This account is not authorized to access this portal. Please use the correct portal for your account type.',
+    ),
 };

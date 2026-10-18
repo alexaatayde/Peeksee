@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { StatusBadge } from '../components/Badges';
+import { StatusBadge, SyncBadge } from '../components/Badges';
 import { ApiError, get, patch, post } from '../lib/api';
-import type { Patient, Screening } from '../lib/types';
+import { cachePatient, cachedPatient, pendingWritesFor, queueWrite } from '../lib/offline/store';
+import { syncNow } from '../lib/offline/sync';
+import type { EmailVerification, Patient, Screening } from '../lib/types';
 import { ageOf } from '../lib/types';
 import { useAuth } from '../stores/auth';
 import { PatientForm, type PatientFormValues } from './PatientForm';
@@ -21,12 +23,21 @@ export function PatientProfile() {
 
   const [patient, setPatient] = useState<Patient | null>(null);
   const [screenings, setScreenings] = useState<Screening[]>([]);
+  const [emailVerification, setEmailVerification] = useState<EmailVerification | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [offlineCached, setOfflineCached] = useState(false);
+  const [pendingEdit, setPendingEdit] = useState(false);
   const [editing, setEditing] = useState(false);
   const [verifying, setVerifying] = useState(false);
   const [verifyDialog, setVerifyDialog] = useState(false);
   const [verifyError, setVerifyError] = useState<string | null>(null);
+  // Manual email-verification override (offline units, Admin only).
+  const [emailOverrideDialog, setEmailOverrideDialog] = useState(false);
+  const [overrideReason, setOverrideReason] = useState('');
+  const [overrideReasonError, setOverrideReasonError] = useState<string | null>(null);
+  const [overriding, setOverriding] = useState(false);
+  const [overrideError, setOverrideError] = useState<string | null>(null);
   const [deleteConfirm, setDeleteConfirm] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
@@ -34,10 +45,28 @@ export function PatientProfile() {
     setLoading(true);
     setError(null);
     try {
-      const res = await get<{ patient: Patient; screenings: Screening[] }>(`/api/patients/${id}`);
+      const res = await get<{
+        patient: Patient;
+        screenings: Screening[];
+        emailVerification?: EmailVerification | null;
+      }>(`/api/patients/${id}`);
       setPatient(res.patient);
       setScreenings(res.screenings);
+      setEmailVerification(res.emailVerification ?? null);
+      // Populate the recent-record cache (offline record viewing).
+      void cachePatient(res.patient);
+      setPendingEdit((await pendingWritesFor(res.patient.id)).length > 0);
     } catch (err) {
+      // Offline record viewing: fall back to the encrypted cache.
+      if (!navigator.onLine) {
+        const cached = await cachedPatient(Number(id));
+        if (cached) {
+          setPatient(cached);
+          setOfflineCached(true);
+          setLoading(false);
+          return;
+        }
+      }
       setError(err instanceof ApiError ? err.message : 'Unable to load the patient record');
     } finally {
       setLoading(false);
@@ -63,11 +92,34 @@ export function PatientProfile() {
     }
   }
 
+  /** Admin manual email-verification override (offline units). */
+  async function onEmailOverride() {
+    if (overrideReason.trim().length < 5) {
+      setOverrideReasonError('Enter a reason for the override (at least 5 characters)');
+      return;
+    }
+    setOverriding(true);
+    setOverrideError(null);
+    try {
+      const res = await post<{ ok: boolean; emailVerification: EmailVerification }>(
+        `/api/patients/${id}/verify-email`,
+        { reason: overrideReason.trim() },
+      );
+      setEmailVerification(res.emailVerification);
+      setEmailOverrideDialog(false);
+      setOverrideReason('');
+    } catch (err) {
+      setOverrideError(err instanceof ApiError ? err.message : 'Unable to mark the email as verified');
+    } finally {
+      setOverriding(false);
+    }
+  }
+
   async function onDelete() {
     setDeleting(true);
     try {
       await fetch(`/api/patients/${id}`, { method: 'DELETE', credentials: 'same-origin' });
-      navigate('/patients');
+      navigate('/appointments');
     } catch {
       setDeleteConfirm(false);
       setDeleting(false);
@@ -86,32 +138,97 @@ export function PatientProfile() {
           <p role="alert" className="text-sm font-semibold text-rose-700">
             {error ?? 'Patient not found'}
           </p>
-          <Link to="/patients" className="text-xs font-semibold text-[#185699] hover:underline mt-2 inline-block">
-            Back to patients
+          <Link to="/appointments" className="text-xs font-semibold text-[#185699] hover:underline mt-2 inline-block">
+            Back to appointments
           </Link>
         </div>
       </div>
     );
   }
 
+  // Patient portal: results and reports stay hidden until the Patient ID is
+  // issued (identity verification at the health center). Sign-in itself is
+  // already allowed — email verification activates the account.
+  const patientIdPending = role === 'patient' && !patient.patient_code;
+
   return (
     <div className="mx-auto space-y-4 w-full max-w-7xl">
+      {patientIdPending && (
+        <div className="bg-white shadow-soft-card border border-amber-200/80 rounded-2xl p-4 flex items-start gap-2.5">
+          <span className="material-symbols-outlined text-amber-600 text-[20px] mt-0.5" aria-hidden>
+            badge
+          </span>
+          <div className="space-y-0.5">
+            <p className="text-xs font-semibold text-slate-900">Your Patient ID has not been issued yet</p>
+            <p className="text-[11px] leading-relaxed text-slate-600">
+              Visit the health center so staff can verify your identity. Screening results and reports stay hidden
+              until your Patient ID is issued.
+            </p>
+          </div>
+        </div>
+      )}
+      {offlineCached && (
+        <p role="status" className="text-xs font-medium text-sky-800 bg-sky-50 border border-sky-200 rounded-xl px-3 py-2.5">
+          Offline — showing the record cached on this device. Changes sync automatically when the connection to
+          PeekSee returns.
+        </p>
+      )}
+      {pendingEdit && !editing && (
+        <p
+          role="status"
+          className="text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2.5 inline-flex items-center gap-2 w-fit"
+        >
+          <SyncBadge state="pending" title="An offline edit is waiting to sync" />
+          <span>An offline edit to this record is waiting to sync.</span>
+        </p>
+      )}
       {editing ? (
         <PatientForm
           initial={patient}
           submitLabel="Save Changes"
           onCancel={() => setEditing(false)}
           onSubmit={async (values: PatientFormValues) => {
-            const res = await patch<{ patient: Patient }>(`/api/patients/${id}`, {
+            const payload = {
               fullName: values.fullName,
               dob: values.dob,
               gender: values.gender,
               phone: values.phone || undefined,
               email: values.email || undefined,
               address: values.address || undefined,
-            });
-            setPatient(res.patient);
-            setEditing(false);
+            };
+            if (!navigator.onLine) {
+              // Offline edit: queue as a pending write (last-write-wins on sync).
+              await queueWrite({
+                clientUuid: crypto.randomUUID(),
+                op: 'patient_update',
+                data: { id: patient.id, ...payload },
+                updatedAt: new Date().toISOString(),
+                createdAt: Date.now(),
+              });
+              setPendingEdit(true);
+              setEditing(false);
+              return;
+            }
+            try {
+              const res = await patch<{ patient: Patient }>(`/api/patients/${id}`, payload);
+              setPatient(res.patient);
+              setEditing(false);
+            } catch (err) {
+              if (err instanceof ApiError && !navigator.onLine) {
+                await queueWrite({
+                  clientUuid: crypto.randomUUID(),
+                  op: 'patient_update',
+                  data: { id: patient.id, ...payload },
+                  updatedAt: new Date().toISOString(),
+                  createdAt: Date.now(),
+                });
+                setPendingEdit(true);
+                setEditing(false);
+                void syncNow();
+                return;
+              }
+              throw err;
+            }
           }}
         />
       ) : (
@@ -143,6 +260,27 @@ export function PatientProfile() {
             </div>
             <div className="flex items-center gap-2 flex-wrap">
               <StatusBadge status={patient.status} />
+              {emailVerification?.linked && (
+                <span
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
+                    emailVerification.verified
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : 'bg-amber-50 text-amber-700 border-amber-200'
+                  }`}
+                  title={
+                    emailVerification.verified
+                      ? emailVerification.verifiedAt
+                        ? `Verified ${emailVerification.verifiedAt.slice(0, 10)}`
+                        : 'Email verified'
+                      : 'Email not verified'
+                  }
+                >
+                  <span className="material-symbols-outlined text-[14px]" aria-hidden>
+                    {emailVerification.verified ? 'verified' : 'error'}
+                  </span>
+                  {emailVerification.verified ? 'Email verified' : 'Email unverified'}
+                </span>
+              )}
               {role && CAN_SCREEN.includes(role) && (
                 <Link
                   to={`/screenings/new?patientId=${patient.id}`}
@@ -160,6 +298,21 @@ export function PatientProfile() {
                 >
                   <span className="material-symbols-outlined text-[16px]">verified</span>
                   Verify &amp; Issue Patient ID
+                </button>
+              )}
+              {role && CAN_VERIFY.includes(role) && emailVerification?.linked && !emailVerification.verified && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOverrideError(null);
+                    setOverrideReasonError(null);
+                    setOverrideReason('');
+                    setEmailOverrideDialog(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 border border-amber-400 text-amber-700 bg-amber-50/60 hover:bg-amber-100 transition rounded-xl text-xs font-semibold touch-target"
+                >
+                  <span className="material-symbols-outlined text-[16px]">mark_email_read</span>
+                  Mark Email Verified
                 </button>
               )}
               {role && CAN_WRITE.includes(role) && (
@@ -227,6 +380,7 @@ export function PatientProfile() {
                 </div>
               </section>
 
+              {!patientIdPending && (
               <section>
                 <div className="flex items-center justify-between mb-2">
                   <div className="flex items-center gap-1.5">
@@ -274,9 +428,12 @@ export function PatientProfile() {
                   ))}
                 </div>
               </section>
+              )}
             </div>
 
-            {/* Right pane: placeholder for the Phase 2+ report preview */}
+            {/* Right pane: hidden until the Patient ID is issued (patient
+                role) — results and reports stay locked until then. */}
+            {!patientIdPending && (
             <div className="lg:col-span-7 bg-[#f8f9ff] p-6 flex flex-col items-center justify-center text-center">
               <span className="material-symbols-outlined text-slate-300" style={{ fontSize: 56 }}>
                 description
@@ -287,6 +444,7 @@ export function PatientProfile() {
                 is built in the next increment.
               </p>
             </div>
+            )}
           </div>
         </div>
       )}
@@ -340,6 +498,82 @@ export function PatientProfile() {
                 >
                   {verifying ? 'Issuing…' : 'Confirm & Issue Patient ID'}
                   <span className="material-symbols-outlined text-[16px]">verified</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Manual email-verification override dialog (offline units) */}
+      {emailOverrideDialog && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4" role="dialog" aria-modal="true">
+          <div className="relative max-w-md w-full bg-white rounded-2xl shadow-2xl border border-slate-200/90 overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/40">
+              <h3 className="text-base font-bold text-slate-900">Mark Email as Verified</h3>
+              <button
+                type="button"
+                aria-label="Close dialog"
+                onClick={() => setEmailOverrideDialog(false)}
+                className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-400 hover:text-slate-700 transition flex items-center justify-center"
+              >
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path d="M6 18L18 6M6 6l12 12" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" />
+                </svg>
+              </button>
+            </div>
+            <div className="p-6 space-y-4">
+              <p className="text-xs text-slate-600 leading-relaxed">
+                This override confirms <strong className="text-slate-900">{patient.full_name}</strong>&apos;s email
+                address on the patient&apos;s behalf — for offline units where the verification email cannot be
+                delivered. It is separate from identity verification (Patient ID) and is audit-logged. A reason is
+                required.
+              </p>
+              <div>
+                <label
+                  htmlFor="override-reason"
+                  className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1.5"
+                >
+                  Reason for override
+                </label>
+                <textarea
+                  id="override-reason"
+                  rows={3}
+                  value={overrideReason}
+                  onChange={(e) => {
+                    setOverrideReason(e.target.value);
+                    setOverrideReasonError(null);
+                  }}
+                  placeholder="e.g. Patient presented in person; the unit is offline and no email can be sent."
+                  className="w-full px-3 py-2.5 bg-slate-50 text-xs text-slate-900 placeholder-slate-400 border border-slate-200/80 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 transition"
+                />
+                {overrideReasonError && (
+                  <p role="alert" className="mt-1.5 text-xs font-medium text-rose-700">
+                    {overrideReasonError}
+                  </p>
+                )}
+              </div>
+              {overrideError && (
+                <p role="alert" className="text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2.5">
+                  {overrideError}
+                </p>
+              )}
+              <div className="flex items-center gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setEmailOverrideDialog(false)}
+                  className="px-4 py-2 rounded-full border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 transition leading-none shadow-xs"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={overriding}
+                  onClick={() => void onEmailOverride()}
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold text-white shadow-sm hover:opacity-95 transition leading-none bg-[#185699] disabled:opacity-60"
+                >
+                  {overriding ? 'Confirming…' : 'Confirm Override'}
+                  <span className="material-symbols-outlined text-[16px]">mark_email_read</span>
                 </button>
               </div>
             </div>

@@ -1,24 +1,30 @@
 import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type Database from 'better-sqlite3-multiple-ciphers';
 import type { AppConfig } from '../config.js';
 import { findUserByEmail, toPublicUserResolved } from '../db/index.js';
 import { hashPassword, verifyPassword } from '../lib/argon.js';
-import { signToken } from '../lib/jwt.js';
+import { PORTALS, PORTAL_ROLES, roleToPortal, signToken, type Portal } from '../lib/jwt.js';
 import { ApiError, Errors } from '../lib/ApiError.js';
 import { AUTH_COOKIE, createAuthMiddleware } from '../middleware/auth.js';
 import { asyncHandler } from '../middleware/error.js';
 import { validate } from '../middleware/validate.js';
 import { auditAuth, type AuditService } from '../services/auditService.js';
+import { type EmailDelivery, type EmailService } from '../services/emailService.js';
 
 const loginSchema = z.object({
   email: z.string().email('Enter a valid email address'),
   password: z.string().min(1, 'Password is required'),
 });
 
-const registerSchema = z.object({
-  role: z.enum(['admin', 'healthworker', 'patient']),
+/**
+ * Portal sign-up body: the role is assigned by the PORTAL ROUTE. Any role,
+ * portal, or status fields a client sends are ignored (zod strips unknown
+ * keys), never trusted.
+ */
+const portalSignupSchema = z.object({
   email: z.string().email('Enter a valid email address'),
   password: z.string().min(8, 'Password must be at least 8 characters'),
   fullName: z.string().min(2, 'Enter your full name').max(120),
@@ -30,16 +36,398 @@ const registerSchema = z.object({
   address: z.string().max(300).optional(),
 });
 
+/** Legacy compatibility register body (role in body — deprecated for the
+ *  frontend, kept so existing tests and seed flows keep working). */
+const registerSchema = z.object({
+  role: z.enum(['admin', 'healthworker', 'patient']),
+  email: z.string().email('Enter a valid email address'),
+  password: z.string().min(8, 'Password must be at least 8 characters'),
+  fullName: z.string().min(2, 'Enter your full name').max(120),
+  phone: z.string().max(40).optional(),
+  facilityCode: z.string().max(40).optional(),
+  dob: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Enter a valid date of birth').optional(),
+  gender: z.enum(['male', 'female', 'other', 'unspecified']).optional(),
+  address: z.string().max(300).optional(),
+});
+
 const PASSWORD_MAX = 128;
+
+function parsePortal(value: string): Portal | null {
+  return PORTALS.includes(value as Portal) ? (value as Portal) : null;
+}
+
+/** Signs a session token, records the session (device list/revoke), and
+ *  returns the token + jti. */
+function issueSession(
+  db: Database.Database,
+  config: AppConfig,
+  user: { id: number; role: string },
+  portal: Portal,
+): string {
+  const jti = randomUUID();
+  const token = signToken(
+    { sub: user.id, role: user.role, portal, jti },
+    config.JWT_SECRET,
+    config.JWT_EXPIRES_MINUTES,
+  );
+  db.prepare(
+    `INSERT INTO sessions (jti, user_id, expires_at) VALUES (?, ?, ?)`,
+  ).run(jti, user.id, new Date(Date.now() + config.JWT_EXPIRES_MINUTES * 60_000).toISOString());
+  return token;
+}
+
+export const VERIFICATION_SENT_MESSAGE =
+  'Verification email sent. Please check your email to verify your PeekSee account.';
+
+export const VERIFICATION_QUEUED_MESSAGE =
+  "We couldn't reach the email server right now. Your verification email is queued and will be sent automatically — you can also try resending here in a moment.";
+
+export const VERIFICATION_UNAVAILABLE_MESSAGE =
+  'No email server is configured on this device, so no verification email could be sent. Visit the health center so staff can verify your email in person.';
+
+export const VERIFICATION_REQUIRED_MESSAGE = 'Please verify your email first';
+
+/** Generic resend answer — identical whether or not the address exists
+ *  (no account enumeration). */
+export const RESEND_GENERIC_MESSAGE =
+  'If this email address is registered and still unverified, a new verification email is on its way.';
+
+const VERIFY_EMAIL_SCHEMA = z.object({ token: z.string().min(16).max(256) });
+const RESEND_SCHEMA = z.object({ email: z.string().email('Enter a valid email address') });
+
+/** Issues a one-time verification token: 32 random bytes, stored SHA-256
+ *  hashed, expiring, replacing any previous token for the user (a resend
+ *  invalidates earlier links). */
+export function issueVerificationToken(
+  db: Database.Database,
+  config: AppConfig,
+  userId: number,
+): string {
+  const raw = randomBytes(32).toString('base64url');
+  const tokenHash = createHash('sha256').update(raw).digest('hex');
+  const expiresAt = new Date(Date.now() + config.EMAIL_VERIFICATION_TTL_MINUTES * 60_000).toISOString();
+  const replace = db.transaction(() => {
+    db.prepare(`DELETE FROM email_tokens WHERE user_id = ? AND purpose = 'email_verification'`).run(userId);
+    db.prepare(`INSERT INTO email_tokens (user_id, purpose, token_hash, expires_at) VALUES (?, 'email_verification', ?, ?)`).run(
+      userId,
+      tokenHash,
+      expiresAt,
+    );
+  });
+  replace();
+  return raw;
+}
+
+/** Base for links inside emails. APP_BASE_URL is authoritative (it must be
+ *  an address the patient's phone can reach — not localhost); it falls back
+ *  to the request origin only when unset (local development). */
+function verificationBaseUrl(config: AppConfig, origin: string): string {
+  return config.APP_BASE_URL ? config.APP_BASE_URL.replace(/\/+$/, '') : origin;
+}
+
+/** UI-facing message per delivery outcome — the UI must never claim "sent"
+ *  unless the SMTP send succeeded. */
+export function deliveryMessage(delivery: EmailDelivery): string {
+  if (delivery === 'sent') return VERIFICATION_SENT_MESSAGE;
+  if (delivery === 'queued') return VERIFICATION_QUEUED_MESSAGE;
+  return VERIFICATION_UNAVAILABLE_MESSAGE;
+}
+
+/** Builds the verification link, enqueues the mail through the outbox and
+ *  attempts immediate delivery. The raw token only ever appears inside the
+ *  email body/outbox row — it is never logged or returned to the client. */
+async function sendVerificationEmail(
+  db: Database.Database,
+  config: AppConfig,
+  emailService: EmailService,
+  audit: AuditService,
+  user: { id: number; email: string },
+  origin: string,
+): Promise<{ delivery: EmailDelivery }> {
+  const raw = issueVerificationToken(db, config, user.id);
+  const link = `${verificationBaseUrl(config, origin)}/verify-email?token=${raw}`;
+  const { delivery } = await emailService.send(
+    {
+      to: user.email,
+      subject: 'Verify your PeekSee account',
+      text: `Welcome to PeekSee.\n\nPlease verify your email address to activate your account:\n${link}\n\nThis link expires after ${Math.round(config.EMAIL_VERIFICATION_TTL_MINUTES / 60)} hours and can be used once.`,
+    },
+    user.id,
+  );
+  // The token issuance itself is audit-logged; the send outcome is logged
+  // inside the email service (email.sent / email.send_failed / …).
+  audit.log({
+    actorId: user.id,
+    action: 'email.verification_sent',
+    entityType: 'user',
+    entityId: user.id,
+    details: { delivery },
+  });
+  return { delivery };
+}
 
 export function createAuthRouter(
   db: Database.Database,
   config: AppConfig,
   audit: AuditService,
+  emailService: EmailService,
 ): Router {
   const router = Router();
   const { requireAuth } = createAuthMiddleware(db, config);
 
+  const resendLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 5,
+    standardHeaders: true,
+    legacyHeaders: false,
+    // Anti-spam per ADDRESS (not per IP): one kiosk serves many patients.
+    keyGenerator: (req) => String((req.body as { email?: string } | undefined)?.email ?? req.ip),
+    message: { error: { code: 'RATE_LIMITED', message: 'Too many attempts. Try again later.' } },
+  });
+
+  const registerLimiter = rateLimit({
+    windowMs: config.REGISTER_RATE_LIMIT_WINDOW_MS,
+    max: config.REGISTER_RATE_LIMIT_MAX,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: { code: 'RATE_LIMITED', message: 'Too many registration attempts. Try again later.' } },
+  });
+  const loginLimiter = rateLimit({
+    windowMs: config.LOGIN_RATE_LIMIT_WINDOW_MS,
+    max: config.LOGIN_RATE_LIMIT_MAX,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: { code: 'RATE_LIMITED', message: 'Too many sign-in attempts. Try again later.' } },
+  });
+
+  /** The portal comes from the ROUTE, never from the request body. */
+  router.post(
+    '/:portal/login',
+    loginLimiter,
+    validate(loginSchema),
+    asyncHandler(async (req, res) => {
+      const portal = parsePortal(req.params.portal);
+      if (!portal) throw new ApiError(400, 'VALIDATION', 'Unknown portal');
+      const { email, password } = req.body as z.infer<typeof loginSchema>;
+      const user = findUserByEmail(db, email);
+
+      // Password first: wrong credentials always get the generic message,
+      // regardless of portal (no account enumeration across portals).
+      if (!user || !(await verifyPassword(user.password_hash, password))) {
+        auditAuth.loginFailed(audit, email, 'invalid_credentials');
+        throw Errors.invalidCredentials();
+      }
+      // Patient accounts must complete email verification before they can
+      // reach any protected feature (checked before the approval status —
+      // the message tells them exactly what to do, and the client offers a
+      // resend option on this code).
+      if (user.role === 'patient' && !user.email_verified) {
+        audit.log({ actorId: null, action: 'auth.unverified_email', details: { email } });
+        throw new ApiError(403, 'EMAIL_UNVERIFIED', VERIFICATION_REQUIRED_MESSAGE);
+      }
+      // Patients no longer wait for Admin approval: email verification
+      // activates the account (the Admin only issues the Patient ID, which
+      // never blocks sign-in). Admin/HealthWorker pending rules unchanged.
+      if (user.status === 'pending' && user.role !== 'patient') {
+        auditAuth.loginFailed(audit, email, 'pending_approval');
+        throw Errors.pendingApproval();
+      }
+      if (user.status === 'disabled') {
+        auditAuth.loginFailed(audit, email, 'account_disabled');
+        throw Errors.disabledAccount();
+      }
+
+      // Only after the password verifies: is the account for THIS portal?
+      if (!PORTAL_ROLES[portal].includes(user.role)) {
+        audit.log({
+          actorId: null,
+          action: 'auth.portal_denied',
+          details: { attemptedPortal: portal, actualRole: user.role, email },
+        });
+        // No session cookie on a denied attempt.
+        throw Errors.portalMismatch();
+      }
+
+      const token = issueSession(db, config, user, portal);
+      db.prepare(`UPDATE users SET last_login_at = datetime('now') WHERE id = ?`).run(user.id);
+      auditAuth.loginSuccess(audit, user.id, user.role);
+
+      res.cookie(AUTH_COOKIE, token, {
+        httpOnly: true,
+        sameSite: 'strict',
+        secure: config.COOKIE_SECURE,
+        maxAge: config.JWT_EXPIRES_MINUTES * 60 * 1000,
+        path: '/',
+      });
+      const patientId =
+        user.role === 'patient'
+          ? ((db.prepare(`SELECT id FROM patients WHERE user_id = ?`).get(user.id) as
+              | { id: number }
+              | undefined)?.id ?? null)
+          : null;
+      res.json({ user: toPublicUserResolved(db, user), portal, patientId });
+    }),
+  );
+
+  /**
+   * Portal sign-up: the role is assigned by the route. Existing approval
+   * behavior per portal is unchanged (pending states, SuperAdmin approval,
+   * patient verification by an Admin).
+   */
+  router.post(
+    '/:portal/signup',
+    registerLimiter,
+    validate(portalSignupSchema),
+    asyncHandler(async (req, res) => {
+      const portal = parsePortal(req.params.portal);
+      if (!portal) throw new ApiError(400, 'VALIDATION', 'Unknown portal');
+      const body = req.body as z.infer<typeof portalSignupSchema>;
+      if (body.password.length > PASSWORD_MAX) {
+        throw new ApiError(400, 'VALIDATION', 'Password is too long');
+      }
+
+      const existing = findUserByEmail(db, body.email);
+      if (existing) {
+        const existingPortal = roleToPortal(existing.role);
+        if (!existingPortal || existingPortal !== portal) {
+          // The email belongs to an account of a different portal.
+          audit.log({
+            actorId: null,
+            action: 'auth.portal_denied',
+            details: { attemptedPortal: portal, actualRole: existing.role, email: body.email, context: 'signup_duplicate_email' },
+          });
+          throw Errors.portalMismatch();
+        }
+        throw Errors.conflict('An account with this email already exists');
+      }
+
+      // The registerable role per portal is the portal key itself
+      // (admin → 'admin', healthworker → 'healthworker', patient → 'patient').
+      // superadmin is never self-registerable — seeded from env only.
+      const role = portal;
+      const { userId } = await createPendingAccount(db, audit, {
+        ...body,
+        role,
+        facilityCode: body.facilityCode,
+      });
+      // Patient accounts require email verification (the Email Address field
+      // is the verification channel, not just contact information). The
+      // response carries the honest delivery outcome — the UI must never say
+      // "email sent" unless delivery === 'sent'.
+      let email: { delivery: EmailDelivery; message: string } | undefined;
+      if (role === 'patient') {
+        const origin = `${req.protocol}://${req.get('host')}`;
+        const result = await sendVerificationEmail(db, config, emailService, audit, { id: userId, email: body.email }, origin);
+        email = { delivery: result.delivery, message: deliveryMessage(result.delivery) };
+      }
+      res.status(201).json({ userId, status: 'pending', portal, email });
+    }),
+  );
+
+  /** One-time email verification (public — the user may not be signed in).
+   *  The token is validated server-side: hashed, expiring, single-use. The
+   *  token may arrive in the body (form submit) or the query (the emailed
+   *  link carries ?token=…). Distinct codes let the landing page show
+   *  success / expired / used / invalid states. */
+  router.post('/patient/verify-email', (req, res) => {
+    const candidate =
+      (req.body as { token?: unknown } | undefined)?.token ??
+      (typeof req.query.token === 'string' ? req.query.token : undefined);
+    const parsed = VERIFY_EMAIL_SCHEMA.safeParse({ token: candidate });
+    if (!parsed.success) {
+      audit.log({ actorId: null, action: 'email.verification_failed', details: { reason: 'malformed' } });
+      throw new ApiError(
+        400,
+        'INVALID_TOKEN',
+        'This verification link is invalid. Request a new one below.',
+      );
+    }
+
+    const tokenHash = createHash('sha256').update(parsed.data.token).digest('hex');
+    const row = db
+      .prepare(`SELECT * FROM email_tokens WHERE token_hash = ? AND purpose = 'email_verification'`)
+      .get(tokenHash) as
+      | { id: number; user_id: number; expires_at: string; used_at: string | null }
+      | undefined;
+
+    const fail = (code: string, message: string, reason: string) => {
+      audit.log({ actorId: null, action: 'email.verification_failed', details: { reason } });
+      throw new ApiError(400, code, message);
+    };
+    if (!row) return fail('INVALID_TOKEN', 'This verification link is invalid. Request a new one below.', 'invalid');
+    if (row.used_at) {
+      return fail(
+        'TOKEN_USED',
+        'This verification link has already been used. Your email may already be verified — sign in to continue.',
+        'used',
+      );
+    }
+    if (new Date(row.expires_at).getTime() < Date.now()) {
+      return fail('TOKEN_EXPIRED', 'This verification link has expired. Request a new one below.', 'expired');
+    }
+
+    // Email verification ACTIVATES the patient account — no Admin approval is
+    // needed to sign in (Admin verification only issues the Patient ID). The
+    // activation is recorded in the audit log.
+    db.prepare(
+      `UPDATE users
+       SET email_verified = 1, email_verified_at = COALESCE(email_verified_at, datetime('now')),
+           status = 'active', updated_at = datetime('now')
+       WHERE id = ?`,
+    ).run(row.user_id);
+    db.prepare(`UPDATE email_tokens SET used_at = datetime('now') WHERE id = ?`).run(row.id);
+    audit.log({
+      actorId: row.user_id,
+      action: 'email.verification_completed',
+      entityType: 'user',
+      entityId: row.user_id,
+      details: { activatedAccount: true },
+    });
+    res.json({ ok: true, message: 'Your email address is verified.' });
+  });
+
+  /** Resend the verification email (rate-limited per address). The response
+   *  is identical whether or not the address exists — never reveal whether
+   *  the email is registered or already verified. */
+  router.post(
+    '/patient/resend-verification',
+    resendLimiter,
+    validate(RESEND_SCHEMA),
+    asyncHandler(async (req, res) => {
+      const { email } = req.body as z.infer<typeof RESEND_SCHEMA>;
+      const user = findUserByEmail(db, email);
+      if (user && user.role === 'patient' && !user.email_verified) {
+        const origin = `${req.protocol}://${req.get('host')}`;
+        const result = await sendVerificationEmail(db, config, emailService, audit, user, origin);
+        audit.log({ actorId: user.id, action: 'email.verification_resend', entityType: 'user', entityId: user.id, details: { delivery: result.delivery } });
+        // Same generic wording for a real send — the delivery outcome is
+        // shared with queued/unavailable below so the UI can stay honest.
+        res.json({
+          ok: true,
+          delivery: result.delivery,
+          message:
+            result.delivery === 'sent' ? RESEND_GENERIC_MESSAGE : deliveryMessage(result.delivery),
+        });
+        return;
+      }
+      // No such account / already verified / non-patient: the generic answer.
+      // delivery mirrors what a real send attempt would produce right now
+      // (expectedDelivery) so the response never reveals existence.
+      const delivery = emailService.expectedDelivery;
+      res.json({
+        ok: true,
+        delivery,
+        message: delivery === 'sent' ? RESEND_GENERIC_MESSAGE : deliveryMessage(delivery),
+      });
+    }),
+  );
+
+  /* --------------------------------------------------- legacy endpoints ---
+   * Compatibility shims (existing tests/seed flows). The frontend no longer
+   * calls these. /login derives the portal from the ACCOUNT's role — no
+   * cross-portal sign-in is possible through it; /register keeps the old
+   * role-in-body contract and only ever creates pending accounts.
+   */
   router.post(
     '/login',
     validate(loginSchema),
@@ -51,7 +439,12 @@ export function createAuthRouter(
         auditAuth.loginFailed(audit, email, 'invalid_credentials');
         throw Errors.invalidCredentials();
       }
-      if (user.status === 'pending') {
+      if (user.role === 'patient' && !user.email_verified) {
+        audit.log({ actorId: null, action: 'auth.unverified_email', details: { email } });
+        throw new ApiError(403, 'EMAIL_UNVERIFIED', VERIFICATION_REQUIRED_MESSAGE);
+      }
+      // Same activation rule as the portal login above.
+      if (user.status === 'pending' && user.role !== 'patient') {
         auditAuth.loginFailed(audit, email, 'pending_approval');
         throw Errors.pendingApproval();
       }
@@ -60,7 +453,9 @@ export function createAuthRouter(
         throw Errors.disabledAccount();
       }
 
-      const token = signToken({ sub: user.id, role: user.role }, config.JWT_SECRET, config.JWT_EXPIRES_MINUTES);
+      const portal = roleToPortal(user.role);
+      if (!portal) throw Errors.portalMismatch();
+      const token = issueSession(db, config, user, portal);
       db.prepare(`UPDATE users SET last_login_at = datetime('now') WHERE id = ?`).run(user.id);
       auditAuth.loginSuccess(audit, user.id, user.role);
 
@@ -71,83 +466,116 @@ export function createAuthRouter(
         maxAge: config.JWT_EXPIRES_MINUTES * 60 * 1000,
         path: '/',
       });
-      res.json({ user: toPublicUserResolved(db, user) });
+      const patientId =
+        user.role === 'patient'
+          ? ((db.prepare(`SELECT id FROM patients WHERE user_id = ?`).get(user.id) as
+              | { id: number }
+              | undefined)?.id ?? null)
+          : null;
+      res.json({ user: toPublicUserResolved(db, user), portal, patientId });
+    }),
+  );
+
+  router.post(
+    '/register',
+    registerLimiter,
+    validate(registerSchema),
+    asyncHandler(async (req, res) => {
+      const body = req.body as z.infer<typeof registerSchema>;
+      if (body.password.length > PASSWORD_MAX) {
+        throw new ApiError(400, 'VALIDATION', 'Password is too long');
+      }
+      const existing = findUserByEmail(db, body.email);
+      if (existing) throw Errors.conflict('An account with this email already exists');
+      const { userId } = await createPendingAccount(db, audit, body);
+      let email: { delivery: EmailDelivery; message: string } | undefined;
+      if (body.role === 'patient') {
+        const origin = `${req.protocol}://${req.get('host')}`;
+        const result = await sendVerificationEmail(db, config, emailService, audit, { id: userId, email: body.email }, origin);
+        email = { delivery: result.delivery, message: deliveryMessage(result.delivery) };
+      }
+      // SuperAdmin cannot self-register; it is seeded from the environment only.
+      res.status(201).json({ userId, status: 'pending', email });
     }),
   );
 
   router.post('/logout', requireAuth, (req, res) => {
+    if (req.sessionJti) {
+      db.prepare(`UPDATE sessions SET revoked_at = datetime('now') WHERE jti = ?`).run(req.sessionJti);
+    }
     auditAuth.logout(audit, req.user!.id);
     res.clearCookie(AUTH_COOKIE, { path: '/' });
     res.json({ ok: true });
   });
 
   router.get('/me', requireAuth, (req, res) => {
-    res.json({ user: toPublicUserResolved(db, req.user!) });
+    const user = req.user!;
+    const patientId =
+      user.role === 'patient'
+        ? ((db.prepare(`SELECT id FROM patients WHERE user_id = ?`).get(user.id) as
+            | { id: number }
+            | undefined)?.id ?? null)
+        : null;
+    res.json({ user: toPublicUserResolved(db, user), portal: req.portal ?? null, patientId });
   });
 
-  router.post(
-    '/register',
-    rateLimit({
-      windowMs: config.REGISTER_RATE_LIMIT_WINDOW_MS,
-      max: config.REGISTER_RATE_LIMIT_MAX,
-      standardHeaders: true,
-      legacyHeaders: false,
-      message: { error: { code: 'RATE_LIMITED', message: 'Too many registration attempts. Try again later.' } },
-    }),
-    validate(registerSchema),
-    asyncHandler(async (req, res) => {
-      const body = req.body as z.infer<typeof registerSchema>;
-
-      if (body.password.length > PASSWORD_MAX) {
-        throw new ApiError(400, 'VALIDATION', 'Password is too long');
-      }
-      const existing = findUserByEmail(db, body.email);
-      if (existing) throw Errors.conflict('An account with this email already exists');
-
-      let facilityId: number | null = null;
-      if (body.facilityCode) {
-        const facility = db.prepare('SELECT id FROM facilities WHERE code = ?').get(body.facilityCode) as
-          | { id: number }
-          | undefined;
-        if (!facility) {
-          throw new ApiError(400, 'VALIDATION', 'Unknown facility code', { facilityCode: body.facilityCode });
-        }
-        facilityId = facility.id;
-      }
-
-      if (body.role === 'patient' && (!body.dob || !body.gender)) {
-        throw new ApiError(400, 'VALIDATION', 'Date of birth and gender are required for patient registration');
-      }
-
-      const passwordHash = await hashPassword(body.password);
-      const create = db.transaction(() => {
-        const result = db
-          .prepare(
-            `INSERT INTO users (email, password_hash, full_name, phone, role, status, facility_id)
-             VALUES (?, ?, ?, ?, ?, 'pending', ?)`,
-          )
-          .run(body.email, passwordHash, body.fullName, body.phone ?? null, body.role, facilityId);
-        const userId = Number(result.lastInsertRowid);
-        if (body.role === 'patient') {
-          // Demographics snapshot + the pending clinical record the Admin
-          // will verify (Phase 2 verification issues the Patient ID).
-          db.prepare(
-            `INSERT INTO patient_registrations (user_id, dob, gender, address) VALUES (?, ?, ?, ?)`,
-          ).run(userId, body.dob!, body.gender!, body.address ?? null);
-          db.prepare(
-            `INSERT INTO patients (full_name, dob, gender, phone, email, address, status, user_id)
-             VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`,
-          ).run(body.fullName, body.dob!, body.gender!, body.phone ?? null, body.email, body.address ?? null, userId);
-        }
-        return userId;
-      });
-      const userId = create();
-      auditAuth.register(audit, userId, body.role);
-
-      // SuperAdmin cannot self-register; it is seeded from the environment only.
-      res.status(201).json({ userId, status: 'pending' });
-    }),
-  );
-
   return router;
+}
+
+/** Shared pending-account creation for the portal + legacy sign-up flows. */
+async function createPendingAccount(
+  db: Database.Database,
+  audit: AuditService,
+  body: {
+    role: string;
+    email: string;
+    password: string;
+    fullName: string;
+    phone?: string;
+    facilityCode?: string;
+    dob?: string;
+    gender?: 'male' | 'female' | 'other' | 'unspecified';
+    address?: string;
+  },
+): Promise<{ userId: number }> {
+  let facilityId: number | null = null;
+  if (body.facilityCode) {
+    const facility = db.prepare('SELECT id FROM facilities WHERE code = ?').get(body.facilityCode) as
+      | { id: number }
+      | undefined;
+    if (!facility) {
+      throw new ApiError(400, 'VALIDATION', 'Unknown facility code', { facilityCode: body.facilityCode });
+    }
+    facilityId = facility.id;
+  }
+
+  if (body.role === 'patient' && (!body.dob || !body.gender)) {
+    throw new ApiError(400, 'VALIDATION', 'Date of birth and gender are required for patient registration');
+  }
+
+  const passwordHash = await hashPassword(body.password);
+  const create = db.transaction(() => {
+    const result = db
+      .prepare(
+        `INSERT INTO users (email, password_hash, full_name, phone, role, status, facility_id)
+         VALUES (?, ?, ?, ?, ?, 'pending', ?)`,
+      )
+      .run(body.email, passwordHash, body.fullName, body.phone ?? null, body.role, facilityId);
+    const userId = Number(result.lastInsertRowid);
+    if (body.role === 'patient') {
+      // Demographics snapshot + the pending clinical record the Admin
+      // will verify (verification issues the Patient ID).
+      db.prepare(
+        `INSERT INTO patient_registrations (user_id, dob, gender, address) VALUES (?, ?, ?, ?)`,
+      ).run(userId, body.dob!, body.gender!, body.address ?? null);
+      db.prepare(
+        `INSERT INTO patients (full_name, dob, gender, phone, email, address, status, user_id)
+         VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`,
+      ).run(body.fullName, body.dob!, body.gender!, body.phone ?? null, body.email, body.address ?? null, userId);
+    }
+    return userId;
+  });
+  const userId = create();
+  auditAuth.register(audit, userId, body.role);
+  return { userId };
 }

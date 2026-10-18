@@ -57,8 +57,8 @@ export function ScreeningNew() {
       <div className="mx-auto w-full max-w-4xl">
         <div className="bg-white shadow-soft-card border border-slate-200/80 rounded-2xl p-10 text-center space-y-3">
           <p className="text-sm font-semibold text-slate-700">Screening sessions are operated by health workers.</p>
-          <Link to="/patients" className="text-xs font-semibold text-[#185699] hover:underline inline-block">
-            Back to patients
+          <Link to="/appointments" className="text-xs font-semibold text-[#185699] hover:underline inline-block">
+            Back to appointments
           </Link>
         </div>
       </div>
@@ -69,8 +69,8 @@ export function ScreeningNew() {
       <div className="mx-auto w-full max-w-4xl">
         <div className="bg-white shadow-soft-card border border-slate-200/80 rounded-2xl p-10 text-center space-y-3">
           <p role="alert" className="text-sm font-semibold text-rose-700">{error}</p>
-          <Link to="/patients" className="text-xs font-semibold text-[#185699] hover:underline inline-block">
-            Back to patients
+          <Link to="/appointments" className="text-xs font-semibold text-[#185699] hover:underline inline-block">
+            Back to appointments
           </Link>
         </div>
       </div>

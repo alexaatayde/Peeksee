@@ -1,0 +1,661 @@
+import { createHash, randomBytes } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import PDFDocument from 'pdfkit';
+import QRCode from 'qrcode';
+import type Database from 'better-sqlite3-multiple-ciphers';
+import type { AppConfig } from '../config.js';
+import { Errors } from '../lib/ApiError.js';
+import type { Classification } from './inferenceService.js';
+
+/**
+ * PDFKit report generators (Increment 3). Two documents per screening:
+ *  - provider_chart: "PRELIMINARY CATARACT SCREENING REPORT" — the medical
+ *    chart matching the Stitch report-modal document layout (§4.5): header
+ *    band, patient block, LEFT EYE | RIGHT EYE side-by-side with fundus
+ *    photograph, Grad-CAM, findings I–V, interpretation, classification
+ *    badge, confidence, physician footer.
+ *  - patient_sheet: "PATIENT INFORMATION SHEET" — plain-language summary,
+ *    referral recommendation, pairing QR code, disclaimer.
+ * Both carry the patient ID and the report reference number. Both carry the
+ * screening-vs-diagnosis disclaimer (a preliminary screening result is not a
+ * diagnosis and requires ophthalmologist confirmation).
+ */
+
+export type ReportType = 'provider_chart' | 'patient_sheet';
+
+export const REPORT_TYPES: ReportType[] = ['provider_chart', 'patient_sheet'];
+
+export const REPORT_TYPE_TITLES: Record<ReportType, string> = {
+  provider_chart: 'PRELIMINARY CATARACT SCREENING REPORT',
+  patient_sheet: 'PATIENT INFORMATION SHEET',
+};
+
+export interface ReportRow {
+  id: number;
+  screening_id: number;
+  report_type: ReportType;
+  reference: string;
+  version: number;
+  pdf_path: string;
+  pairing_token_hash: string | null;
+  generated_by: number | null;
+  generated_at: string;
+}
+
+export interface AiResultRow {
+  id: number;
+  screening_id: number;
+  eye: 'od' | 'os';
+  classification: Classification;
+  confidence: number;
+  inference_time_ms: number;
+  model_version: string;
+  provider: 'mock' | 'onnx';
+  preprocess_time_ms: number | null;
+  grad_cam_path: string | null;
+  processed_image_path: string | null;
+  seed: string | null;
+  created_at: string;
+}
+
+export interface ScreeningImageRow {
+  id: number;
+  screening_id: number;
+  eye: 'od' | 'os';
+  image_path: string;
+  shot_index: number;
+  capture_group: string | null;
+  captured_at: string;
+}
+
+/* ------------------------------------------------------------- palette --- */
+
+const BRAND = '#185699';
+const INK = '#0f172a';
+const MUTED = '#64748b';
+const HAIRLINE = '#e2e8f0';
+
+const CLASS_STYLE: Record<Classification, { fill: string; text: string; label: string }> = {
+  normal: { fill: '#d1fae5', text: '#047857', label: 'Normal' },
+  referral: { fill: '#ffe4e6', text: '#be123c', label: 'Referral Needed' },
+  inconclusive: { fill: '#fef3c7', text: '#b45309', label: 'Inconclusive' },
+};
+
+/* -------------------------------------------------------------- text --- */
+
+export const DISCLAIMER =
+  'This report is an AI-assisted preliminary screening result and is NOT a diagnosis. ' +
+  'The result must be reviewed and confirmed by a qualified ophthalmologist before any ' +
+  'clinical decision is made.';
+
+/** Findings I–V + interpretation, template-derived from the classification
+ *  (the INT8 model outputs the class only; findings describe the class). */
+export function buildFindings(classification: Classification): { sections: string[]; interpretation: string } {
+  if (classification === 'referral') {
+    return {
+      sections: [
+        'I. Optic Disc: The optic disc is partially visualized with reduced definition of the disc margins secondary to decreased fundus clarity.',
+        'II. Retinal Vessels: Retinal vessels are faintly visualized with reduced contrast and apparent obscuration.',
+        'III. Macula and Fovea: The macular and foveal regions are partially obscured, limiting detailed assessment.',
+        'IV. Retina: The visible retinal background demonstrates diffuse haziness and reduced contrast, with limited visualization of the posterior pole. No definite focal retinal lesion can be reliably assessed due to the reduced fundus visibility.',
+        'V. Fundus Visibility / Media Clarity: Fundus visualization is significantly reduced, with diffuse haze and decreased visibility of the retinal structures, suggestive of possible ocular media opacity.',
+      ],
+      interpretation:
+        'Reduced fundus visibility is noted, suggestive of possible ocular media opacity. Referral for comprehensive ophthalmologic evaluation is recommended.',
+    };
+  }
+  if (classification === 'inconclusive') {
+    return {
+      sections: [
+        'I. Optic Disc: The optic disc cannot be reliably assessed in the captured image.',
+        'II. Retinal Vessels: Retinal vessel assessment is limited by image quality.',
+        'III. Macula and Fovea: The macula and fovea cannot be reliably assessed in the captured image.',
+        'IV. Retina: The retinal background cannot be reliably assessed due to limited image quality.',
+        'V. Fundus Visibility / Media Clarity: Fundus visualization is inadequate for a reliable automated assessment.',
+      ],
+      interpretation:
+        'Image quality was insufficient for a reliable automated assessment. A repeat screening is recommended.',
+    };
+  }
+  return {
+    sections: [
+      'I. Optic Disc: The optic disc is well-defined with a pinkish coloration and preserved neuroretinal rim. No apparent disc edema, hemorrhage, or pallor.',
+      'II. Retinal Vessels: Retinal arteries and veins demonstrate regular caliber, course, and branching pattern. No apparent vascular tortuosity, hemorrhages, or other evident vascular abnormalities.',
+      'III. Macula and Fovea: The macula appears flat with a preserved foveal reflex. No apparent macular hemorrhage, exudation, pigmentary abnormality, or focal lesion identified within the captured field.',
+      'IV. Retina: The visible retinal background demonstrates uniform coloration and preserved vascular distribution. No apparent retinal hemorrhages, cotton-wool spots, hard exudates, focal lesions, or other gross abnormalities identified.',
+      'V. Fundus Visibility / Media Clarity: Fundus visualization is clear and adequate for assessment.',
+    ],
+    interpretation: 'The fundus demonstrates no apparent abnormality.',
+  };
+}
+
+export function referralRecommendation(classification: Classification): string {
+  if (classification === 'referral') {
+    return 'Referral recommended: please schedule a comprehensive eye examination with an ophthalmologist within two weeks.';
+  }
+  if (classification === 'inconclusive') {
+    return 'Repeat screening recommended: the captured images were insufficient for a reliable assessment.';
+  }
+  return 'No referral recommended at this time. Routine follow-up per the clinic schedule.';
+}
+
+const EYE_LABEL = { od: 'LEFT EYE', os: 'RIGHT EYE' } as const;
+const EYE_TITLE = { od: 'Left Eye', os: 'Right Eye' } as const;
+
+function fmtDate(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const d = new Date(iso.endsWith('Z') ? iso : `${iso}Z`);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleDateString('en-US', { month: 'numeric', day: 'numeric', year: 'numeric' });
+}
+
+function fmtDateTime(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const d = new Date(iso.endsWith('Z') ? iso : `${iso}Z`);
+  if (Number.isNaN(d.getTime())) return '—';
+  return `${d.toLocaleDateString('en-US', { month: 'numeric', day: 'numeric', year: 'numeric' })} / ${d.toLocaleTimeString('en-US', {
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  })}`;
+}
+
+function ageOf(dob: string): number {
+  const d = new Date(dob);
+  const now = new Date();
+  let age = now.getFullYear() - d.getFullYear();
+  const m = now.getMonth() - d.getMonth();
+  if (m < 0 || (m === 0 && now.getDate() < d.getDate())) age--;
+  return age;
+}
+
+export function makeReportReference(screeningId: number, type: ReportType): string {
+  return `PSR-${String(screeningId).padStart(6, '0')}-${type === 'provider_chart' ? 'MC' : 'PI'}`;
+}
+
+/* ------------------------------------------------------- shared layout --- */
+
+function drawHeader(doc: PDFKit.PDFDocument, subtitle: string, title: string): void {
+  doc.rect(0, 0, 612, 70).fill(BRAND);
+  // Eye mark: outer almond + pupil, in white.
+  doc.save().translate(48, 35);
+  doc.path('M -13 0 Q 0 -11 13 0 Q 0 11 -13 0 Z').fill('#ffffff');
+  doc.circle(0, 0, 3.4).fill(BRAND);
+  doc.restore();
+  doc.fill('#ffffff').font('Helvetica-Bold').fontSize(17).text('PEEKSEE', 66, 18, { width: 200 });
+  doc.font('Helvetica').fontSize(6.5).fill('#cce5ff').text(subtitle, 66, 36.5, { width: 380 });
+  doc.font('Helvetica-Bold').fontSize(11).fill('#ffffff').text(title, 66, 46, {
+    width: 500,
+    characterSpacing: 1.2,
+  });
+}
+
+/** Draws a rounded classification badge + confidence row. */
+function drawBadge(d: PDFKit.PDFDocument, x: number, y: number, width: number, classification: Classification): void {
+  const style = CLASS_STYLE[classification];
+  const label = style.label;
+  const w = Math.min(width, d.widthOfString(label) + 16);
+  d.roundedRect(x, y - 8, w, 15, 7.5).fill(style.fill);
+  d.font('Helvetica-Bold').fontSize(8).fill(style.text).text(label, x + 8, y - 4.5, { width: w - 16 });
+}
+
+function drawDisclaimer(d: PDFKit.PDFDocument, y: number, width: number): number {
+  d.font('Helvetica').fontSize(7).fill(MUTED);
+  const h = d.heightOfString(DISCLAIMER, { width: width - 16 });
+  d.roundedRect(40, y, width, h + 12, 4).stroke(HAIRLINE);
+  d.text(DISCLAIMER, 48, y + 6, { width: width - 16, lineGap: 1 });
+  return y + h + 12;
+}
+
+function drawFooter(d: PDFKit.PDFDocument, ctx: ReportContext, y: number, width: number): number {
+  d.font('Helvetica').fontSize(8).fill(INK);
+  d.text('Attending Physician:', 40, y, { continued: true, width: 130 });
+  d.font('Helvetica-Bold').text(ctx.operatorName, { width: width - 130 - 140 });
+  d.font('Helvetica-Oblique').fontSize(10).fill('#0369a1').text(ctx.operatorInitials, width - 130, y - 4, { width: 90 });
+  return y + 16;
+}
+
+/* -------------------------------------------------------- report ctx --- */
+
+export interface ReportContext {
+  screeningId: number;
+  screeningCode: string;
+  screeningStartedAt: string | null;
+  reportType: ReportType;
+  reference: string;
+  version: number;
+  generatedAt: string;
+  patient: {
+    fullName: string;
+    patientCode: string;
+    dob: string;
+    gender: string;
+    phone: string | null;
+    address: string | null;
+    age: number;
+  };
+  operatorName: string;
+  operatorInitials: string;
+  eyes: Record<
+    'od' | 'os',
+    {
+      captured: boolean;
+      imagePath: string | null;
+      result: AiResultRow | null;
+    }
+  >;
+  pairing?: { token: string; expiresAt: string };
+}
+
+export function buildReportContext(
+  db: Database.Database,
+  config: Pick<AppConfig, 'PAIRING_TOKEN_TTL_MINUTES'>,
+  screeningId: number,
+  reportType: ReportType,
+): ReportContext {
+  const screening = db
+    .prepare(
+      `SELECT s.*, p.full_name AS patient_name, p.patient_code, p.dob, p.gender, p.phone, p.address,
+              u.full_name AS operator_name
+       FROM screenings s
+       JOIN patients p ON p.id = s.patient_id
+       LEFT JOIN users u ON u.id = s.operator_id
+       WHERE s.id = ?`,
+    )
+    .get(screeningId) as
+    | {
+        patient_id: number;
+        screening_code: string;
+        patient_name: string;
+        patient_code: string | null;
+        dob: string;
+        gender: string;
+        phone: string | null;
+        address: string | null;
+        operator_name: string | null;
+        started_at: string | null;
+        completed_at: string | null;
+      }
+    | undefined;
+  if (!screening) throw Errors.notFound('Screening');
+
+  const aiResults = db
+    .prepare(`SELECT * FROM ai_results WHERE screening_id = ? ORDER BY created_at, id`)
+    .all(screeningId) as AiResultRow[];
+  const images = db
+    .prepare(`SELECT * FROM screening_images WHERE screening_id = ? ORDER BY captured_at, id`)
+    .all(screeningId) as ScreeningImageRow[];
+
+  const eyes = {
+    od: {
+      captured: false,
+      imagePath: null as string | null,
+      result: null as AiResultRow | null,
+    },
+    os: {
+      captured: false,
+      imagePath: null as string | null,
+      result: null as AiResultRow | null,
+    },
+  };
+  for (const eye of ['od', 'os'] as const) {
+    const first = images.filter((i) => i.eye === eye).sort((a, b) => a.shot_index - b.shot_index)[0];
+    if (first) {
+      eyes[eye].captured = true;
+      eyes[eye].imagePath = first.image_path;
+    }
+    // Latest result per eye wins.
+    const results = aiResults.filter((r) => r.eye === eye);
+    eyes[eye].result = results[results.length - 1] ?? null;
+  }
+
+  // Sibling-eye screening: when the other eye was screened in a separate
+  // session for the same patient within this visit window, its column in the
+  // two-column report layout is filled from that sibling (Stitch layout).
+  const sibling = db
+    .prepare(
+      `SELECT id, laterality FROM screenings
+       WHERE patient_id = ? AND id != ? AND laterality IN ('od','os')
+         AND status IN ('analyzed','pending_review','completed')
+       ORDER BY started_at DESC LIMIT 1`,
+    )
+    .get(screening.patient_id, screeningId) as { id: number; laterality: 'od' | 'os' } | undefined;
+  if (sibling) {
+    const siblingEye = sibling.laterality;
+    if (!eyes[siblingEye].result) {
+      const siblingImages = db
+        .prepare(`SELECT * FROM screening_images WHERE screening_id = ? ORDER BY captured_at, id`)
+        .all(sibling.id) as ScreeningImageRow[];
+      const firstShot = siblingImages.filter((i) => i.eye === siblingEye).sort((a, b) => a.shot_index - b.shot_index)[0];
+      if (firstShot) {
+        eyes[siblingEye].captured = true;
+        eyes[siblingEye].imagePath = firstShot.image_path;
+      }
+      const siblingResults = db
+        .prepare(`SELECT * FROM ai_results WHERE screening_id = ? AND eye = ? ORDER BY created_at, id`)
+        .all(sibling.id, siblingEye) as AiResultRow[];
+      eyes[siblingEye].result = siblingResults[siblingResults.length - 1] ?? null;
+    }
+  }
+
+  const operatorName = screening.operator_name ?? 'PeekSee Operator';
+  const operatorInitials = operatorName
+    .replace(/\bDr\.?\s*/gi, '')
+    .split(/\s+/)
+    .map((s) => s[0]?.toUpperCase() ?? '')
+    .join('');
+
+  let pairing: ReportContext['pairing'];
+  if (reportType === 'patient_sheet') {
+    pairing = mintPairingToken(db, config, screeningId);
+  }
+
+  return {
+    screeningId,
+    screeningCode: screening.screening_code,
+    screeningStartedAt: screening.started_at,
+    reportType,
+    reference: makeReportReference(screeningId, reportType),
+    version: 0, // filled by the caller before rendering
+    generatedAt: new Date().toISOString(),
+    patient: {
+      fullName: screening.patient_name,
+      patientCode: screening.patient_code ?? `P${screeningId}`,
+      dob: screening.dob,
+      gender: screening.gender,
+      phone: screening.phone,
+      address: screening.address,
+      age: ageOf(screening.dob),
+    },
+    operatorName,
+    operatorInitials,
+    eyes,
+    pairing,
+  };
+}
+
+/** Mints a one-time pairing token (stored SHA-256-hashed; the raw value only
+ *  ever appears on the printed patient sheet). */
+export function mintPairingToken(
+  db: Database.Database,
+  config: Pick<AppConfig, 'PAIRING_TOKEN_TTL_MINUTES'>,
+  screeningId: number,
+): { token: string; expiresAt: string } {
+  const token = randomBytes(16).toString('base64url');
+  const expiresAt = new Date(Date.now() + config.PAIRING_TOKEN_TTL_MINUTES * 60_000).toISOString();
+  db.prepare(`INSERT INTO pairing_tokens (screening_id, token_hash, expires_at) VALUES (?, ?, ?)`).run(
+    screeningId,
+    createHash('sha256').update(token).digest('hex'),
+    expiresAt,
+  );
+  return { token, expiresAt };
+}
+
+/* --------------------------------------------------------- rendering --- */
+
+function imageOrPlaceholder(d: PDFKit.PDFDocument, x: number, y: number, w: number, h: number, imagePath: string | null, label: string): number {
+  d.roundedRect(x, y, w, h, 3).stroke(HAIRLINE);
+  if (imagePath && fs.existsSync(imagePath)) {
+    d.image(imagePath, x + 3, y + 3, { width: w - 6, height: h - 6, fit: [w - 6, h - 6] });
+  } else {
+    d.font('Helvetica').fontSize(7).fill(MUTED).text(label, x + 4, y + h / 2 - 4, { width: w - 8, align: 'center' });
+  }
+  return y + h;
+}
+
+function renderEyeColumn(d: PDFKit.PDFDocument, ctx: ReportContext, eye: 'od' | 'os', x: number, y: number, colW: number): number {
+  const state = ctx.eyes[eye];
+  const result = state.result;
+
+  d.rect(x, y, colW, 16).fill('#f1f5f9');
+  d.font('Helvetica-Bold').fontSize(8).fill(INK).text(EYE_LABEL[eye], x, y + 4.5, { width: colW, align: 'center' });
+  let cy = y + 24;
+
+  // Fundus photograph + Grad-CAM side by side.
+  const imgW = (colW - 8) / 2;
+  const imgH = imgW * 0.75;
+  imageOrPlaceholder(d, x, cy, imgW, imgH, state.captured ? state.imagePath : null, 'Not captured');
+  imageOrPlaceholder(
+    d,
+    x + imgW + 4,
+    cy,
+    imgW,
+    imgH,
+    result?.grad_cam_path && fs.existsSync(result.grad_cam_path) ? result.grad_cam_path : null,
+    'Grad-CAM not available',
+  );
+  d.font('Helvetica').fontSize(6).fill(MUTED);
+  d.text('Fundus Photograph', x, cy + imgH + 2, { width: imgW, align: 'center' });
+  d.text('Grad-CAM Visualization', x + imgW + 4, cy + imgH + 2, { width: imgW, align: 'center' });
+  cy += imgH + 12;
+
+  // Findings I–V.
+  if (result) {
+    const findings = buildFindings(result.classification);
+    d.font('Helvetica').fontSize(6.6).fill(INK);
+    for (const section of findings.sections) {
+      const h = d.heightOfString(section, { width: colW - 12 });
+      d.text(section, x + 3, cy, { width: colW - 12, lineGap: 0.5 });
+      cy += h + 2.5;
+    }
+    cy += 3;
+    d.font('Helvetica-Bold').fontSize(6.8).text('Interpretation:', x + 3, cy, { width: colW - 12, continued: true });
+    d.font('Helvetica').text(` ${findings.interpretation}`, { width: colW - 12, lineGap: 0.5 });
+    cy += d.heightOfString(`Interpretation: ${findings.interpretation}`, { width: colW - 12 }) + 8;
+
+    // Badge + confidence.
+    d.font('Helvetica').fontSize(7).fill(MUTED).text('AI Screening Classification:', x + 3, cy, { width: colW - 12 });
+    drawBadge(d, x + 3, cy + 11, colW - 12, result.classification);
+    d.font('Helvetica').fontSize(7).fill(MUTED).text('Confidence Score:', x + 3, cy + 22, { width: colW - 12, continued: true });
+    d.font('Helvetica-Bold').fill(INK).text(` ${Math.round(result.confidence * 100)}%`);
+    cy += 36;
+  } else {
+    d.font('Helvetica').fontSize(7).fill(MUTED).text(
+      `No AI screening result was recorded for the ${EYE_TITLE[eye].toLowerCase()} in this session.`,
+      x + 3,
+      cy,
+      { width: colW - 12, lineGap: 1 },
+    );
+    cy += 20;
+  }
+  return Math.max(cy, y + 200);
+}
+
+export async function renderProviderChartPdf(ctx: ReportContext, outPath: string): Promise<void> {
+  const doc = new PDFDocument({ size: 'LETTER', margins: { top: 0, bottom: 40, left: 40, right: 40 } });
+  const stream = fs.createWriteStream(outPath);
+  doc.pipe(stream);
+  await new Promise<void>((resolve, reject) => {
+    stream.on('finish', resolve);
+    stream.on('error', reject);
+
+    drawHeader(doc, 'AI-Assisted Preliminary Cataract Screening System', 'PRELIMINARY CATARACT SCREENING REPORT');
+
+    // Patient block.
+    let y = 84;
+    doc.roundedRect(40, y, 532, 62, 5).fill('#f8fafc');
+    doc.roundedRect(40, y, 532, 62, 5).stroke(HAIRLINE);
+    const p = ctx.patient;
+    const left = [
+      ['Name', p.fullName],
+      ['Gender', p.gender],
+      ['Patient ID', p.patientCode],
+    ];
+    const right = [
+      ['Age', String(p.age)],
+      ['Screening Date', fmtDateTime(ctx.screeningStartedAt)],
+      ['Result Date', fmtDate(ctx.generatedAt)],
+    ];
+    doc.font('Helvetica').fontSize(7.5);
+    let rowY = y + 10;
+    for (let i = 0; i < 3; i++) {
+      doc.fill(MUTED).text(`${left[i][0]}:`, 50, rowY, { width: 70 });
+      doc.font('Helvetica-Bold').fill(INK).text(left[i][1], 120, rowY, { width: 140 });
+      doc.font('Helvetica').fill(MUTED).text(`${right[i][0]}:`, 300, rowY, { width: 80 });
+      doc.font('Helvetica-Bold').fill(INK).text(right[i][1], 380, rowY, { width: 180 });
+      rowY += 17;
+    }
+    y += 74;
+
+    // Eye columns.
+    const colW = 262;
+    doc.moveTo(40 + colW + 4, y).lineTo(40 + colW + 4, 600).stroke(HAIRLINE);
+    const endOd = renderEyeColumn(doc, ctx, 'od', 40, y, colW);
+    const endOs = renderEyeColumn(doc, ctx, 'os', 40 + colW + 8, y, colW);
+    let footerY = Math.max(endOd, endOs, 470) + 6;
+
+    // Reference + version line.
+    doc.font('Helvetica').fontSize(6.5).fill(MUTED);
+    doc.text(
+      `Report reference: ${ctx.reference}   ·   Version ${ctx.version}   ·   Generated ${fmtDateTime(ctx.generatedAt)}   ·   Screening ${ctx.screeningCode}`,
+      40,
+      footerY,
+      { width: 532 },
+    );
+    footerY += 14;
+
+    footerY = drawDisclaimer(doc, footerY + 2, 532) + 10;
+    drawFooter(doc, ctx, footerY, 532);
+
+    doc.end();
+  });
+}
+
+export async function renderPatientSheetPdf(ctx: ReportContext, outPath: string): Promise<void> {
+  const doc = new PDFDocument({ size: 'LETTER', margins: { top: 0, bottom: 40, left: 40, right: 40 } });
+  const stream = fs.createWriteStream(outPath);
+  doc.pipe(stream);
+
+  // Pairing QR (async PNG render — done before drawing so the Promise
+  // executor below stays synchronous).
+  let qr: Buffer | null = null;
+  if (ctx.pairing) {
+    qr = await QRCode.toBuffer(
+      JSON.stringify({ type: 'peeksee-pairing', screeningId: ctx.screeningId, token: ctx.pairing.token }),
+      { type: 'png', width: 132, margin: 1 },
+    );
+  }
+
+  await new Promise<void>((resolve, reject) => {
+    stream.on('finish', resolve);
+    stream.on('error', reject);
+
+    drawHeader(doc, 'Peeksee Eye AI Cataract Screening Diagnostics', 'PATIENT INFORMATION SHEET');
+    const p = ctx.patient;
+
+    let y = 84;
+    doc.font('Helvetica-Bold').fontSize(10).fill(INK).text(`Screening result for ${p.fullName}`, 40, y);
+    y += 14;
+    doc.font('Helvetica').fontSize(8).fill(MUTED).text(
+      `Patient ID: ${p.patientCode}    ·    Report reference: ${ctx.reference}    ·    Screening: ${ctx.screeningCode}`,
+      40,
+      y,
+    );
+    y += 18;
+
+    // Per-eye summary rows.
+    for (const eye of ['od', 'os'] as const) {
+      const state = ctx.eyes[eye];
+      doc.font('Helvetica-Bold').fontSize(8.5).fill(INK).text(EYE_TITLE[eye], 40, y, { continued: true, width: 60 });
+      if (state.result) {
+        const r = state.result;
+        const style = CLASS_STYLE[r.classification];
+        const badgeW = doc.widthOfString(style.label) + 14;
+        doc.roundedRect(110, y - 1, badgeW, 13, 6.5).fill(style.fill);
+        doc.font('Helvetica-Bold').fontSize(7.5).fill(style.text).text(style.label, 117, y + 2);
+        doc.font('Helvetica').fontSize(8).fill(INK).text(
+          `Confidence ${Math.round(r.confidence * 100)}%   ·   ${referralRecommendation(r.classification)}`,
+          40,
+          y + 16,
+          { width: 532, lineGap: 1 },
+        );
+        y += 16 + doc.heightOfString(referralRecommendation(r.classification), { width: 532 }) + 8;
+      } else {
+        doc.font('Helvetica').fontSize(8).fill(MUTED).text('Not screened in this session.', 110, y, { width: 300 });
+        y += 14;
+      }
+    }
+    y += 4;
+
+    // Pairing QR.
+    if (qr && ctx.pairing) {
+      doc.roundedRect(40, y, 532, 150, 6).stroke(HAIRLINE);
+      doc.image(qr, 56, y + 8, { width: 132, height: 132 });
+      doc.font('Helvetica-Bold').fontSize(9).fill(INK).text('Follow your screening live', 210, y + 16, { width: 340 });
+      doc.font('Helvetica').fontSize(8).fill(MUTED).text(
+        'Scan this code with the PeekSee patient app on your phone to receive real-time screening updates. ' +
+          `The code expires ${fmtDateTime(ctx.pairing.expiresAt)} and works once.`,
+        210,
+        y + 32,
+        { width: 340, lineGap: 1.5 },
+      );
+      y += 162;
+    }
+
+    y = drawDisclaimer(doc, y + 2, 532) + 10;
+    drawFooter(doc, ctx, y, 532);
+    doc.end();
+  });
+}
+
+/* ------------------------------------------------------- persistence --- */
+
+/** Generates (or regenerates) a report: renders the PDF, bumps the version,
+ *  upserts the reports row, returns it. Caller audit-logs. */
+export async function generateReport(
+  db: Database.Database,
+  config: Pick<AppConfig, 'DATA_DIR' | 'PAIRING_TOKEN_TTL_MINUTES'>,
+  screeningId: number,
+  reportType: ReportType,
+  actorId: number,
+): Promise<{ report: ReportRow; regenerated: boolean }> {
+  const reportsDir = path.join(config.DATA_DIR, 'reports');
+  fs.mkdirSync(reportsDir, { recursive: true });
+
+  const existing = db
+    .prepare(`SELECT * FROM reports WHERE screening_id = ? AND report_type = ?`)
+    .get(screeningId, reportType) as ReportRow | undefined;
+
+  const ctx = buildReportContext(db, config, screeningId, reportType);
+  ctx.version = (existing?.version ?? 0) + 1;
+  const filename = `${ctx.screeningCode}_${reportType === 'provider_chart' ? 'ScreeningResult' : 'PatientInfo'}_v${ctx.version}.pdf`;
+  const pdfPath = path.join(reportsDir, filename);
+  if (reportType === 'provider_chart') {
+    await renderProviderChartPdf(ctx, pdfPath);
+  } else {
+    await renderPatientSheetPdf(ctx, pdfPath);
+  }
+
+  let report: ReportRow;
+  if (existing) {
+    db.prepare(`UPDATE reports SET version = ?, pdf_path = ?, generated_by = ?, generated_at = datetime('now') WHERE id = ?`).run(
+      ctx.version,
+      pdfPath,
+      actorId,
+      existing.id,
+    );
+    report = { ...existing, version: ctx.version, pdf_path: pdfPath, generated_by: actorId, generated_at: new Date().toISOString() };
+  } else {
+    const result = db
+      .prepare(
+        `INSERT INTO reports (screening_id, report_type, reference, version, pdf_path, pairing_token_hash, generated_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(screeningId, reportType, ctx.reference, ctx.version, pdfPath, null, actorId);
+    report = db
+      .prepare(`SELECT * FROM reports WHERE id = ?`)
+      .get(Number(result.lastInsertRowid)) as ReportRow;
+  }
+  return { report, regenerated: Boolean(existing) };
+}
+
+export function getReport(db: Database.Database, screeningId: number, reportType: ReportType): ReportRow | undefined {
+  return db
+    .prepare(`SELECT * FROM reports WHERE screening_id = ? AND report_type = ?`)
+    .get(screeningId, reportType) as ReportRow | undefined;
+}
+
+export function listReports(db: Database.Database, screeningId: number): ReportRow[] {
+  return db.prepare(`SELECT * FROM reports WHERE screening_id = ? ORDER BY report_type`).all(screeningId) as ReportRow[];
+}

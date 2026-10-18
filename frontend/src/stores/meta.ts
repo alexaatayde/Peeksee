@@ -21,14 +21,3 @@ export const useMeta = create<MetaState>((set) => ({
     }
   },
 }));
-
-/** Human labels for the mock-mode status bar (policy: mocks must be labeled). */
-export function mockLabels(modes: MetaState['modes']): string[] {
-  if (!modes) return [];
-  const labels: string[] = [];
-  if (modes.hardware === 'mock') labels.push('Mock hardware');
-  if (modes.inference === 'mock') labels.push('Mock inference');
-  if (modes.printer === 'mock') labels.push('Mock printing');
-  if (modes.gpio === 'mock') labels.push('Mock GPIO');
-  return labels;
-}

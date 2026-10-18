@@ -40,6 +40,24 @@ describe('screenings', () => {
     expect(timings.patient_id_entry).toBe(4200);
   });
 
+  it('dashboard stats expose 7-day trends, recent screenings and screening days', async () => {
+    const patient = await makeVerifiedPatient(admin);
+    const session = await hw.post('/api/screenings').send({ patientId: patient.id, laterality: 'od' });
+    const res = await admin.get('/api/dashboard/stats');
+    expect(res.status).toBe(200);
+    expect(res.body.trends.patients).toEqual({ current: 1, previous: 0 });
+    expect(res.body.trends.sessions).toEqual({ current: 1, previous: 0 });
+    expect(res.body.trends.completed).toEqual({ current: 0, previous: 0 });
+    expect(res.body.recentScreenings).toHaveLength(1);
+    expect(res.body.recentScreenings[0]).toMatchObject({
+      id: session.body.screening.id,
+      status: 'in_progress',
+      patientCode: patient.patient_code,
+      patientName: 'Screen Patient',
+    });
+    expect(Object.values(res.body.screeningDays)).toEqual([1]);
+  });
+
   it('captures an eye through the IR→white sequence and stores the image', async () => {
     const patient = await makeVerifiedPatient(admin);
     const session = await hw.post('/api/screenings').send({ patientId: patient.id, laterality: 'os' });
@@ -50,18 +68,22 @@ describe('screenings', () => {
     // LED sequence order: white on → capture done → restore.
     expect(capture.body.steps).toEqual(['white on', 'capture done', 'restore off']);
     expect(capture.body.timings.capture_os).toBeGreaterThan(0);
+    // Triple-shot capture for temporal averaging (Increment 3).
+    expect(capture.body.shots).toBe(3);
 
     const image = capture.body.image as { path: string; width: number };
     expect(fs.existsSync(image.path)).toBe(true);
-    const row = ctx.db.prepare(`SELECT eye, image_path FROM screening_images WHERE screening_id = ?`).get(id) as {
-      eye: string;
-      image_path: string;
-    };
-    expect(row.eye).toBe('os');
+    const rows = ctx.db
+      .prepare(`SELECT eye, image_path, shot_index, capture_group FROM screening_images WHERE screening_id = ? ORDER BY shot_index`)
+      .all(id) as { eye: string; image_path: string; shot_index: number; capture_group: string }[];
+    expect(rows.length).toBe(3);
+    expect(rows.every((r) => r.eye === 'os')).toBe(true);
+    expect(rows.map((r) => r.shot_index)).toEqual([0, 1, 2]);
+    expect(new Set(rows.map((r) => r.capture_group)).size).toBe(1);
 
     const detail = await hw.get(`/api/screenings/${id}`);
     expect(detail.body.screening.status).toBe('captured');
-    expect(detail.body.images.length).toBe(1);
+    expect(detail.body.images.length).toBe(3);
   });
 
   it('finish and cancel stamp total timings and status', async () => {
@@ -106,6 +128,28 @@ describe('screenings', () => {
 
     // Patients cannot start or capture screenings.
     expect((await patient.post('/api/screenings').send({ patientId: patientA.id })).status).toBe(403);
+  });
+
+  it("lists patient reports with status counts, search and status filter", async () => {
+    const patient = await makeVerifiedPatient(admin);
+    const s1 = await hw.post("/api/screenings").send({ patientId: patient.id, laterality: "od" });
+    await hw.post("/api/screenings").send({ patientId: patient.id, laterality: "os" });
+    const s3 = await hw.post("/api/screenings").send({ patientId: patient.id, laterality: "od" });
+    await hw.post(`/api/screenings/${s1.body.screening.id}/finish`);
+    await hw.post(`/api/screenings/${s3.body.screening.id}/cancel`);
+
+    const all = await admin.get("/api/screenings");
+    expect(all.status).toBe(200);
+    expect(all.body.counts).toEqual({ all: 2, completed: 1, pending: 1 });
+    expect(all.body.screenings[0]).toMatchObject({ patientCode: patient.patient_code, patientName: "Screen Patient" });
+
+    const completed = await hw.get("/api/screenings?status=completed");
+    expect(completed.body.total).toBe(1);
+    expect(completed.body.screenings[0].id).toBe(s1.body.screening.id);
+
+    const search = await hw.get("/api/screenings?q=nobody");
+    expect(search.body.total).toBe(0);
+    expect((await hw.get("/api/screenings?q=screen%20pat")).body.total).toBe(2);
   });
 
   it('audits screening lifecycle', async () => {

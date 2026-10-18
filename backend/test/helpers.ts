@@ -12,6 +12,10 @@ import { openDatabase } from '../src/db/index.js';
 import { createAuditService, type AuditService } from '../src/services/auditService.js';
 import { createCameraService, type CameraService } from '../src/services/camera/index.js';
 import { createGpioService, type GpioProvider } from '../src/services/gpio/index.js';
+import { createImageProcessingService, type ImageProcessingProvider } from '../src/services/imageProcessingService.js';
+import { createInferenceService, type InferenceProvider } from '../src/services/inferenceService.js';
+import { createPrinterService, type PrinterProvider } from '../src/services/printerService.js';
+import { createEmailService, type EmailProvider } from '../src/services/emailService.js';
 import { seedSuperAdmin } from '../src/seed/superadmin.js';
 import { hashPassword } from '../src/lib/argon.js';
 
@@ -24,6 +28,10 @@ export interface TestContext {
   audit: AuditService;
   camera: CameraService;
   gpio: GpioProvider;
+  imageProcessing: ImageProcessingProvider;
+  inference: InferenceProvider;
+  printer: PrinterProvider;
+  email: EmailProvider;
   tempDir: string;
   cleanup: () => void;
 }
@@ -47,9 +55,13 @@ export async function createTestContext(overrides: Partial<AppConfig> = {}): Pro
   const db = openDatabase(config);
   const audit = createAuditService(db);
   await seedSuperAdmin(db, config, audit);
-  const camera = createCameraService(config);
+  const camera = createCameraService(config, config.HARDWARE_MODE === 'mock' ? { fail: config.MOCK_CAMERA_FAIL } : {});
   const gpio = createGpioService(config);
-  const app = createApp({ db, config, camera, gpio, audit, logger: false });
+  const imageProcessing = createImageProcessingService(config);
+  const inference = createInferenceService(config);
+  const printer = createPrinterService(config);
+  const email = createEmailService(db, config);
+  const app = createApp({ db, config, camera, gpio, imageProcessing, inference, printer, email, audit, logger: false });
   const server = await new Promise<http.Server>((resolve) => {
     const s = app.listen(0, () => resolve(s));
   });
@@ -66,6 +78,10 @@ export async function createTestContext(overrides: Partial<AppConfig> = {}): Pro
     audit,
     camera,
     gpio,
+    imageProcessing,
+    inference,
+    printer,
+    email,
     tempDir,
     cleanup: () => {
       server.close();
@@ -113,7 +129,8 @@ export async function loginCookie(app: Express, email: string, password: string)
   return setCookie[0].split(';')[0];
 }
 
-/** Directly inserts an ACTIVE user with a fast test hash, bypassing the register flow. */
+/** Directly inserts an ACTIVE, email-verified user with a fast test hash,
+ *  bypassing the register flow (test bootstrap = a fully usable account). */
 export async function insertActiveUser(
   db: Database.Database,
   role: string,
@@ -123,8 +140,8 @@ export async function insertActiveUser(
   const passwordHash = await hashPassword(password, TEST_HASH_OPTIONS);
   const result = db
     .prepare(
-      `INSERT INTO users (email, password_hash, full_name, role, status)
-       VALUES (?, ?, ?, ?, 'active')`,
+      `INSERT INTO users (email, password_hash, full_name, role, status, email_verified_at)
+       VALUES (?, ?, ?, ?, 'active', datetime('now'))`,
     )
     .run(email, passwordHash, `Test ${role}`, role);
   return Number(result.lastInsertRowid);

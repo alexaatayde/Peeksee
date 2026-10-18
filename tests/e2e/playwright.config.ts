@@ -10,6 +10,8 @@ export default defineConfig({
   testDir: '.',
   outputDir: 'test-results',
   timeout: 60_000,
+  // The phase3 spec needs its own isolated server farm (playwright.ci.config.ts).
+  testIgnore: ['phase3*.spec.ts', 'offline-reload*.spec.ts'],
   use: {
     baseURL: 'http://localhost:5173',
   },

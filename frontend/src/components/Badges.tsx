@@ -30,3 +30,37 @@ export function CountPill({ children }: { children: React.ReactNode }) {
     <span className="ml-1 px-1.5 py-0.5 rounded text-[10px] font-semibold text-slate-500 bg-slate-100">{children}</span>
   );
 }
+
+const SYNC_STYLES: Record<string, string> = {
+  synced: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  pending: 'bg-amber-50 text-amber-800 border-amber-200',
+  local: 'bg-sky-50 text-sky-700 border-sky-200',
+};
+
+/** Offline-policy sync label: Local (only on this device) / Synced /
+ *  Pending (queued write awaiting sync). */
+export function SyncBadge({ state, title }: { state: 'local' | 'synced' | 'pending'; title?: string }) {
+  return (
+    <span
+      title={title}
+      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-semibold border leading-none ${SYNC_STYLES[state]}`}
+    >
+      <span className={`w-1.5 h-1.5 rounded-full ${state === 'pending' ? 'bg-amber-500 animate-pulse' : state === 'local' ? 'bg-sky-500' : 'bg-emerald-500'}`} />
+      {state === 'local' ? 'Local' : state === 'synced' ? 'Synced' : 'Pending'}
+    </span>
+  );
+}
+
+/** Last-write-wins conflict flag (policy): a newer server edit blocked the
+ *  offline write — surfaced for review, never silently dropped. */
+export function ConflictChip({ note }: { note?: string }) {
+  return (
+    <span
+      title={note ?? 'This record changed on the server after your offline edit. Review before saving again.'}
+      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-semibold border leading-none bg-rose-50 text-rose-700 border-rose-200"
+    >
+      <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
+      Conflict
+    </span>
+  );
+}

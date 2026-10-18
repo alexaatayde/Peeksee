@@ -1,0 +1,120 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { randomUUID } from 'node:crypto';
+import type { AppConfig } from '../config.js';
+import { ApiError } from '../lib/ApiError.js';
+
+const execFileAsync = promisify(execFile);
+
+/**
+ * Printer provider pair (PRINTER_MODE selects):
+ *  - mock: "prints" instantly — returns a mock job id and records the job in
+ *    print_jobs (status printed). MOCK_PRINTER_FAIL=true forces failures so
+ *    the UI failure state can be exercised (mock provider only).
+ *  - cups: sends the PDF to CUPS via `lp`; queue status via `lpstat`.
+ *    Missing lp / disabled printer → PRINTER_UNAVAILABLE (never a fake job).
+ */
+
+export interface PrintRequest {
+  pdfPath: string;
+  jobName?: string;
+  copies?: number;
+  printer?: string;
+}
+
+export interface PrinterHealth {
+  mode: 'mock' | 'cups';
+  available: boolean;
+  details?: string;
+  jobsQueued: number;
+}
+
+export interface PrinterProvider {
+  readonly mode: 'mock' | 'cups';
+  print(req: PrintRequest): Promise<{ jobId: string; printer: string }>;
+  health(): Promise<PrinterHealth>;
+}
+
+export type ExecFn = typeof execFileAsync;
+
+/* ---------------------------------------------------------------- cups --- */
+
+export function createCupsPrinterProvider(
+  options: { exec?: ExecFn; defaultPrinter?: string } = {},
+): PrinterProvider {
+  const exec = options.exec ?? execFileAsync;
+  const defaultPrinter = options.defaultPrinter ?? '';
+
+  const run = async (cmd: string, args: string[]): Promise<string> => {
+    try {
+      const { stdout } = await exec(cmd, args, { timeout: 15_000 });
+      return stdout.trim();
+    } catch (err) {
+      const e = err as { code?: string; message?: string };
+      throw new ApiError(503, 'PRINTER_UNAVAILABLE', `Print command failed (${e.code ?? 'unknown'}): ${cmd}`);
+    }
+  };
+
+  return {
+    mode: 'cups',
+
+    async print(req) {
+      const args = [
+        ...(req.printer || defaultPrinter ? ['-d', req.printer || defaultPrinter] : []),
+        ...(req.copies && req.copies > 1 ? ['-n', String(req.copies)] : []),
+        ...(req.jobName ? ['-t', req.jobName] : []),
+        req.pdfPath,
+      ];
+      const out = await run('lp', args);
+      // lp prints "request id is <name>-<id> (<n> file(s))"
+      const jobId = (out.match(/request id is (\S+)/) ?? [])[1] ?? `cups-${randomUUID()}`;
+      return { jobId, printer: req.printer || defaultPrinter || 'default' };
+    },
+
+    async health() {
+      try {
+        const { stdout } = await exec('lpstat', ['-o'], { timeout: 10_000 });
+        const queued = stdout.trim() ? stdout.trim().split('\n').length : 0;
+        return { mode: 'cups', available: true, jobsQueued: queued };
+      } catch {
+        return {
+          mode: 'cups',
+          available: false,
+          details: 'lpstat is not available — is CUPS installed and running?',
+          jobsQueued: 0,
+        };
+      }
+    },
+  };
+}
+
+/* --------------------------------------------------------------- mock --- */
+
+export function createMockPrinterProvider(options: { fail?: boolean } = {}): PrinterProvider {
+  const fail = options.fail ?? false;
+  return {
+    mode: 'mock',
+
+    async print(req) {
+      if (fail) {
+        throw new ApiError(503, 'PRINTER_UNAVAILABLE', 'Mock printer is configured to fail (MOCK_PRINTER_FAIL=true)');
+      }
+      return { jobId: `mock-${randomUUID()}`, printer: 'mock-printer' };
+    },
+
+    async health() {
+      return fail
+        ? { mode: 'mock', available: false, details: 'Mock printer configured to fail', jobsQueued: 0 }
+        : { mode: 'mock', available: true, jobsQueued: 0 };
+    },
+  };
+}
+
+export function createPrinterService(
+  config: Pick<AppConfig, 'PRINTER_MODE' | 'PRINTER_NAME' | 'MOCK_PRINTER_FAIL'>,
+): PrinterProvider {
+  if (config.PRINTER_MODE === 'cups') {
+    return createCupsPrinterProvider({ defaultPrinter: config.PRINTER_NAME });
+  }
+  return createMockPrinterProvider({ fail: config.MOCK_PRINTER_FAIL });
+}

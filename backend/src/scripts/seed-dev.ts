@@ -4,6 +4,7 @@ import { openDatabase, findUserByEmail } from '../db/index.js';
 import { hashPassword } from '../lib/argon.js';
 import { createAuditService } from '../services/auditService.js';
 import { seedSuperAdmin } from '../seed/superadmin.js';
+import { nextPatientCode } from '../services/patientService.js';
 
 /**
  * DEVELOPMENT-ONLY seed: the single sanctioned place for hard-coded sample
@@ -68,8 +69,8 @@ async function main(): Promise<void> {
       : null;
     const result = db
       .prepare(
-        `INSERT INTO users (email, password_hash, full_name, role, status, facility_id)
-         VALUES (?, ?, ?, ?, 'active', ?)`,
+        `INSERT INTO users (email, password_hash, full_name, role, status, facility_id, email_verified, email_verified_at)
+         VALUES (?, ?, ?, ?, 'active', ?, 1, datetime('now'))`,
       )
       .run(email, passwordHash, s.fullName, s.role, facilityId);
     console.log(`seeded ${s.role}: ${email} (id ${Number(result.lastInsertRowid)})`);
@@ -85,18 +86,62 @@ async function main(): Promise<void> {
     { fullName: 'Natasha Romanoff', dob: '1984-12-03', gender: 'female', email: 'natasha.romanoff@example.com' },
     { fullName: 'Harry Osborn', dob: '1995-04-09', gender: 'male', email: 'harry.osborn@example.com' },
   ];
-  const exists = db.prepare(`SELECT 1 FROM patients LIMIT 1`).get();
-  if (!exists) {
-    const insertPatient = db.prepare(
-      `INSERT INTO patients (full_name, dob, gender, email, status) VALUES (?, ?, ?, ?, 'pending')`,
-    );
-    const issueCode = db.prepare(`UPDATE patients SET patient_code = ?, status = 'active', verified_at = datetime('now') WHERE id = ?`);
-    for (const p of patients) {
-      const r = insertPatient.run(p.fullName, p.dob, p.gender, p.email);
-      const id = Number(r.lastInsertRowid);
-      issueCode.run(`P${String(id).padStart(3, '0')}`, id);
+  // Per-sample check (name + DOB, not email: the linked sample's email is
+  // rewritten below), so self-signup rows in the table don't block seeding.
+  const findSample = db.prepare(`SELECT id FROM patients WHERE full_name = ? AND dob = ?`);
+  const insertPatient = db.prepare(
+    `INSERT INTO patients (full_name, dob, gender, email, status) VALUES (?, ?, ?, ?, 'pending')`,
+  );
+  const issueCode = db.prepare(`UPDATE patients SET patient_code = ?, status = 'active', verified_at = datetime('now') WHERE id = ?`);
+  let seededPatients = 0;
+  for (const p of patients) {
+    if (findSample.get(p.fullName, p.dob)) continue;
+    const r = insertPatient.run(p.fullName, p.dob, p.gender, p.email);
+    issueCode.run(nextPatientCode(db), Number(r.lastInsertRowid));
+    seededPatients++;
+  }
+  if (seededPatients > 0) console.log(`seeded ${seededPatients} sample patients`);
+
+  // Link the seeded patient account (SEED_PATIENT_EMAIL, patient@peeksee.local)
+  // to sample patient Peter Parker so the patient portal's own-record page has data to
+  // show. Idempotent (works for pre-existing dev DBs too), development only.
+  // The sample history is screening-free: the registration snapshot + contact
+  // fields only, no screening rows.
+  const patientEmail = process.env.SEED_PATIENT_EMAIL;
+  if (!patientEmail) {
+    console.log('patient link skipped (SEED_PATIENT_EMAIL is not set)');
+  } else {
+    const patientUser = findUserByEmail(db, patientEmail);
+    if (!patientUser) {
+      console.log('patient link skipped (no seeded patient account)');
+    } else {
+      // The record already linked to this account, else the "Peter Parker"
+      // sample (found by name + DOB: its code depends on what else is in the DB).
+      const p2 = (db
+        .prepare(`SELECT * FROM patients WHERE user_id = ? AND deleted_at IS NULL`)
+        .get(patientUser.id) ??
+        db
+          .prepare(`SELECT * FROM patients WHERE full_name = ? AND dob = ? AND deleted_at IS NULL`)
+          .get('Peter Parker', '2001-08-10')) as
+        | { id: number; dob: string; gender: string; patient_code: string | null }
+        | undefined;
+      if (!p2) {
+        console.log('patient link skipped (no sample patient to link in this database)');
+      } else {
+        db.prepare(`UPDATE users SET patient_id = ? WHERE id = ?`).run(p2.id, patientUser.id);
+        db.prepare(
+          `UPDATE patients
+           SET user_id = ?, email = ?, phone = ?, address = ?, updated_at = datetime('now')
+           WHERE id = ?`,
+        ).run(patientUser.id, patientEmail, '0917 555 0101', '123 Maple Street, Lipa City', p2.id);
+        // Screening-free history: the self-registration snapshot the portal
+        // record is built from (no screening rows are seeded).
+        db.prepare(
+          `INSERT OR IGNORE INTO patient_registrations (user_id, dob, gender, address) VALUES (?, ?, ?, ?)`,
+        ).run(patientUser.id, p2.dob, p2.gender, '123 Maple Street, Lipa City');
+        console.log(`linked seeded patient account ${patientEmail} -> ${p2.patient_code}`);
+      }
     }
-    console.log(`seeded ${patients.length} sample patients`);
   }
 
   const superadminEmail = process.env.SUPERADMIN_EMAIL;

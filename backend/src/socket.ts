@@ -5,14 +5,25 @@ import type { AppConfig } from './config.js';
 import { findUserById } from './db/index.js';
 import { verifyToken } from './lib/jwt.js';
 import { AUTH_COOKIE } from './middleware/auth.js';
+import { setSocketServer } from './socket/events.js';
 
 /**
- * Minimal Socket.IO bootstrap for Phase 1: authenticates via the same JWT
- * cookie and joins the `user:{id}` room. screening:{id} rooms and pairing
- * arrive with the screening feature (Phase 2+).
+ * Socket.IO server (Increment 3):
+ *  - Authenticates with the same httpOnly JWT cookie as REST.
+ *  - Rooms: `user:{id}` (personal) and `screening:{id}` (joined explicitly).
+ *  - `screening:join` is room-authorized: operators/admin/superadmin may join
+ *    any screening; patients only their own. Unknown screenings (stale tabs)
+ *    get `screening:stale` instead of a silent join.
+ *  - All server-emitted events carry unique `eventId`s (see socket/events.ts)
+ *    so clients can dedupe across reconnects; on reconnect the client re-joins
+ *    and re-syncs state through REST — the socket is never the source of truth.
  */
+
+const OPERATOR_ROLES = new Set(['superadmin', 'admin', 'healthworker']);
+
 export function attachSocket(server: HttpServer, db: Database.Database, config: AppConfig): SocketServer {
   const io = new SocketServer(server, { serveClient: false });
+  setSocketServer(io);
 
   io.use((socket, next) => {
     const cookieHeader = socket.handshake.headers.cookie ?? '';
@@ -32,6 +43,40 @@ export function attachSocket(server: HttpServer, db: Database.Database, config: 
 
   io.on('connection', (socket) => {
     socket.join(`user:${String(socket.data.userId)}`);
+
+    socket.on('screening:join', (msg: unknown, ack?: (res: unknown) => void) => {
+      const screeningId = Number((msg as { screeningId?: unknown } | null)?.screeningId);
+      const respond = (res: Record<string, unknown>) => {
+        if (typeof ack === 'function') ack(res);
+        else socket.emit('screening:join_response', res);
+      };
+      if (!Number.isInteger(screeningId) || screeningId <= 0) {
+        respond({ ok: false, reason: 'invalid' });
+        return;
+      }
+      const screening = db
+        .prepare(`SELECT id, patient_id, operator_id, status FROM screenings WHERE id = ?`)
+        .get(screeningId) as { patient_id: number; operator_id: number; status: string } | undefined;
+      if (!screening) {
+        // Stale tab: the screening no longer exists anywhere.
+        socket.emit('screening:stale', { screeningId, reason: 'not_found' });
+        respond({ ok: false, reason: 'not_found' });
+        return;
+      }
+      // Room authorization: operators may join any screening; patients only
+      // screenings linked to their own patient record.
+      if (!OPERATOR_ROLES.has(socket.data.role)) {
+        const own = db
+          .prepare(`SELECT 1 FROM patients WHERE id = ? AND user_id = ?`)
+          .get(screening.patient_id, socket.data.userId);
+        if (!own) {
+          respond({ ok: false, reason: 'forbidden' });
+          return;
+        }
+      }
+      socket.join(`screening:${screeningId}`);
+      respond({ ok: true, screeningId, status: screening.status });
+    });
   });
 
   return io;

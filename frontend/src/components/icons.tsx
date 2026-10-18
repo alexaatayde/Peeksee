@@ -1,13 +1,6 @@
-/** Inline SVG icons copied from the Stitch shell (Heroicons-outline paths). */
-
-export function EyeMark({ className = 'w-4 h-4' }: { className?: string }) {
-  return (
-    <svg className={className} fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.2" viewBox="0 0 24 24">
-      <path d="M12 2L2 12l10 10 10-12L12 2z" />
-      <circle cx="12" cy="12" r="3" />
-    </svg>
-  );
-}
+/** Inline SVG icons copied from the Stitch shell (Heroicons-outline paths).
+ *  (The old EyeMark brand tile was replaced by the shared Logo component —
+ *  see components/Logo.tsx.) */
 
 export function IconDashboard({ className = 'w-4 h-4' }: { className?: string }) {
   return (

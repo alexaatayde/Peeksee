@@ -102,9 +102,11 @@ export function verifyPatient(db: Database.Database, audit: AuditService, patien
        SET patient_code = ?, status = 'active', verified_by = ?, verified_at = datetime('now'), updated_at = datetime('now')
        WHERE id = ?`,
     ).run(code, actorId, patientId);
-    // Activate the linked login account, if the patient self-registered.
+    // Identity verification only: link the record to the login account if
+    // the patient self-registered. Sign-in is activated by EMAIL
+    // verification, not here — the users.status stays untouched.
     if (patient.user_id != null) {
-      db.prepare(`UPDATE users SET status = 'active', patient_id = ? WHERE id = ?`).run(patientId, patient.user_id);
+      db.prepare(`UPDATE users SET patient_id = ? WHERE id = ?`).run(patientId, patient.user_id);
     }
   });
   update();
@@ -222,6 +224,21 @@ export function assertCanViewPatient(db: Database.Database, patientId: number, a
     if (!own || own.id !== patientId) throw new ApiError(403, 'FORBIDDEN', 'You can only view your own record');
   }
   return patient;
+}
+
+export const PATIENT_ID_PENDING_MESSAGE =
+  'Your Patient ID has not been issued yet. Visit the health center so staff can verify your identity.';
+
+/** Patient-ID gate (patient portal): true when the actor is a patient whose
+ *  Patient ID has not been issued yet — screening results and reports stay
+ *  hidden until identity verification at the health center. Non-patient
+ *  roles → false (operator access rules are unchanged). */
+export function patientIdNotIssued(db: Database.Database, actor: { id: number; role: string }): boolean {
+  if (actor.role !== 'patient') return false;
+  const own = db.prepare(`SELECT patient_code FROM patients WHERE user_id = ? AND deleted_at IS NULL`).get(actor.id) as
+    | { patient_code: string | null }
+    | undefined;
+  return !own || own.patient_code == null;
 }
 
 export function ageOf(dob: string, now = new Date()): number {

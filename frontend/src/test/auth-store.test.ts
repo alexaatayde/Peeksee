@@ -19,11 +19,11 @@ describe('auth store', () => {
     vi.mocked(fetch).mockResolvedValueOnce(
       jsonResponse({ user: { id: 3, email: 'hw@peeksee.local', fullName: 'Jean Grey', role: 'healthworker' } }),
     );
-    await useAuth.getState().login('hw@peeksee.local', 'secret-123');
+    await useAuth.getState().login('hw@peeksee.local', 'secret-123', 'healthworker');
     expect(useAuth.getState().status).toBe('signedIn');
     expect(useAuth.getState().user?.fullName).toBe('Jean Grey');
     expect(fetch).toHaveBeenCalledWith(
-      '/api/auth/login',
+      '/api/auth/healthworker/login',
       expect.objectContaining({ method: 'POST', credentials: 'same-origin' }),
     );
   });
@@ -32,7 +32,7 @@ describe('auth store', () => {
     vi.mocked(fetch).mockResolvedValueOnce(
       jsonResponse({ error: { code: 'PENDING_APPROVAL', message: 'Account is pending approval' } }, 403),
     );
-    await expect(useAuth.getState().login('x@y.zz', 'password-1')).rejects.toThrow('Account is pending approval');
+    await expect(useAuth.getState().login('x@y.zz', 'password-1', 'admin')).rejects.toThrow('Account is pending approval');
     expect(useAuth.getState().status).toBe('signedOut');
   });
 
@@ -73,5 +73,36 @@ describe('auth store', () => {
     await probe;
     expect(useAuth.getState().status).toBe('signedIn');
     expect(useAuth.getState().user?.email).toBe('hw@x.y');
+  });
+
+  it('login calls the portal endpoint and stores the portal claim', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(
+      jsonResponse({
+        user: { id: 3, email: 'hw@peeksee.local', fullName: 'Jean Grey', role: 'healthworker' },
+        portal: 'healthworker',
+      }),
+    );
+    await useAuth.getState().login('hw@peeksee.local', 'secret-123', 'healthworker');
+    expect(fetch).toHaveBeenCalledWith(
+      '/api/auth/healthworker/login',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ email: 'hw@peeksee.local', password: 'secret-123' }),
+      }),
+    );
+    expect(useAuth.getState().portal).toBe('healthworker');
+  });
+
+  it('fetchMe restores the portal claim and the linked patient id', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(
+      jsonResponse({
+        user: { id: 9, email: 'p@x.y', fullName: 'Pat', role: 'patient' },
+        portal: 'patient',
+        patientId: 42,
+      }),
+    );
+    await useAuth.getState().fetchMe();
+    expect(useAuth.getState().portal).toBe('patient');
+    expect(useAuth.getState().patientId).toBe(42);
   });
 });

@@ -104,11 +104,31 @@ describe('patients', () => {
         dob: '1960-01-01',
         gender: 'female',
       });
-      // Before verification the account cannot sign in.
+      // Before EMAIL verification the account cannot sign in.
       const before = await request(ctx.app)
         .post('/api/auth/login')
         .send({ email: 'selfreg@test.local', password: 'password-123' });
       expect(before.status).toBe(403);
+      expect(before.body.error.code).toBe('EMAIL_UNVERIFIED');
+
+      // Complete email verification via the mock outbox (EMAIL_MODE=mock).
+      const outbox = await admin.get('/api/emails/outbox?email=selfreg@test.local');
+      expect(outbox.status).toBe(200);
+      const body = outbox.body.messages[0].body as string;
+      const token = body.match(/verify-email\?token=([A-Za-z0-9_-]+)/)?.[1];
+      expect(token).toBeTruthy();
+      const verifiedEmail = await request(ctx.app)
+        .post('/api/auth/patient/verify-email')
+        .send({ token });
+      expect(verifiedEmail.status).toBe(200);
+
+      // After email verification the account is still pending Admin
+      // verification (Patient ID) — sign-in says so explicitly.
+      const stillPending = await request(ctx.app)
+        .post('/api/auth/login')
+        .send({ email: 'selfreg@test.local', password: 'password-123' });
+      expect(stillPending.status).toBe(403);
+      expect(stillPending.body.error.code).toBe('PENDING_APPROVAL');
 
       // The pending patient shows up in the admin's pending queue.
       const pending = (await admin.get('/api/patients?status=pending')).body;

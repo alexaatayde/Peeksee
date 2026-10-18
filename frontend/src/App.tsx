@@ -1,25 +1,32 @@
 import { useEffect, type ReactElement } from 'react';
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AppShell } from './components/AppShell';
+import { ActivityLogs } from './pages/ActivityLogs';
+import { Appointments } from './pages/Appointments';
 import { Dashboard } from './pages/Dashboard';
 import { ForgotPassword } from './pages/ForgotPassword';
 import { Landing } from './pages/Landing';
 import { Login } from './pages/Login';
 import { PatientNew } from './pages/PatientNew';
 import { PatientProfile } from './pages/PatientProfile';
-import { Patients } from './pages/Patients';
-import { Placeholder } from './pages/Placeholder';
+import { Settings } from './pages/Settings';
 import { Register } from './pages/Register';
+import { Reports } from './pages/Reports';
 import { ScreeningNew } from './pages/ScreeningNew';
 import { ScreeningSession } from './pages/ScreeningSession';
 import { Users } from './pages/Users';
+import { VerifyEmail } from './pages/VerifyEmail';
 import { useAuth } from './stores/auth';
 import { useMeta } from './stores/meta';
 
-/** Route guard: requires any signed-in user. */
+/** Route guard: requires any signed-in user. Patient-portal users are kept
+ *  to their own screens (own record + screening results) — operator routes
+ *  redirect them to the patient home instead of rendering an empty page. */
 function RequireAuth({ children }: { children: ReactElement }) {
   const status = useAuth((s) => s.status);
   const sessionExpired = useAuth((s) => s.sessionExpired);
+  const user = useAuth((s) => s.user);
+  const patientId = useAuth((s) => s.patientId);
   const location = useLocation();
   if (status === 'loading') {
     return (
@@ -30,6 +37,11 @@ function RequireAuth({ children }: { children: ReactElement }) {
   }
   if (status !== 'signedIn') {
     return <Navigate to={sessionExpired ? '/login?expired=1' : '/login'} state={{ from: location }} replace />;
+  }
+  const patientRoute =
+    /^\/patients\/\d+$/.test(location.pathname) || /^\/screenings\/\d+$/.test(location.pathname);
+  if (user?.role === 'patient' && !patientRoute) {
+    return <Navigate to={patientId ? `/patients/${patientId}` : '/'} replace />;
   }
   return children;
 }
@@ -57,6 +69,7 @@ export function App() {
       <Route path="/register" element={<Register />} />
       <Route path="/register/:role" element={<Register />} />
       <Route path="/forgot-password" element={<ForgotPassword />} />
+      <Route path="/verify-email" element={<VerifyEmail />} />
 
       <Route
         path="/dashboard"
@@ -64,16 +77,6 @@ export function App() {
           <RequireAuth>
             <ShellPage>
               <Dashboard />
-            </ShellPage>
-          </RequireAuth>
-        }
-      />
-      <Route
-        path="/patients"
-        element={
-          <RequireAuth>
-            <ShellPage>
-              <Patients />
             </ShellPage>
           </RequireAuth>
         }
@@ -133,11 +136,7 @@ export function App() {
         element={
           <RequireAuth>
             <ShellPage>
-              <Placeholder
-                title="Patient Reports"
-                phase="Phase 2"
-                description="The screening report index with search, status filters, and the full examination record — built later in Phase 2 (reports)."
-              />
+              <Reports />
             </ShellPage>
           </RequireAuth>
         }
@@ -147,11 +146,7 @@ export function App() {
         element={
           <RequireAuth>
             <ShellPage>
-              <Placeholder
-                title="Appointments"
-                phase="Phase 3"
-                description="Appointment list, confirm/decline, and the reschedule calendar — built in Phase 3."
-              />
+              <Appointments />
             </ShellPage>
           </RequireAuth>
         }
@@ -161,11 +156,7 @@ export function App() {
         element={
           <RequireAuth>
             <ShellPage>
-              <Placeholder
-                title="Activity Logs"
-                phase="Phase 3"
-                description="The append-only audit log feed with filters — built in Phase 3."
-              />
+              <ActivityLogs />
             </ShellPage>
           </RequireAuth>
         }
@@ -175,11 +166,7 @@ export function App() {
         element={
           <RequireAuth>
             <ShellPage>
-              <Placeholder
-                title="Settings"
-                phase="Phase 4"
-                description="Account & profile and session/device settings — built in Phase 4."
-              />
+              <Settings />
             </ShellPage>
           </RequireAuth>
         }

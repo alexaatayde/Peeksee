@@ -118,6 +118,9 @@ describe('gpio HTTP endpoints', () => {
       config: ctx.config,
       camera: ctx.camera,
       gpio: failingGpio,
+      imageProcessing: ctx.imageProcessing,
+      inference: ctx.inference,
+      printer: ctx.printer,
       audit: ctx.audit,
       logger: false,
     });

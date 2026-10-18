@@ -44,14 +44,17 @@ export function PasswordField(props: FieldProps) {
   const [visible, setVisible] = useState(false);
   return (
     <div className="relative">
-      <Field {...props} type={visible ? 'text' : 'password'} className="pr-10" />
+      <Field {...props} type={visible ? 'text' : 'password'} className="pr-12" />
+      {/* Pinned to the 44px input row (not the wrapper) so it stays centred when an error line shows below */}
       <button
         type="button"
         onClick={() => setVisible((v) => !v)}
         aria-label={visible ? 'Hide password' : 'Show password'}
-        className="absolute right-3.5 top-1/2 -translate-y-1/2 -mt-1 text-slate-400 hover:text-slate-600 flex items-center justify-center touch-target"
+        className="absolute right-1.5 top-0 h-[44px] w-10 rounded-full text-slate-400 hover:text-slate-600 flex items-center justify-center transition-colors"
       >
-        <span className="material-symbols-outlined text-[18px]">visibility</span>
+        <span className="material-symbols-outlined text-[18px]" aria-hidden>
+          {visible ? 'visibility_off' : 'visibility'}
+        </span>
       </button>
     </div>
   );
@@ -108,12 +111,13 @@ export function SubmitButton({ children, loading = false, disabled = false, type
       type={type}
       disabled={isDisabled}
       onClick={onClick}
-      className="w-full px-4 bg-[#185699] hover:bg-[#0e437c] disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-sm font-semibold tracking-wide shadow-sm flex items-center justify-center gap-2 rounded-full py-2.5 mt-3 transition-colors min-h-[44px] cursor-pointer disabled:cursor-not-allowed"
+      className="w-full px-4 bg-[#185699] hover:bg-[#0e437c] disabled:bg-slate-400 disabled:cursor-not-allowed text-white text-sm font-semibold tracking-wide shadow-sm flex items-center justify-center gap-2 rounded-full py-2.5 mt-3 transition-colors min-h-[44px] cursor-pointer disabled:cursor-not-allowed"
     >
       {loading ? (
-        <span aria-hidden className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white" />
+        <span aria-hidden className="inline-block h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-white/40 border-t-white" />
       ) : null}
-      <span>{children}</span>
+      {/* Flex wrapper so label text and a trailing/leading icon sit centred on one line with a gap */}
+      <span className="inline-flex items-center justify-center gap-2 leading-none">{children}</span>
     </button>
   );
 }

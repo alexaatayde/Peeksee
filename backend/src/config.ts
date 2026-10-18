@@ -22,6 +22,59 @@ const envSchema = z.object({
   PWM_PERIOD_NS: z.coerce.number().int().positive().default(1_000_000),
   REGISTER_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(10),
   REGISTER_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(15 * 60 * 1000),
+  // Sign-ins are less abused than registrations; a shared kiosk must never
+  // lock its operators out after a handful of attempts.
+  LOGIN_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(60),
+  LOGIN_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(15 * 60 * 1000),
+  // --- Vision sidecar (Increment 3) ---
+  SIDECAR_URL: z.string().min(1).default('http://127.0.0.1:8400'),
+  SIDECAR_TIMEOUT_MS: z.coerce.number().int().positive().default(15_000),
+  GRADCAM_BUDGET_MS: z.coerce.number().int().nonnegative().default(500),
+  // --- Capture (triple-shot temporal averaging) ---
+  CAPTURE_SHOTS: z.coerce.number().int().min(1).max(5).default(3),
+  // --- Printing ---
+  PRINTER_NAME: z.string().default(''),
+  // --- Pairing tokens on the patient report ---
+  PAIRING_TOKEN_TTL_MINUTES: z.coerce.number().int().positive().default(15),
+  // --- Mock provider failure injection (mock providers only; production paths unaffected) ---
+  MOCK_CAMERA_FAIL: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
+  MOCK_PRINTER_FAIL: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
+  // --- Patient email verification (real SMTP only — no mock mode) ---
+  // Sending needs SMTP_HOST + a sender (MAIL_FROM, or the legacy alias
+  // SMTP_FROM). When unset, the app still boots and sign-up still works;
+  // the UI says honestly that no email could be sent (outbox rows stay
+  // pending until configured).
+  // EMAIL_MODE is a legacy variable: accepted and IGNORED — every mail goes
+  // through real SMTP (zod would otherwise silently strip it, hiding typos
+  // in pre-rework .env files).
+  EMAIL_MODE: z.string().optional(),
+  SMTP_HOST: z.string().optional(),
+  SMTP_PORT: z.coerce.number().int().positive().default(587),
+  // Unset → derived from the port: 465 = SSL, anything else = STARTTLS.
+  SMTP_SECURE: z
+    .enum(['true', 'false'])
+    .optional()
+    .transform((v) => (v === undefined ? undefined : v === 'true')),
+  SMTP_USER: z.string().optional(),
+  // Google app passwords are displayed with spaces — strip all whitespace.
+  SMTP_PASS: z
+    .string()
+    .transform((v) => v.replace(/\s+/g, ''))
+    .optional(),
+  MAIL_FROM: z.string().optional(),
+  // Legacy alias for MAIL_FROM (pre-2026-10-07 configs use SMTP_FROM).
+  SMTP_FROM: z.string().optional(),
+  // Base URL for links inside emails (the verification link is built from
+  // this). Must be reachable from the patient's phone — set it to the unit's
+  // LAN address / hostname in production, never localhost.
+  APP_BASE_URL: z.string().optional(),
+  EMAIL_VERIFICATION_TTL_MINUTES: z.coerce.number().int().positive().default(24 * 60),
 });
 
 export type AppConfig = z.infer<typeof envSchema>;
@@ -56,4 +109,24 @@ export const DEFAULT_TEST_CONFIG: AppConfig = {
   PWM_PERIOD_NS: 1_000_000,
   REGISTER_RATE_LIMIT_MAX: 1000,
   REGISTER_RATE_LIMIT_WINDOW_MS: 60_000,
+  LOGIN_RATE_LIMIT_MAX: 1000,
+  LOGIN_RATE_LIMIT_WINDOW_MS: 60_000,
+  SIDECAR_URL: 'http://127.0.0.1:8400',
+  SIDECAR_TIMEOUT_MS: 15_000,
+  GRADCAM_BUDGET_MS: 500,
+  CAPTURE_SHOTS: 3,
+  PRINTER_NAME: '',
+  PAIRING_TOKEN_TTL_MINUTES: 15,
+  MOCK_CAMERA_FAIL: false,
+  MOCK_PRINTER_FAIL: false,
+  EMAIL_MODE: undefined,
+  SMTP_HOST: undefined,
+  SMTP_PORT: 587,
+  SMTP_SECURE: undefined,
+  SMTP_USER: undefined,
+  SMTP_PASS: undefined,
+  MAIL_FROM: undefined,
+  SMTP_FROM: undefined,
+  APP_BASE_URL: undefined,
+  EMAIL_VERIFICATION_TTL_MINUTES: 24 * 60,
 };

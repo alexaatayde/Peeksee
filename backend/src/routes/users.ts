@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import type { RequestHandler } from 'express';
 import { z } from 'zod';
 import type Database from 'better-sqlite3-multiple-ciphers';
 import type { AppConfig } from '../config.js';
@@ -38,10 +39,11 @@ const patchSchema = z.object({
  *  all audit-logged. */
 export function createUsersRouter(db: Database.Database, config: AppConfig, audit: AuditService): Router {
   const router = Router();
-  const { requireRole } = createAuthMiddleware(db, config);
-  const superadminOnly = requireRole('superadmin');
+  const { requireRole, requirePortal } = createAuthMiddleware(db, config);
+  // Operator route group (portal-bound on top of the role checks).
+  const superadminOnly: RequestHandler[] = [requireRole('superadmin'), requirePortal('admin', 'healthworker')];
 
-  router.get('/', superadminOnly, validate(listQuerySchema, 'query'), (req, res) => {
+  router.get('/', ...superadminOnly, validate(listQuerySchema, 'query'), (req, res) => {
     const query = req.query as unknown as z.infer<typeof listQuerySchema>;
     const where: string[] = [];
     const args: unknown[] = [];
@@ -74,7 +76,7 @@ export function createUsersRouter(db: Database.Database, config: AppConfig, audi
   });
 
   /** SuperAdmin creates an Admin (or Healthworker) directly — pre-approved. */
-  router.post('/', superadminOnly, validate(createUserSchema), asyncHandler(async (req, res) => {
+  router.post('/', ...superadminOnly, validate(createUserSchema), asyncHandler(async (req, res) => {
     const body = req.body as z.infer<typeof createUserSchema>;
     const existing = db.prepare(`SELECT 1 FROM users WHERE email = ? COLLATE NOCASE`).get(body.email);
     if (existing) throw Errors.conflict('An account with this email already exists');
@@ -102,7 +104,7 @@ export function createUsersRouter(db: Database.Database, config: AppConfig, audi
   }));
 
   /** Approve a pending access request (admin or healthworker). */
-  router.post('/:id/approve', superadminOnly, (req, res) => {
+  router.post('/:id/approve', ...superadminOnly, (req, res) => {
     const user = findUserById(db, Number(req.params.id));
     if (!user) throw Errors.notFound('User');
     if (user.status !== 'pending') throw Errors.conflict('Only pending accounts can be approved');
@@ -118,7 +120,7 @@ export function createUsersRouter(db: Database.Database, config: AppConfig, audi
   });
 
   /** Reject a pending access request. The row is kept (audit trail), marked disabled. */
-  router.post('/:id/reject', superadminOnly, (req, res) => {
+  router.post('/:id/reject', ...superadminOnly, (req, res) => {
     const user = findUserById(db, Number(req.params.id));
     if (!user) throw Errors.notFound('User');
     if (user.status !== 'pending') throw Errors.conflict('Only pending accounts can be rejected');
@@ -133,7 +135,7 @@ export function createUsersRouter(db: Database.Database, config: AppConfig, audi
     res.json({ user: toPublicUserResolved(db, findUserById(db, user.id)!) });
   });
 
-  router.patch('/:id', superadminOnly, validate(patchSchema), (req, res) => {
+  router.patch('/:id', ...superadminOnly, validate(patchSchema), (req, res) => {
     const user = findUserById(db, Number(req.params.id));
     if (!user) throw Errors.notFound('User');
     const body = req.body as z.infer<typeof patchSchema>;

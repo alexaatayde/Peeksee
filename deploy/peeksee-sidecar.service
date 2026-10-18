@@ -1,0 +1,27 @@
+# PeekSee vision sidecar (Python 3.11 + FastAPI + ONNX Runtime) — systemd unit.
+# Runs on a Unix socket at /run/peeksee/sidecar.sock; the backend reaches it
+# via SIDECAR_URL=http://unix:/run/peeksee/sidecar.sock:
+
+[Unit]
+Description=PeekSee vision sidecar (OpenCV preprocessing + ONNX inference)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=peeksee
+Group=peeksee
+WorkingDirectory=/opt/peeksee/sidecar
+Environment=MODEL_PATH=/opt/peeksee/sidecar/models/efficientnet/model_int8.onnx
+ExecStartPre=/bin/mkdir -p /run/peeksee
+ExecStartPre=/bin/chown peeksee:peeksee /run/peeksee
+# Virtualenv created by the install guide: /opt/peeksee/sidecar/.venv
+ExecStart=/opt/peeksee/sidecar/.venv/bin/uvicorn app.main:app --uds /run/peeksee/sidecar.sock
+RuntimeDirectory=peeksee
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -6,9 +6,11 @@ import { createAuthMiddleware } from '../middleware/auth.js';
 /** Real aggregates for the Stitch dashboard cards (Phase 2). */
 export function createDashboardRouter(db: Database.Database, config: AppConfig): Router {
   const router = Router();
-  const { requireAuth } = createAuthMiddleware(db, config);
+  const { requirePortal } = createAuthMiddleware(db, config);
 
-  router.get('/stats', requireAuth, (_req, res) => {
+  // Operator route group: patient-portal sessions are rejected here even
+  // though the dashboard previously had no role restriction.
+  router.get('/stats', requirePortal('admin', 'healthworker'), (_req, res) => {
     const one = (sql: string): number => (db.prepare(sql).get() as { n: number }).n;
 
     const totalPatients = one(`SELECT count(*) AS n FROM patients WHERE deleted_at IS NULL`);
@@ -54,6 +56,48 @@ export function createDashboardRouter(db: Database.Database, config: AppConfig):
       return acc;
     }, {});
 
+    // 7-day windows for the stat-card trend chips: [last 7 days, the 7 days before].
+    const window7 = (table: string, column: string, extra = ''): { current: number; previous: number } => {
+      const row = db
+        .prepare(
+          `SELECT
+             sum(CASE WHEN ${column} >= datetime('now', '-7 days') THEN 1 ELSE 0 END) AS current,
+             sum(CASE WHEN ${column} < datetime('now', '-7 days') THEN 1 ELSE 0 END) AS previous
+           FROM ${table}
+           WHERE ${column} >= datetime('now', '-14 days') ${extra}`,
+        )
+        .get() as { current: number | null; previous: number | null };
+      return { current: row.current ?? 0, previous: row.previous ?? 0 };
+    };
+    const trends = {
+      patients: window7('patients', 'created_at', 'AND deleted_at IS NULL'),
+      sessions: window7('screenings', 'created_at'),
+      completed: window7('screenings', 'completed_at', "AND status = 'completed'"),
+    };
+
+    // Most recent screenings (the dashboard's queue table + right-rail style list).
+    const recentScreenings = db
+      .prepare(
+        `SELECT s.id, s.status, s.laterality, s.created_at AS createdAt, s.completed_at AS completedAt,
+                p.id AS patientId, p.patient_code AS patientCode, p.full_name AS patientName
+         FROM screenings s JOIN patients p ON p.id = s.patient_id
+         WHERE p.deleted_at IS NULL
+         ORDER BY s.created_at DESC, s.id DESC
+         LIMIT 6`,
+      )
+      .all();
+
+    // Screening counts per local day (last ~13 months) for the calendar card.
+    const dayRows = db
+      .prepare(
+        `SELECT date(created_at, 'localtime') AS day, count(*) AS n
+         FROM screenings
+         WHERE created_at >= date('now', '-13 months')
+         GROUP BY day`,
+      )
+      .all() as { day: string; n: number }[];
+    const screeningDays = Object.fromEntries(dayRows.map((r) => [r.day, r.n]));
+
     res.json({
       totalPatients,
       activeSessions,
@@ -61,6 +105,9 @@ export function createDashboardRouter(db: Database.Database, config: AppConfig):
       completedToday,
       ageDistribution,
       monthly,
+      trends,
+      recentScreenings,
+      screeningDays,
       appointments: { total: 0, note: 'Appointments arrive in Phase 3' },
     });
   });

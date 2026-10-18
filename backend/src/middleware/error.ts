@@ -20,7 +20,13 @@ export function errorHandler(err: unknown, req: Request, res: Response, _next: N
     res.status(413).json({ error: { code: 'PAYLOAD_TOO_LARGE', message: 'Request body too large' } });
     return;
   }
-  req.log.error({ err }, 'unhandled error');
+  // The request logger may be absent (unit tests run with logging off) —
+  // never let error reporting itself throw.
+  try {
+    req.log?.error({ err }, 'unhandled error');
+  } catch {
+    /* logging unavailable */
+  }
   res.status(500).json({ error: { code: 'INTERNAL', message: 'Internal server error' } });
 }
 

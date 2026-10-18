@@ -96,7 +96,7 @@ export function CameraCard() {
           type="button"
           onClick={() => void onCapture()}
           disabled={capturing || status !== 'ready'}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#185699] hover:bg-[#154c84] disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-xs font-semibold rounded-xl shadow-sm transition touch-target"
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#185699] hover:bg-[#154c84] disabled:bg-slate-400 disabled:cursor-not-allowed text-white text-xs font-semibold rounded-xl shadow-sm transition touch-target"
         >
           {capturing ? (
             <span aria-hidden className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-2 border-white/40 border-t-white" />

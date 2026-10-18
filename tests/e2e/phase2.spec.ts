@@ -35,6 +35,9 @@ test.describe('Phase 2 viewport pass', () => {
       test('patient list', async ({ page }) => {
         await login(page);
         await page.goto('/patients');
+        // Search deterministically (the dev DB accumulates walk-ins across
+        // runs — page 1 is not stable).
+        await page.getByPlaceholder(/Search Patients/).fill('Peter Parker');
         await expect(page.getByText('Peter Parker', { exact: false }).first()).toBeVisible();
         await page.screenshot({ path: path.join(SHOTS_DIR, `patients-${vp.name}.png`), fullPage: true });
       });
@@ -70,8 +73,11 @@ test.describe('Phase 2 viewport pass', () => {
     await expect(page).toHaveURL(/\/patients\/\d+/);
     await expect(page.getByText('Not issued yet')).toBeVisible();
 
-    // 2. Verify as admin (issue the Patient ID). The new login replaces the
-    //    httpOnly session cookie, so no explicit logout is needed.
+    // 2. Verify as admin (issue the Patient ID). Portal isolation means a
+    //    signed-in healthworker cannot use the admin portal's sign-in form —
+    //    sign out first, then sign in as the admin.
+    await page.getByRole('button', { name: 'Log out' }).click();
+    await expect(page).toHaveURL(/\/login/);
     await page.goto('/login/admin');
     await page.getByLabel(/Email address/).fill('admin@peeksee.local');
     await page.getByLabel(/^Password/).fill('dev-admin-password');
@@ -86,7 +92,10 @@ test.describe('Phase 2 viewport pass', () => {
     await page.getByRole('button', { name: /Confirm & Issue Patient ID/i }).click();
     await expect(page.getByText(/P\d{3}/)).toBeVisible();
 
-    // 3. Start a screening session as the healthworker.
+    // 3. Start a screening session as the healthworker (portal isolation:
+    //    the admin must sign out before the healthworker portal's sign-in).
+    await page.getByRole('button', { name: 'Log out' }).click();
+    await expect(page).toHaveURL(/\/login/);
     await login(page);
     await page.goto('/patients');
     await page.getByPlaceholder(/Search Patients/).fill(patientName);
@@ -97,17 +106,21 @@ test.describe('Phase 2 viewport pass', () => {
     await page.getByRole('button', { name: /Start Session/i }).click();
     await expect(page).toHaveURL(/\/screenings\/\d+/);
 
-    // 4. LED sequence: IR for alignment, then white for capture.
+    // 4. Wizard: preparation → alignment (IR on) → triple-shot capture.
     await expect(page.getByRole('timer')).toBeVisible();
-    await page.getByRole('button', { name: /IR Alignment/i }).click();
+    await expect(page.getByText(/Preparation — Right Eye/)).toBeVisible();
+    await page.getByRole('button', { name: /Continue to alignment/i }).click();
+    await expect(page.getByRole('button', { name: /IR Alignment/i })).toBeVisible();
     await expect(page.getByText(/Active · mock/)).toBeVisible();
-    await page.getByRole('button', { name: /Capture Right Eye/i }).click();
-    await expect(page.getByText(/OS/i).first()).toBeVisible();
+    await page.getByRole('button', { name: /Alignment confirmed/i }).click();
+    await page.getByRole('button', { name: /Capture \(triple shot\)/i }).click();
+    await expect(page.getByRole('button', { name: /Retake \(triple shot\)/i })).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByAltText('OS capture shot 1')).toBeVisible();
 
-    // 5. Finish the session.
+    // 5. Finish the session → results page (reports + timings).
     await page.getByRole('button', { name: /Finish Session/i }).click();
     await page.getByRole('button', { name: 'Finish', exact: true }).click();
-    await expect(page).toHaveURL(/\/patients\/\d+/);
+    await expect(page.getByText('Workflow timing')).toBeVisible({ timeout: 20_000 });
     await page.screenshot({ path: path.join(SHOTS_DIR, 'workflow-finished.png'), fullPage: true });
   });
 });

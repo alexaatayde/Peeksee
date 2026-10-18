@@ -54,14 +54,16 @@ test.describe('Phase 1 viewport pass', () => {
         // Shell chrome: nav, breadcrumb, profile card. Below md the sidebar is
         // a drawer (hamburger), matching the DESIGN.md mobile adaptation.
         if (vp.width >= 768) {
-          await expect(page.getByText('EYE AI')).toBeVisible();
+          await expect(page.locator('aside').getByAltText('Peeksee Logo')).toBeVisible();
           await expect(page.getByText('Patient Reports')).toBeVisible();
           await expect(page.getByText('Jean Grey, RN')).toBeVisible();
         } else {
           await expect(page.getByRole('button', { name: 'Open navigation' })).toBeVisible();
         }
-        // Mock-mode status bar must be visible (policy).
-        await expect(page.getByText(/Mock hardware/)).toBeVisible();
+        // Header utilities are live: bell opens the notifications panel.
+        await page.getByRole('button', { name: /^Notifications/ }).click();
+        await expect(page.getByRole('dialog', { name: 'Notifications' })).toBeVisible();
+        await page.keyboard.press('Escape');
         // Camera card for operator roles.
         await expect(page.getByText('Camera Preview')).toBeVisible();
         await page.screenshot({ path: path.join(SHOTS_DIR, `shell-dashboard-${vp.name}.png`), fullPage: true });

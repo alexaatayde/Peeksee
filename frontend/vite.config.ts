@@ -7,7 +7,9 @@ export default defineConfig({
   plugins: [
     react(),
     VitePWA({
-      registerType: 'autoUpdate',
+      // Prompt-based update flow: the app shows a "Reload now" banner when a
+      // new build is waiting (see main.tsx / AppShell).
+      registerType: 'prompt',
       includeAssets: ['logo_peeksee.svg'],
       manifest: {
         name: 'Peeksee Eye AI',
@@ -22,12 +24,33 @@ export default defineConfig({
         ],
       },
       workbox: {
-        // Offline strategy is refined in Phase 6 (sync + encrypted cache);
-        // baseline: precache the shell, let API calls stay network-only.
+        // Increment 4 strategy:
+        //  - app shell: cache-first (precacheAndRoute)
+        //  - view-only API GETs: network-first with cached fallback (offline
+        //    record viewing), bounded by an expiration plugin
+        //  - everything else (auth, writes, camera, PDFs, print): network-only
         navigateFallback: '/index.html',
+        // API navigations (e.g. opening a report PDF in a new tab) must never
+        // be SPA-fallbacked — they go straight to the network.
+        navigateFallbackDenylist: [/^\/api\//],
         runtimeCaching: [
           {
-            urlPattern: /^https?:\/\/[^/]+\/api\/(?!camera\/preview).*/,
+            urlPattern: /^https?:\/\/[^/]+\/api\/meta$/,
+            handler: 'NetworkFirst',
+            options: { cacheName: 'api-meta', expiration: { maxEntries: 2, maxAgeSeconds: 60 * 60 } },
+          },
+          {
+            urlPattern: /^https?:\/\/[^/]+\/api\/patients(\/\d+)?(\?.*)?$/,
+            handler: 'NetworkFirst',
+            options: { cacheName: 'api-patients', expiration: { maxEntries: 60, maxAgeSeconds: 24 * 60 * 60 } },
+          },
+          {
+            urlPattern: /^https?:\/\/[^/]+\/api\/screenings\/\d+$/,
+            handler: 'NetworkFirst',
+            options: { cacheName: 'api-screenings', expiration: { maxEntries: 40, maxAgeSeconds: 24 * 60 * 60 } },
+          },
+          {
+            urlPattern: /^https?:\/\/[^/]+\/api\/.*$/,
             handler: 'NetworkOnly',
           },
         ],

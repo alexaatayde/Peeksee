@@ -11,15 +11,22 @@ function sqlQuote(value: string): string {
   return `'${value.replace(/'/g, "''")}'`;
 }
 
-export function openDatabase(config: Pick<AppConfig, 'DB_PATH' | 'DB_KEY'>): Database.Database {
-  if (!config.DB_PATH.startsWith('file:')) {
+export function openDatabase(
+  config: Pick<AppConfig, 'DB_PATH' | 'DB_KEY'>,
+  opts: { readonly?: boolean } = {},
+): Database.Database {
+  if (!config.DB_PATH.startsWith('file:') && !opts.readonly) {
     const dir = path.dirname(path.resolve(config.DB_PATH));
     fs.mkdirSync(dir, { recursive: true });
   }
-  const db = new Database(config.DB_PATH);
+  const db = new Database(config.DB_PATH, { readonly: opts.readonly === true });
   try {
-    db.pragma(`key = ${sqlQuote(config.DB_KEY)}`);
+    // Cipher BEFORE key: SQLite3MultipleCiphers interprets `key` under the
+    // codec that is active at the time (default = ChaCha20/sqleet), so the
+    // sqlcipher codec must be selected first. sqlQuote doubles single
+    // quotes, so any quote in the passphrase survives the pragma string.
     db.pragma('cipher = sqlcipher');
+    db.pragma(`key = ${sqlQuote(config.DB_KEY)}`);
     db.pragma('foreign_keys = ON');
     // Prove the key actually worked: any read fails immediately with a wrong key.
     db.prepare('SELECT count(*) FROM sqlite_master').get();
@@ -85,6 +92,10 @@ export interface UserRow {
   facility_id: number | null;
   patient_id: number | null;
   last_login_at: string | null;
+  /** Patient email verification (migration 007): 0 = unverified, 1 = verified
+   *  (via the emailed link or an Admin manual override). */
+  email_verified: number;
+  email_verified_at: string | null;
   created_at: string;
   updated_at: string;
 }

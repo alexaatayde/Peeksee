@@ -1,10 +1,13 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { AuthChrome } from '../components/AuthChrome';
+import { Logo } from '../components/Logo';
 import { Field, PasswordField, SelectField, SubmitButton } from '../components/form';
 import { ApiError, get } from '../lib/api';
+import type { EmailDelivery } from '../lib/types';
+import { portalForRole, portalHome, useAuth, type Portal } from '../stores/auth';
 
-export type RegisterRole = 'admin' | 'healthworker' | 'patient';
+export type RegisterRole = Portal;
 
 const PORTAL_LABEL: Record<RegisterRole, string> = {
   admin: 'Admin',
@@ -12,13 +15,17 @@ const PORTAL_LABEL: Record<RegisterRole, string> = {
   patient: 'Patient',
 };
 
+const PORTAL_MESSAGE =
+  'This account is not authorized to access this portal. Please use the correct portal for your account type.';
+
 interface Facility {
   code: string;
   name: string;
   type: string;
 }
 
-/** Stitch sign-up page. One route, three role variants:
+/** Stitch sign-up page. One route, three role variants — each portal submits
+ *  ONLY to its own sign-up endpoint; the role is assigned by the server.
  *  - patient: self-registration → pending until an Admin issues the Patient ID
  *  - healthworker: registration → pending until a SuperAdmin approves
  *  - admin: access request → pending, cannot sign in until SuperAdmin approval
@@ -27,6 +34,11 @@ export function Register() {
   const { role: roleParam } = useParams<{ role: string }>();
   const role: RegisterRole =
     roleParam === 'admin' || roleParam === 'healthworker' ? roleParam : 'patient';
+
+  const user = useAuth((s) => s.user);
+  const status = useAuth((s) => s.status);
+  const patientId = useAuth((s) => s.patientId);
+  const navigate = useNavigate();
 
   const [facilities, setFacilities] = useState<Facility[]>([]);
   const [facilitiesLoading, setFacilitiesLoading] = useState(role === 'healthworker');
@@ -46,6 +58,51 @@ export function Register() {
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  // Check-your-email state: the delivery outcome + message come from the
+  // server (sign-up response / resend response). The UI never invents
+  // "email sent" — it repeats exactly what the server reported.
+  const [emailDelivery, setEmailDelivery] = useState<EmailDelivery | null>(null);
+  const [emailNote, setEmailNote] = useState<string | null>(null);
+  const [resending, setResending] = useState(false);
+  const [resendError, setResendError] = useState<string | null>(null);
+  const [resendCooldown, setResendCooldown] = useState(0);
+
+  /** Client-side cooldown between resends (the server rate limit sits on top). */
+  const RESEND_COOLDOWN_SECONDS = 60;
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const timer = setTimeout(() => setResendCooldown((c) => c - 1), 1000);
+    return () => clearTimeout(timer);
+  }, [resendCooldown]);
+
+  async function resendVerification() {
+    setResending(true);
+    setResendError(null);
+    try {
+      const res = await fetch('/api/auth/patient/resend-verification', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email }),
+      });
+      const body = (await res.json()) as {
+        delivery?: EmailDelivery;
+        message?: string;
+        error?: { message?: string };
+      };
+      if (!res.ok) {
+        throw new ApiError(res.status, 'ERROR', body.error?.message ?? 'Unable to resend the email');
+      }
+      setEmailDelivery(body.delivery ?? 'sent');
+      setEmailNote(body.message ?? 'Verification email sent.');
+      setResendCooldown(RESEND_COOLDOWN_SECONDS);
+    } catch (err) {
+      setResendError(err instanceof ApiError ? err.message : 'Unable to resend the email. Try again.');
+    } finally {
+      setResending(false);
+    }
+  }
 
   useEffect(() => {
     if (role !== 'healthworker') return;
@@ -55,6 +112,16 @@ export function Register() {
       .catch(() => setFacilitiesError('Unable to load the facility list. Try again.'))
       .finally(() => setFacilitiesLoading(false));
   }, [role]);
+
+  // A signed-in user opening a portal URL: their own portal bounces them to
+  // its home; another portal shows the server's authorization message.
+  const sessionPortal = user ? portalForRole(user.role) : null;
+  const portalMismatch = status === 'signedIn' && sessionPortal !== null && sessionPortal !== role;
+  useEffect(() => {
+    if (status === 'signedIn' && sessionPortal === role) {
+      navigate(portalHome(sessionPortal, patientId), { replace: true });
+    }
+  }, [status, sessionPortal, role, patientId, navigate]);
 
   function validate(): Record<string, string> {
     const errs: Record<string, string> = {};
@@ -82,12 +149,13 @@ export function Register() {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch('/api/auth/register', {
+      // The portal sign-up endpoint assigns the role; the body never carries
+      // a role/portal/status field.
+      const res = await fetch(`/api/auth/${role}/signup`, {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          role,
           email,
           password,
           fullName,
@@ -98,9 +166,16 @@ export function Register() {
           address: role === 'patient' ? address || undefined : undefined,
         }),
       });
-      const body = (await res.json()) as { error?: { message?: string; code?: string } };
+      const body = (await res.json()) as {
+        email?: { delivery?: EmailDelivery; message?: string };
+        error?: { message?: string; code?: string };
+      };
       if (!res.ok) {
         throw new ApiError(res.status, body.error?.code ?? 'ERROR', body.error?.message ?? 'Registration failed');
+      }
+      if (role === 'patient' && body.email) {
+        setEmailDelivery(body.email.delivery ?? 'unavailable');
+        setEmailNote(body.email.message ?? null);
       }
       setSubmitted(true);
     } catch (err) {
@@ -122,7 +197,30 @@ export function Register() {
       ? 'Your admin access request has been submitted and is currently pending SuperAdmin approval. You will not be able to sign in until it is approved.'
       : role === 'healthworker'
         ? 'Your account registration has been submitted and is currently pending Admin verification prior to granting clinical access.'
-        : 'Your registration has been received. Visit the health center so an Administrator can verify your identity and issue your Patient ID, which activates your account.';
+        : 'Your registration has been received. Verify your email to sign in, then visit the health center so staff can verify your identity and issue your Patient ID.';
+
+  if (portalMismatch) {
+    return (
+      <AuthChrome portal={PORTAL_LABEL[role]}>
+        <div className="w-full max-w-[440px]">
+          <div className="bg-white border border-slate-200/60 rounded-2xl p-6 sm:px-8 sm:py-6 tactile-card text-center space-y-4">
+            <span className="material-symbols-outlined text-4xl text-rose-500" aria-hidden>
+              gpp_bad
+            </span>
+            <p role="alert" className="text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2.5 leading-relaxed">
+              {PORTAL_MESSAGE}
+            </p>
+            <Link
+              to={`/login/${sessionPortal}`}
+              className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 rounded-full text-sm font-semibold text-white bg-[#185699] hover:bg-[#154c84] transition-colors shadow-sm"
+            >
+              <span>Go to my portal</span>
+            </Link>
+          </div>
+        </div>
+      </AuthChrome>
+    );
+  }
 
   return (
     <AuthChrome portal={PORTAL_LABEL[role]}>
@@ -130,7 +228,7 @@ export function Register() {
         <div className="bg-white border border-slate-200/60 rounded-2xl p-6 sm:px-8 sm:py-6 tactile-card">
           <div className="text-center mb-5">
             <div className="flex items-center justify-center gap-2 mb-2">
-              <img alt="Peeksee Logo" className="w-auto object-contain h-10" src="/logo_peeksee.svg" />
+              <Logo className="h-10 w-auto" />
             </div>
             <h1 className="text-2xl font-bold text-slate-900 tracking-tight mb-1">
               {role === 'patient' ? 'Patient Registration' : role === 'admin' ? 'Create Admin Account' : 'Create an account'}
@@ -149,7 +247,73 @@ export function Register() {
             </p>
           )}
 
-          {submitted ? (
+          {submitted && role === 'patient' ? (
+            <div className="space-y-2">
+              {/* Patient email verification (the Email Address field is the
+                  verification channel, not just contact information). The
+                  card is honest about delivery: it shows exactly what the
+                  server reported — sent, queued (retrying), or unavailable.
+                  It never claims "email sent" unless the SMTP send succeeded. */}
+              <div
+                className={`p-3.5 border rounded-xl flex items-start gap-2.5 text-left ${
+                  emailDelivery === 'sent' ? 'bg-sky-50 border-sky-200' : 'bg-amber-50 border-amber-200'
+                }`}
+              >
+                <span
+                  className={`material-symbols-outlined ${emailDelivery === 'sent' ? 'text-[#185699]' : 'text-amber-600'} text-[20px] mt-0.5`}
+                  aria-hidden
+                >
+                  {emailDelivery === 'unavailable' ? 'error' : emailDelivery === 'queued' ? 'schedule' : 'mark_email_read'}
+                </span>
+                <div className="space-y-1 flex-1">
+                  <p className="text-xs font-semibold text-slate-900">
+                    {emailDelivery === 'unavailable'
+                      ? 'Email could not be sent'
+                      : emailDelivery === 'queued'
+                        ? 'Email queued — we will keep trying'
+                        : 'Check your email'}
+                  </p>
+                  <p className="text-[11px] leading-relaxed text-slate-600">
+                    {emailNote ?? 'Please check your email to verify your PeekSee account.'}
+                  </p>
+                  <p className="text-[11px] leading-relaxed text-slate-600">
+                    You can sign in as soon as your email is verified. Your Patient ID is issued at the health
+                    center — visit the staff to verify your identity.
+                  </p>
+                </div>
+              </div>
+              {resendError && (
+                <p role="alert" className="text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2.5">
+                  {resendError}
+                </p>
+              )}
+              <button
+                type="button"
+                disabled={resending || resendCooldown > 0}
+                onClick={() => void resendVerification()}
+                className="w-full px-4 bg-white hover:bg-sky-50 border border-sky-300 text-[#185699] text-sm font-semibold tracking-wide shadow-sm flex items-center justify-center gap-2 rounded-full py-2.5 mt-3 transition-colors disabled:opacity-60 disabled:cursor-not-allowed disabled:hover:bg-white min-h-[44px]"
+              >
+                <span className="material-symbols-outlined text-[18px]" aria-hidden>
+                  forward_to_inbox
+                </span>
+                <span>
+                  {resending
+                    ? 'Sending…'
+                    : resendCooldown > 0
+                      ? `Resend available in ${resendCooldown}s`
+                      : 'Resend Verification Email'}
+                </span>
+              </button>
+              <div className="mt-3 text-center">
+                <p className="text-xs text-slate-500 font-normal">
+                  Already verified?{' '}
+                  <Link className="text-[#185699] font-medium hover:underline ml-1" to={`/login/${role}`}>
+                    Sign in
+                  </Link>
+                </p>
+              </div>
+            </div>
+          ) : submitted ? (
             <div className="space-y-2">
               {/* Stitch pending callout (healthworker sign-up visual) */}
               <div className="p-3.5 bg-sky-50 border border-sky-200 rounded-xl flex items-start gap-2.5 text-left">
@@ -171,7 +335,9 @@ export function Register() {
                 disabled
                 className="w-full px-4 bg-[#185699] text-white text-sm font-semibold tracking-wide shadow-sm flex items-center justify-center gap-2 rounded-full py-2.5 mt-3 opacity-95 cursor-default min-h-[44px]"
               >
-                <span className="material-symbols-outlined text-[18px]">check_circle</span>
+                <span className="material-symbols-outlined text-[18px]" aria-hidden>
+                  check_circle
+                </span>
                 <span>{pendingTitle}</span>
               </button>
               <div className="mt-3 text-center">
@@ -321,9 +487,6 @@ export function Register() {
               <SubmitButton loading={loading} disabled={loading}>
                 <span>
                   {role === 'patient' ? 'Register Patient' : role === 'admin' ? 'Create Account' : 'Create Account'}
-                </span>
-                <span className="material-symbols-outlined text-[18px]" aria-hidden>
-                  arrow_forward
                 </span>
               </SubmitButton>
             </form>

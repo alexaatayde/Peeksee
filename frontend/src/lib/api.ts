@@ -25,7 +25,9 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (init.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  const res = await fetch(path, { ...init, headers, credentials: 'same-origin' });
+  // A hung request must never leave a wizard step stuck in its busy state.
+  const signal = AbortSignal.any([AbortSignal.timeout(60_000), ...(init.signal ? [init.signal] : [])]);
+  const res = await fetch(path, { ...init, headers, credentials: 'same-origin', signal });
   if (res.status === 401) {
     onSessionExpired?.();
   }
