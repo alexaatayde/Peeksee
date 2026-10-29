@@ -31,6 +31,7 @@ const ACTION_LABELS: Record<string, string> = {
   'patient.deleted': 'Patient Archived',
   'screening.started': 'Diagnostic Eye Scan',
   'screening.completed': 'Screening Completed',
+  'screening.released': 'Results Released',
   'screening.cancelled': 'Screening Cancelled',
   'ai.inference_completed': 'AI Inference',
   'report.generated': 'Screening Report Generated',

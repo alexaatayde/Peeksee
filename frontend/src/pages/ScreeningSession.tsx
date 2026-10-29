@@ -257,7 +257,7 @@ export function ScreeningSession() {
   // was cancelled/reviewed elsewhere). While analyzed/in_progress the wizard
   // stays — its result step offers Retake / Screen other eye / Finish.
   const finished =
-    screening.status === 'completed' || screening.status === 'cancelled' || screening.status === 'pending_review';
+    screening.status === 'released' || screening.status === 'cancelled' || screening.status === 'pending_review';
 
   // Results page once the screening is finished (revisitable from the
   // patient profile; reports/print/timings live there).
@@ -717,7 +717,7 @@ export function ScreeningSession() {
             </h3>
             <p className="text-xs text-slate-600 leading-relaxed">
               {ending === 'finish'
-                ? 'The session is marked completed and its total time is recorded. Screening data is kept for the record.'
+                ? 'The session ends and its total time is recorded. Results wait for review and stay hidden from the patient until they are released.'
                 : 'The session is marked cancelled and its total time is recorded.'}
             </p>
             <div className="flex items-center gap-2.5">

@@ -19,7 +19,7 @@ export function createDashboardRouter(db: Database.Database, config: AppConfig):
       `SELECT count(*) AS n FROM screenings WHERE date(created_at) = date('now', 'localtime')`,
     );
     const completedToday = one(
-      `SELECT count(*) AS n FROM screenings WHERE status = 'completed' AND date(completed_at) = date('now', 'localtime')`,
+      `SELECT count(*) AS n FROM screenings WHERE status IN ('pending_review', 'released') AND date(completed_at) = date('now', 'localtime')`,
     );
 
     // Patients by age: counts per decade by gender (active, non-deleted).
@@ -72,7 +72,7 @@ export function createDashboardRouter(db: Database.Database, config: AppConfig):
     const trends = {
       patients: window7('patients', 'created_at', 'AND deleted_at IS NULL'),
       sessions: window7('screenings', 'created_at'),
-      completed: window7('screenings', 'completed_at', "AND status = 'completed'"),
+      completed: window7('screenings', 'completed_at', "AND status IN ('pending_review', 'released')"),
     };
 
     // Most recent screenings (the dashboard's queue table + right-rail style list).

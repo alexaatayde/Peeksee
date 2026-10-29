@@ -7,7 +7,7 @@ import type { ReportListResponse, ReportListRow } from '../lib/types';
 
 const PAGE_SIZE = 8;
 
-type StatusKey = '' | 'completed' | 'pending';
+type StatusKey = '' | 'released' | 'pending';
 type SortKey = 'date' | 'name' | 'code';
 
 const SORT_OPTIONS: SortOption<SortKey>[] = [
@@ -182,7 +182,7 @@ export function Reports() {
           </button>
           {(
             [
-              { key: 'completed', label: 'Completed', dot: 'bg-emerald-500', chip: 'text-slate-500 bg-slate-100', n: counts?.completed },
+              { key: 'released', label: 'Released', dot: 'bg-emerald-500', chip: 'text-slate-500 bg-slate-100', n: counts?.released },
               { key: 'pending', label: 'Pending Review', dot: 'bg-amber-500', chip: 'text-sky-700 bg-sky-50', n: counts?.pending },
             ] as const
           ).map((pill) => {
@@ -262,7 +262,7 @@ export function Reports() {
                 </tr>
               )}
               {rows.map((r) => {
-                const done = r.status === 'completed';
+                const done = r.status === 'released';
                 return (
                   <tr key={r.id} className="hover:bg-slate-50/80 transition-colors group">
                     <td className="py-2 px-3 font-semibold text-slate-700 align-middle text-xs truncate">
@@ -285,7 +285,7 @@ export function Reports() {
                     </td>
                     <td className="py-2 px-3 text-slate-500 align-middle text-[11px] font-medium whitespace-nowrap">{timeWindow(r)}</td>
                     <td className="py-2 px-3 align-middle">
-                      {done ? <StatusBadge status="completed" label="Completed" /> : <StatusBadge status="pending" label="Pending Review" />}
+                      {done ? <StatusBadge status="released" label="Released" /> : <StatusBadge status="pending" label="Pending Review" />}
                     </td>
                     <td className="py-2 px-3 text-center align-middle">
                       <button

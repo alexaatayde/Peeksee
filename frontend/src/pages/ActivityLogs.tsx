@@ -41,6 +41,7 @@ const DOT_COLORS: Record<string, string> = {
   'Patient Archived': 'bg-slate-400',
   'Diagnostic Eye Scan': 'bg-purple-500',
   'Screening Completed': 'bg-purple-500',
+  'Results Released': 'bg-emerald-500',
   'Screening Cancelled': 'bg-amber-500',
   'AI Inference': 'bg-purple-500',
   'Screening Report Generated': 'bg-teal-500',
@@ -136,7 +137,9 @@ function describe(row: LogRow): string {
     case 'screening.started':
       return `Screening session started${d.laterality && d.laterality !== 'unspecified' ? ` (${String(d.laterality).toUpperCase()})` : ''}`;
     case 'screening.completed':
-      return 'Screening session completed';
+      return 'Screening session finished — results awaiting review';
+    case 'screening.released':
+      return 'Results released to the patient';
     case 'screening.cancelled':
       return 'Screening session cancelled';
   }

@@ -92,7 +92,8 @@ describe('screenings', () => {
     const s2 = await hw.post('/api/screenings').send({ patientId: patient.id });
 
     const finished = await hw.post(`/api/screenings/${s1.body.screening.id}/finish`);
-    expect(finished.body.screening.status).toBe('completed');
+    // Results wait for review before the patient can see them.
+    expect(finished.body.screening.status).toBe('pending_review');
     const t1 = JSON.parse(finished.body.screening.timings);
     expect(typeof t1.total).toBe('number');
 
@@ -110,7 +111,7 @@ describe('screenings', () => {
       dob: '1940-01-01',
       gender: 'male',
     });
-      const patientB = created.body.patient as { id: number };
+    const patientB = created.body.patient as { id: number };
 
     await insertActiveUser(ctx.db, 'patient', 'pt@test.local');
     ctx.db.prepare(`UPDATE patients SET user_id = (SELECT id FROM users WHERE email='pt@test.local') WHERE id = ?`).run(
@@ -122,6 +123,12 @@ describe('screenings', () => {
     const mine = await hw.post('/api/screenings').send({ patientId: patientA.id });
     const theirs = await hw.post('/api/screenings').send({ patientId: patientB.id });
 
+    // Own screening: hidden until the results are released, then readable.
+    const unreleased = await patient.get(`/api/screenings/${mine.body.screening.id}`);
+    expect(unreleased.status).toBe(403);
+    expect(unreleased.body.error.code).toBe('RESULTS_NOT_RELEASED');
+    await hw.post(`/api/screenings/${mine.body.screening.id}/finish`);
+    await hw.post(`/api/screenings/${mine.body.screening.id}/release`);
     expect((await patient.get(`/api/screenings/${mine.body.screening.id}`)).status).toBe(200);
     expect((await patient.get(`/api/screenings/${theirs.body.screening.id}`)).status).toBe(403);
 
@@ -135,16 +142,19 @@ describe('screenings', () => {
     await hw.post("/api/screenings").send({ patientId: patient.id, laterality: "os" });
     const s3 = await hw.post("/api/screenings").send({ patientId: patient.id, laterality: "od" });
     await hw.post(`/api/screenings/${s1.body.screening.id}/finish`);
+    await hw.post(`/api/screenings/${s1.body.screening.id}/release`);
     await hw.post(`/api/screenings/${s3.body.screening.id}/cancel`);
 
     const all = await admin.get("/api/screenings");
     expect(all.status).toBe(200);
-    expect(all.body.counts).toEqual({ all: 2, completed: 1, pending: 1 });
+    expect(all.body.counts).toEqual({ all: 2, released: 1, completed: 1, pending: 1 });
     expect(all.body.screenings[0]).toMatchObject({ patientCode: patient.patient_code, patientName: "Screen Patient" });
 
-    const completed = await hw.get("/api/screenings?status=completed");
-    expect(completed.body.total).toBe(1);
-    expect(completed.body.screenings[0].id).toBe(s1.body.screening.id);
+    const released = await hw.get("/api/screenings?status=released");
+    expect(released.body.total).toBe(1);
+    expect(released.body.screenings[0].id).toBe(s1.body.screening.id);
+    // 'completed' is still accepted as the old name for 'released'.
+    expect((await hw.get("/api/screenings?status=completed")).body.total).toBe(1);
 
     const search = await hw.get("/api/screenings?q=nobody");
     expect(search.body.total).toBe(0);

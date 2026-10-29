@@ -317,7 +317,7 @@ export function buildReportContext(
     .prepare(
       `SELECT id, laterality FROM screenings
        WHERE patient_id = ? AND id != ? AND laterality IN ('od','os')
-         AND status IN ('analyzed','pending_review','completed')
+         AND status IN ('analyzed','pending_review','released')
        ORDER BY started_at DESC LIMIT 1`,
     )
     .get(screening.patient_id, screeningId) as { id: number; laterality: 'od' | 'os' } | undefined;

@@ -16,6 +16,7 @@ import {
   patientIdNotIssued,
   PATIENT_ID_PENDING_MESSAGE,
 } from '../services/patientService.js';
+import { screeningsForViewer } from '../services/resultRelease.js';
 import { emitPatientUpdated } from '../socket/patientEvents.js';
 import { ApiError, Errors } from '../lib/ApiError.js';
 import { findUserById } from '../db/index.js';
@@ -117,9 +118,13 @@ export function createPatientsRouter(db: Database.Database, config: AppConfig, a
     // Patient portal: screening history stays hidden until the Patient ID is
     // issued. The record itself remains readable so the portal can show the
     // pending-ID notice.
+    // Patients see unreleased screenings listed without their results.
     const screenings = patientIdNotIssued(db, req.user!)
       ? []
-      : db.prepare(`SELECT * FROM screenings WHERE patient_id = ? ORDER BY created_at DESC`).all(id);
+      : screeningsForViewer(
+          db.prepare(`SELECT * FROM screenings WHERE patient_id = ? ORDER BY created_at DESC`).all(id) as { status: string }[],
+          req.user!,
+        );
     res.json({ patient, screenings, emailVerification: emailVerificationFor(db, patient) });
   });
 
@@ -131,9 +136,12 @@ export function createPatientsRouter(db: Database.Database, config: AppConfig, a
     if (patientIdNotIssued(db, req.user!)) {
       throw new ApiError(403, 'PATIENT_ID_PENDING', PATIENT_ID_PENDING_MESSAGE);
     }
-    const screenings = db
-      .prepare(`SELECT * FROM screenings WHERE patient_id = ? ORDER BY created_at DESC`)
-      .all(id);
+    // Unreleased screenings stay listed ("Pending Results") but carry no
+    // results for patient viewers.
+    const screenings = screeningsForViewer(
+      db.prepare(`SELECT * FROM screenings WHERE patient_id = ? ORDER BY created_at DESC`).all(id) as { status: string }[],
+      req.user!,
+    );
     res.json({ screenings });
   });
 

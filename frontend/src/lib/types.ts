@@ -41,7 +41,8 @@ export interface Screening {
   patient_id: number;
   operator_id: number;
   laterality: 'od' | 'os' | 'unspecified';
-  status: 'in_progress' | 'captured' | 'analyzed' | 'pending_review' | 'completed' | 'cancelled';
+  // Finished sessions wait in pending_review until staff release the results.
+  status: 'in_progress' | 'captured' | 'analyzed' | 'pending_review' | 'released' | 'cancelled';
   classification: 'normal' | 'referral' | 'inconclusive' | null;
   confidence: number | null;
   timings: string;
@@ -228,7 +229,7 @@ export interface ReportListResponse {
   total: number;
   page: number;
   pageSize: number;
-  counts: { all: number; completed: number; pending: number };
+  counts: { all: number; released: number; pending: number };
 }
 
 export type AppointmentStatus = 'pending' | 'confirmed' | 'completed' | 'declined' | 'cancelled';

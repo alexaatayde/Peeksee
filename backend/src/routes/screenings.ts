@@ -22,8 +22,8 @@ import {
   REPORT_TYPE_TITLES,
   type ReportType,
 } from '../services/reportService.js';
-import { patientIdNotIssued, PATIENT_ID_PENDING_MESSAGE } from '../services/patientService.js';
-import { emitScreeningEvent } from '../socket/events.js';
+import { assertPatientMaySeeResults, ENDED_STATUSES } from '../services/resultRelease.js';
+import { emitScreeningEvent, emitUserEvent } from '../socket/events.js';
 import { ApiError, Errors } from '../lib/ApiError.js';
 
 const createSchema = z.object({
@@ -33,11 +33,12 @@ const createSchema = z.object({
   patientIdEntryMs: z.number().int().min(0).max(600_000).optional(),
 });
 
-/** Patient Reports index: Completed vs Pending Review (any non-cancelled
- *  screening that has not been finished yet). */
+/** Patient Reports index: Released vs Pending (any non-cancelled screening
+ *  whose results have not been released yet). 'completed' is accepted as an
+ *  old name for 'released'. */
 const listQuerySchema = z.object({
   q: z.string().max(120).optional(),
-  status: z.enum(['completed', 'pending']).optional(),
+  status: z.enum(['released', 'completed', 'pending']).optional(),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(8),
   sort: z.enum(['name', 'code', 'date']).default('date'),
@@ -171,12 +172,16 @@ export function createScreeningsRouter(
     const counts = db
       .prepare(
         `SELECT count(*) AS total,
-                coalesce(sum(CASE WHEN s.status = 'completed' THEN 1 ELSE 0 END), 0) AS completed
+                coalesce(sum(CASE WHEN s.status = 'released' THEN 1 ELSE 0 END), 0) AS released
          ${base}`,
       )
-      .get(...args) as { total: number; completed: number };
-    const statusClause =
-      query.status === 'completed' ? ` AND s.status = 'completed'` : query.status === 'pending' ? ` AND s.status != 'completed'` : '';
+      .get(...args) as { total: number; released: number };
+    const wantReleased = query.status === 'released' || query.status === 'completed';
+    const statusClause = wantReleased
+      ? ` AND s.status = 'released'`
+      : query.status === 'pending'
+        ? ` AND s.status != 'released'`
+        : '';
     const orderBy =
       query.sort === 'name'
         ? 'p.full_name COLLATE NOCASE, s.created_at DESC'
@@ -192,28 +197,22 @@ export function createScreeningsRouter(
          ORDER BY ${orderBy} LIMIT ? OFFSET ?`,
       )
       .all(...args, query.pageSize, (query.page - 1) * query.pageSize);
-    const total =
-      query.status === 'completed' ? counts.completed : query.status === 'pending' ? counts.total - counts.completed : counts.total;
+    const pending = counts.total - counts.released;
+    const total = wantReleased ? counts.released : query.status === 'pending' ? pending : counts.total;
     res.json({
       screenings: rows,
       total,
       page: query.page,
       pageSize: query.pageSize,
-      counts: { all: counts.total, completed: counts.completed, pending: counts.total - counts.completed },
+      // `completed` mirrors `released` for older clients.
+      counts: { all: counts.total, released: counts.released, completed: counts.released, pending },
     });
   });
 
   router.get('/:id', requireAuth, (req, res) => {
     const screening = getScreening(db, Number(req.params.id));
-    // Patient role: only their own screenings are readable.
-    if (req.user!.role === 'patient') {
-      const own = db.prepare(`SELECT 1 FROM patients WHERE id = ? AND user_id = ?`).get(screening.patient_id, req.user!.id);
-      if (!own) throw Errors.forbidden('You can only view your own screenings');
-      // Screening results stay hidden until the Patient ID is issued.
-      if (patientIdNotIssued(db, req.user!)) {
-        throw new ApiError(403, 'PATIENT_ID_PENDING', PATIENT_ID_PENDING_MESSAGE);
-      }
-    }
+    // Patient role: own screening, Patient ID assigned, results released.
+    assertPatientMaySeeResults(db, screening, req.user!);
     const images = db
       .prepare(`SELECT * FROM screening_images WHERE screening_id = ? ORDER BY captured_at, id`)
       .all(screening.id);
@@ -235,7 +234,7 @@ export function createScreeningsRouter(
   router.post('/:id/capture', ...write, validate(captureSchema), asyncHandler(async (req, res) => {
     const { eye } = req.body as z.infer<typeof captureSchema>;
     const screening = getScreening(db, Number(req.params.id));
-    if (screening.status === 'completed' || screening.status === 'cancelled') {
+    if ((ENDED_STATUSES as readonly string[]).includes(screening.status)) {
       throw Errors.conflict('Screening has already ended');
     }
 
@@ -323,7 +322,7 @@ export function createScreeningsRouter(
   router.post('/:id/analyze', ...write, validate(analyzeSchema), asyncHandler(async (req, res) => {
     const { eye, seed } = req.body as z.infer<typeof analyzeSchema>;
     const screening = getScreening(db, Number(req.params.id));
-    if (screening.status === 'completed' || screening.status === 'cancelled') {
+    if ((ENDED_STATUSES as readonly string[]).includes(screening.status)) {
       throw Errors.conflict('Screening has already ended');
     }
 
@@ -452,21 +451,28 @@ export function createScreeningsRouter(
     }
   }));
 
-  /** Finish: mark completed, stamp total time. */
+  /** Finish: the session ends and its results wait for review
+   *  (pending_review); patients see nothing until they are released. */
   router.post('/:id/finish', ...write, (req, res) => {
     const screening = getScreening(db, Number(req.params.id));
+    if ((ENDED_STATUSES as readonly string[]).includes(screening.status)) {
+      throw Errors.conflict('Screening has already ended');
+    }
     const timings = parseTimings(screening);
     timings.total = screening.started_at ? Date.now() - new Date(screening.started_at + 'Z').getTime() : 0;
     db.prepare(
-      `UPDATE screenings SET status = 'completed', timings = ?, completed_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`,
+      `UPDATE screenings SET status = 'pending_review', timings = ?, completed_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`,
     ).run(JSON.stringify(timings), screening.id);
     audit.log({ actorId: req.user!.id, action: 'screening.completed', entityType: 'screening', entityId: screening.id });
-    emitScreeningEvent(screening.id, 'screening:completed', { status: 'completed' });
+    emitScreeningEvent(screening.id, 'screening:completed', { status: 'pending_review' });
     res.json({ screening: getScreening(db, screening.id) });
   });
 
   router.post('/:id/cancel', ...write, (req, res) => {
     const screening = getScreening(db, Number(req.params.id));
+    if ((ENDED_STATUSES as readonly string[]).includes(screening.status)) {
+      throw Errors.conflict('Screening has already ended');
+    }
     const timings = parseTimings(screening);
     timings.total = screening.started_at ? Date.now() - new Date(screening.started_at + 'Z').getTime() : 0;
     db.prepare(
@@ -478,12 +484,50 @@ export function createScreeningsRouter(
     res.json({ screening: getScreening(db, screening.id) });
   });
 
+  /**
+   * Release results: a reviewer confirms a pending_review screening and its
+   * results (and PDFs) become visible to the patient. Audit-logged with the
+   * actor and time; reviewed_by / reviewed_at record the same.
+   *
+   * Post-release corrections (_v1 → _v2) are NOT decided yet. They would plug
+   * in here (e.g. an "unrelease"/"amend" transition) and in the report
+   * regenerate route below, which today re-renders a released report in place
+   * (reports.version + 1) without any patient-facing change history.
+   */
+  router.post('/:id/release', ...write, (req, res) => {
+    const screening = getScreening(db, Number(req.params.id));
+    if (screening.status !== 'pending_review') {
+      throw Errors.conflict(
+        screening.status === 'released' ? 'Results have already been released' : 'Only finished screenings awaiting review can be released',
+      );
+    }
+    db.prepare(
+      `UPDATE screenings
+       SET status = 'released', reviewed_by = ?, reviewed_at = datetime('now'), updated_by = ?, updated_at = datetime('now')
+       WHERE id = ? AND status = 'pending_review'`,
+    ).run(req.user!.id, req.user!.id, screening.id);
+    audit.log({
+      actorId: req.user!.id,
+      action: 'screening.released',
+      entityType: 'screening',
+      entityId: screening.id,
+      details: { patientId: screening.patient_id, screeningCode: screening.screening_code },
+    });
+    const released = getScreening(db, screening.id);
+    emitScreeningEvent(screening.id, 'screening:released', { status: 'released' });
+    // The patient portal refreshes on this (patient's personal room).
+    const owner = db.prepare(`SELECT user_id FROM patients WHERE id = ?`).get(screening.patient_id) as
+      | { user_id: number | null }
+      | undefined;
+    if (owner?.user_id) emitUserEvent(owner.user_id, 'screening:released', { screeningId: screening.id });
+    res.json({ screening: released });
+  });
+
   router.get('/:id/timings', requireAuth, (req, res) => {
     const screening = getScreening(db, Number(req.params.id));
-    // Same patient-portal gate: timing data is screening results.
-    if (patientIdNotIssued(db, req.user!)) {
-      throw new ApiError(403, 'PATIENT_ID_PENDING', PATIENT_ID_PENDING_MESSAGE);
-    }
+    // Timing data is part of the results: same patient gate (this also adds
+    // the own-screening check this route was missing).
+    assertPatientMaySeeResults(db, screening, req.user!);
     const timings = parseTimings(screening);
     const elapsed = screening.started_at ? Date.now() - new Date(screening.started_at + 'Z').getTime() : 0;
     res.json({ timings, elapsedMs: Math.max(0, elapsed), budgetMs: 150_000, totalMs: timings.total ?? null });
@@ -493,14 +537,8 @@ export function createScreeningsRouter(
 
   router.get('/:id/reports', requireAuth, (req, res) => {
     const screening = getScreening(db, Number(req.params.id));
-    if (req.user!.role === 'patient') {
-      const own = db.prepare(`SELECT 1 FROM patients WHERE id = ? AND user_id = ?`).get(screening.patient_id, req.user!.id);
-      if (!own) throw Errors.forbidden('You can only view your own screenings');
-      // Reports stay hidden until the Patient ID is issued.
-      if (patientIdNotIssued(db, req.user!)) {
-        throw new ApiError(403, 'PATIENT_ID_PENDING', PATIENT_ID_PENDING_MESSAGE);
-      }
-    }
+    // Patients see reports only once the results are released.
+    assertPatientMaySeeResults(db, screening, req.user!);
     const reports = listReports(db, screening.id).map((r) => {
       const lastJob = db
         .prepare(`SELECT status, job_ref, created_at FROM print_jobs WHERE report_id = ? ORDER BY id DESC LIMIT 1`)
@@ -531,6 +569,8 @@ export function createScreeningsRouter(
     res.status(201).json({ report, regenerated: false });
   }));
 
+  // Post-release corrections plug-in point (undecided): regenerating a
+  // released screening's report currently replaces the PDF the patient sees.
   router.post('/:id/reports/:type/regenerate', ...write, asyncHandler(async (req, res) => {
     const screening = getScreening(db, Number(req.params.id));
     const type = parseReportType(req.params.type);
@@ -547,14 +587,8 @@ export function createScreeningsRouter(
 
   router.get('/:id/reports/:type/pdf', requireAuth, (req, res) => {
     const screening = getScreening(db, Number(req.params.id));
-    if (req.user!.role === 'patient') {
-      const own = db.prepare(`SELECT 1 FROM patients WHERE id = ? AND user_id = ?`).get(screening.patient_id, req.user!.id);
-      if (!own) throw Errors.forbidden('You can only view your own screenings');
-      // Report PDFs stay hidden until the Patient ID is issued.
-      if (patientIdNotIssued(db, req.user!)) {
-        throw new ApiError(403, 'PATIENT_ID_PENDING', PATIENT_ID_PENDING_MESSAGE);
-      }
-    }
+    // Patients get PDFs only once the results are released.
+    assertPatientMaySeeResults(db, screening, req.user!);
     const type = parseReportType(req.params.type);
     const report = getReport(db, screening.id, type);
     if (!report || !fs.existsSync(report.pdf_path)) throw Errors.notFound('Report');

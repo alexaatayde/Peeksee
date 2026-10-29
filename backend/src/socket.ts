@@ -12,7 +12,8 @@ import { setSocketServer } from './socket/events.js';
  *  - Authenticates with the same httpOnly JWT cookie as REST.
  *  - Rooms: `user:{id}` (personal) and `screening:{id}` (joined explicitly).
  *  - `screening:join` is room-authorized: operators/admin/superadmin may join
- *    any screening; patients only their own. Unknown screenings (stale tabs)
+ *    any screening; patients only their own, and only once its results are
+ *    released (migration 009). Unknown screenings (stale tabs)
  *    get `screening:stale` instead of a silent join.
  *  - All server-emitted events carry unique `eventId`s (see socket/events.ts)
  *    so clients can dedupe across reconnects; on reconnect the client re-joins
@@ -71,6 +72,12 @@ export function attachSocket(server: HttpServer, db: Database.Database, config: 
           .get(screening.patient_id, socket.data.userId);
         if (!own) {
           respond({ ok: false, reason: 'forbidden' });
+          return;
+        }
+        // Live events carry AI results (screening:result), so patients may
+        // only follow a screening once its results have been released.
+        if (screening.status !== 'released') {
+          respond({ ok: false, reason: 'not_released' });
           return;
         }
       }

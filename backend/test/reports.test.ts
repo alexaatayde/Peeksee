@@ -198,6 +198,10 @@ describe('reports', () => {
     await pt.post('/api/auth/login').send({ email: 'rp@test.local', password: 'password-123' });
 
     await admin.post(`/api/screenings/${screeningId}/reports/patient_sheet/generate`);
+    // Not before the results are released.
+    expect((await pt.get(`/api/screenings/${screeningId}/reports/patient_sheet/pdf`)).status).toBe(403);
+    await admin.post(`/api/screenings/${screeningId}/finish`);
+    await admin.post(`/api/screenings/${screeningId}/release`);
     expect((await pt.get(`/api/screenings/${screeningId}/reports/patient_sheet/pdf`)).status).toBe(200);
     expect((await pt.get(`/api/screenings/${screeningId}/reports/patient_sheet/pdf?download=1`)).status).toBe(200);
 
