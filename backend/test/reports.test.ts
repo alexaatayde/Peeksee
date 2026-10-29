@@ -175,11 +175,24 @@ describe('reports', () => {
     expect(gen.status).toBe(201);
     const text = extractPdfText(gen.body.report.pdf_path).replace(/\s+/g, '');
     // Both eye columns carry a classification (the sibling's result appears
-    // under RIGHT EYE while this screening's od result sits under LEFT EYE).
+    // under LEFT EYE (os) while this screening's od result sits under RIGHT EYE).
     expect(text).toContain('LEFTEYE');
     expect(text).toContain('RIGHTEYE');
     expect((text.match(/ConfidenceScore/g) ?? []).length).toBe(2);
     void ctx;
+  });
+
+  it('labels OD as the right eye and OS as the left eye', async () => {
+    // setup() screens only OD, so the OD result must sit under RIGHT EYE
+    // (first column) and the empty column must be the LEFT eye.
+    const { hw, screeningId } = state;
+    const gen = await hw.post(`/api/screenings/${screeningId}/reports/provider_chart/generate`);
+    expect(gen.status).toBe(201);
+    const text = extractPdfText(gen.body.report.pdf_path).replace(/\s+/g, '');
+    expect(text.indexOf('RIGHTEYE')).toBeGreaterThan(-1);
+    expect(text.indexOf('RIGHTEYE')).toBeLessThan(text.indexOf('LEFTEYE'));
+    expect(text.toLowerCase()).toContain('noaiscreeningresultwasrecordedforthelefteye');
+    expect(text.toLowerCase()).not.toContain('noaiscreeningresultwasrecordedfortherighteye');
   });
 
   it('404s on unknown report type and missing pdf file', async () => {

@@ -115,7 +115,7 @@ test.describe('Phase 2 viewport pass', () => {
     await page.getByRole('button', { name: /Alignment confirmed/i }).click();
     await page.getByRole('button', { name: /Capture \(triple shot\)/i }).click();
     await expect(page.getByRole('button', { name: /Retake \(triple shot\)/i })).toBeVisible({ timeout: 20_000 });
-    await expect(page.getByAltText('OS capture shot 1')).toBeVisible();
+    await expect(page.getByAltText('OD capture shot 1')).toBeVisible();
 
     // 5. Finish the session → results page (reports + timings).
     await page.getByRole('button', { name: /Finish Session/i }).click();

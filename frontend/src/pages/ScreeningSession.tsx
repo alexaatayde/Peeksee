@@ -12,6 +12,7 @@ import type {
   ScreeningResultEvent,
   ScreeningStaleEvent,
 } from '../lib/types';
+import { eyeName } from '../lib/eyes';
 import { useAuth } from '../stores/auth';
 import { ScreeningResult } from './ScreeningResult';
 
@@ -348,8 +349,8 @@ export function ScreeningSession() {
           <div className="grid grid-cols-2 gap-3 max-w-md">
             {(
               [
-                ['od', 'Scan Left Eye', 'Live'],
-                ['os', 'Scan Right Eye', 'Ready'],
+                ['od', 'Scan Right Eye', 'Live'],
+                ['os', 'Scan Left Eye', 'Ready'],
               ] as const
             ).map(([key, label, badge]) => (
               <button
@@ -396,7 +397,7 @@ export function ScreeningSession() {
       {step === 'preparation' && (
         <div className="bg-white rounded-2xl shadow-soft-card border border-slate-200/80 p-6 space-y-5">
           <div>
-            <h3 className="text-sm font-bold text-slate-900">Preparation — {eye === 'od' ? 'Left' : 'Right'} Eye</h3>
+            <h3 className="text-sm font-bold text-slate-900">Preparation — {eyeName(eye)}</h3>
             <p className="text-xs text-slate-500 mt-1">
               Complete the setup below. The infrared alignment light comes on next.
             </p>
@@ -776,7 +777,7 @@ export function EyeResultCard({ detail, eye }: { detail: ScreeningDetail; eye: '
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h3 className="text-sm font-bold text-slate-900">
-          {eye === 'od' ? 'LEFT EYE' : 'RIGHT EYE'} — AI Screening Result
+          {eyeName(eye).toUpperCase()} — AI Screening Result
         </h3>
         <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border leading-none ${badge.wrap}`}>
           <span className="w-1.5 h-1.5 rounded-full bg-current" />
