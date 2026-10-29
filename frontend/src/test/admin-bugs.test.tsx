@@ -133,3 +133,39 @@ describe('patient delete checks the server response', () => {
     expect(await screen.findByText('appointments page')).toBeInTheDocument();
   });
 });
+
+describe('results page labels both timing measures', () => {
+  it('shows Total workflow (from Patient ID entry) and Capture time (from first capture)', async () => {
+    const end = Math.floor(Date.now() / 1000) * 1000 - 5_000; // DB timestamps have whole seconds
+    const iso = (ms: number) => new Date(ms).toISOString();
+    const payload = {
+      ...sessionPayload(iso(end - 60_000)),
+      screening: {
+        ...sessionPayload(null).screening,
+        status: 'pending_review',
+        started_at: iso(end - 180_000).slice(0, 19),
+        completed_at: iso(end).slice(0, 19),
+      },
+    };
+    stubFetch((url) => {
+      if (url.endsWith('/api/screenings/1')) return json(payload);
+      if (url.endsWith('/api/screenings/1/timings')) return json({ timings: {}, totalMs: 180_000 });
+      if (url.endsWith('/api/screenings/1/reports')) return json({ reports: [] });
+      if (url.endsWith('/api/print/queue')) return json({ printer: { available: true, mode: 'mock' }, jobs: [] });
+      return undefined;
+    });
+    render(
+      <MemoryRouter initialEntries={['/screenings/1']}>
+        <Routes>
+          <Route path="/screenings/:id" element={<ScreeningSession />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    const total = (await screen.findByText('From Patient ID entry')).closest('div')!;
+    expect(total).toHaveTextContent('Total workflow');
+    expect(await screen.findByText('03:00', { selector: 'span.font-bold' })).toBeInTheDocument();
+    const capture = screen.getByText('From first capture (live timer)').closest('div')!;
+    expect(capture).toHaveTextContent('Capture time');
+    expect(capture).toHaveTextContent('01:00');
+  });
+});

@@ -110,6 +110,11 @@ export function ScreeningResult({ detail }: { detail: ScreeningDetail }) {
   const totalMs = timings?.totalMs ?? (screening.completed_at && screening.started_at
     ? new Date(screening.completed_at + 'Z').getTime() - new Date(screening.started_at + 'Z').getTime()
     : null);
+  // Live-timer measure: first capture → session end (the wizard timer).
+  const captureMs =
+    detail.firstCaptureAt && screening.completed_at
+      ? Math.max(0, new Date(screening.completed_at + 'Z').getTime() - new Date(detail.firstCaptureAt).getTime())
+      : null;
   const stageRows: [string, number | undefined][] = [
     ['Patient ID entry', (timings?.timings ?? {}).patient_id_entry],
     ['Capture OD', (timings?.timings ?? {}).capture_od],
@@ -209,6 +214,7 @@ export function ScreeningResult({ detail }: { detail: ScreeningDetail }) {
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
               <h3 className="text-sm font-semibold text-slate-800 tracking-tight">Workflow timing</h3>
               <span
+                title="Total workflow, from Patient ID entry, vs the 150 s target"
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border leading-none tabular-nums ${
                   totalMs != null && totalMs > 150_000
                     ? 'bg-amber-50 text-amber-800 border-amber-300'
@@ -228,9 +234,21 @@ export function ScreeningResult({ detail }: { detail: ScreeningDetail }) {
                 </div>
               ))}
               <div className="flex justify-between gap-4 pt-2 border-t border-slate-100">
-                <span className="text-slate-600 font-semibold">Total workflow</span>
+                <span className="text-slate-600">
+                  <span className="font-semibold block">Total workflow</span>
+                  <span className="text-[10px] text-slate-500">From Patient ID entry</span>
+                </span>
                 <span className="font-bold text-slate-900 tabular-nums font-mono text-[11px]">
                   {totalMs != null ? fmtMs(totalMs) : '—'}
+                </span>
+              </div>
+              <div className="flex justify-between gap-4">
+                <span className="text-slate-600">
+                  <span className="font-semibold block">Capture time</span>
+                  <span className="text-[10px] text-slate-500">From first capture (live timer)</span>
+                </span>
+                <span className="font-bold text-slate-900 tabular-nums font-mono text-[11px]">
+                  {captureMs != null ? fmtMs(captureMs) : '—'}
                 </span>
               </div>
               {mockHardware && (
