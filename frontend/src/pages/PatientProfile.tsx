@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { StatusBadge, SyncBadge } from '../components/Badges';
-import { ApiError, get, patch, post } from '../lib/api';
+import { api, ApiError, get, patch, post } from '../lib/api';
 import { cachePatient, cachedPatient, pendingWritesFor, queueWrite } from '../lib/offline/store';
 import { syncNow } from '../lib/offline/sync';
 import type { EmailVerification, Patient, Screening } from '../lib/types';
@@ -40,6 +40,7 @@ export function PatientProfile() {
   const [overrideError, setOverrideError] = useState<string | null>(null);
   const [deleteConfirm, setDeleteConfirm] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -117,11 +118,14 @@ export function PatientProfile() {
 
   async function onDelete() {
     setDeleting(true);
+    setDeleteError(null);
     try {
-      await fetch(`/api/patients/${id}`, { method: 'DELETE', credentials: 'same-origin' });
+      // api() throws on any non-2xx response, so a refused or failed delete
+      // never navigates away as if it had worked.
+      await api(`/api/patients/${id}`, { method: 'DELETE' });
       navigate('/appointments');
-    } catch {
-      setDeleteConfirm(false);
+    } catch (err) {
+      setDeleteError(err instanceof ApiError ? err.message : 'Unable to delete the patient record. Try again.');
       setDeleting(false);
     }
   }
@@ -335,7 +339,10 @@ export function PatientProfile() {
               {role && CAN_DELETE.includes(role) && (
                 <button
                   type="button"
-                  onClick={() => setDeleteConfirm(true)}
+                  onClick={() => {
+                    setDeleteError(null);
+                    setDeleteConfirm(true);
+                  }}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold rounded-xl shadow-xs transition touch-target"
                 >
                   Delete
@@ -590,6 +597,11 @@ export function PatientProfile() {
               This deactivates <strong className="text-slate-900">{patient.full_name}</strong>&apos;s record (soft
               delete — history is retained for auditing). Screening data is not removed.
             </p>
+            {deleteError && (
+              <p role="alert" className="text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2.5">
+                {deleteError}
+              </p>
+            )}
             <div className="flex items-center gap-2.5">
               <button
                 type="button"

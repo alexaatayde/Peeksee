@@ -203,6 +203,32 @@ export function createScreeningsRouter(
     });
   });
 
+  /**
+   * When the operator first pressed Capture in this session (ISO string), or
+   * null before any capture. The live 150 s timer starts here. Read from the
+   * append-only audit log because a retake deletes the earlier images; the
+   * audit row is written when the capture finishes, so its captureMs is
+   * subtracted to get the moment capture began.
+   */
+  function firstCaptureAt(screeningId: number): string | null {
+    const row = db
+      .prepare(
+        `SELECT created_at, details FROM audit_logs
+         WHERE entity_type = 'screening' AND entity_id = ? AND action = 'screening.image_captured'
+         ORDER BY id LIMIT 1`,
+      )
+      .get(screeningId) as { created_at: string; details: string | null } | undefined;
+    if (!row) return null;
+    let captureMs = 0;
+    try {
+      captureMs = Number((JSON.parse(row.details ?? '{}') as { captureMs?: unknown }).captureMs) || 0;
+    } catch {
+      captureMs = 0;
+    }
+    const loggedAt = new Date(`${row.created_at.replace(' ', 'T')}Z`).getTime();
+    return new Date(loggedAt - captureMs).toISOString();
+  }
+
   router.get('/:id', requireAuth, (req, res) => {
     const screening = getScreening(db, Number(req.params.id));
     // Patient role: only their own screenings are readable.
@@ -222,7 +248,7 @@ export function createScreeningsRouter(
       .all(screening.id);
     const patient = db.prepare(`SELECT * FROM patients WHERE id = ?`).get(screening.patient_id);
     const reports = listReports(db, screening.id);
-    res.json({ screening, images, aiResults, reports, patient });
+    res.json({ screening, images, aiResults, reports, patient, firstCaptureAt: firstCaptureAt(screening.id) });
   });
 
   /**

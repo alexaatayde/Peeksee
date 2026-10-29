@@ -106,15 +106,20 @@ export function ScreeningSession() {
     }
   }, [detail]);
 
-  /* 150 s workflow timer (warn-only when exceeded). */
+  /* 150 s workflow timer (warn-only when exceeded). It starts at the first
+     capture of the session, not when the session is opened. */
+  const firstCaptureAt = detail?.firstCaptureAt ?? null;
   useEffect(() => {
-    if (!detail) return;
-    const started = detail.screening.started_at ? new Date(detail.screening.started_at + 'Z').getTime() : Date.now();
+    if (!firstCaptureAt) {
+      setElapsed(0);
+      return;
+    }
+    const started = new Date(firstCaptureAt).getTime();
     const tick = () => setElapsed(Math.max(0, Date.now() - started));
     tick();
     const timer = setInterval(tick, 1000);
     return () => clearInterval(timer);
-  }, [detail?.screening.started_at]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [firstCaptureAt]);
 
   /* Socket.IO: live progress + failure/stale handling (dedupe by eventId). */
   useEffect(() => {
@@ -304,6 +309,7 @@ export function ScreeningSession() {
             </svg>
             {fmtMs(elapsed)} / 02:30
             {overBudget && <span className="text-[10px] font-semibold uppercase">Over target</span>}
+            {!firstCaptureAt && <span className="text-[10px] font-semibold uppercase text-slate-500">Not started</span>}
           </div>
         </div>
       </div>

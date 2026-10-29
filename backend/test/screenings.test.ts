@@ -58,6 +58,28 @@ describe('screenings', () => {
     expect(Object.values(res.body.screeningDays)).toEqual([1]);
   });
 
+  it('reports firstCaptureAt: null before capture, set at the first capture, kept on retake', async () => {
+    const patient = await makeVerifiedPatient(admin);
+    const session = await hw.post('/api/screenings').send({ patientId: patient.id, laterality: 'od' });
+    const id = session.body.screening.id as number;
+
+    const before = await hw.get(`/api/screenings/${id}`);
+    expect(before.status).toBe(200);
+    expect(before.body.firstCaptureAt).toBeNull();
+
+    const pressedAt = Date.now();
+    await hw.post(`/api/screenings/${id}/capture`).send({ eye: 'od' });
+    const first = await hw.get(`/api/screenings/${id}`);
+    const firstAt = new Date(first.body.firstCaptureAt).getTime();
+    // SQLite timestamps have 1 s resolution.
+    expect(Math.abs(firstAt - pressedAt)).toBeLessThan(2000);
+
+    // A retake replaces the images but must not restart the timer.
+    await hw.post(`/api/screenings/${id}/capture`).send({ eye: 'od' });
+    const retake = await hw.get(`/api/screenings/${id}`);
+    expect(retake.body.firstCaptureAt).toBe(first.body.firstCaptureAt);
+  });
+
   it('captures an eye through the IR→white sequence and stores the image', async () => {
     const patient = await makeVerifiedPatient(admin);
     const session = await hw.post('/api/screenings').send({ patientId: patient.id, laterality: 'os' });
