@@ -54,7 +54,7 @@ async function setup() {
   const admin = request.agent(ctx.app);
   await admin.post('/api/auth/login').send({ email: 'admin@test.local', password: 'password-123' });
   const created = await admin.post('/api/patients').send({ fullName: 'Report Patient', dob: '1948-02-02', gender: 'female' });
-  const verified = await admin.post(`/api/patients/${created.body.patient.id}/verify`);
+  const verified = created; // the Patient ID is assigned at registration
   const hw = request.agent(ctx.app);
   await hw.post('/api/auth/login').send({ email: 'hw@test.local', password: 'password-123' });
   const session = await hw.post('/api/screenings').send({ patientId: verified.body.patient.id, laterality: 'od' });

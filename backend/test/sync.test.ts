@@ -43,8 +43,11 @@ describe('sync', () => {
 
     const count = ctx.db.prepare(`SELECT count(*) AS n FROM patients WHERE client_uuid = ?`).get('client-uuid-0001') as { n: number };
     expect(count.n).toBe(1);
-    const row = ctx.db.prepare(`SELECT status FROM patients WHERE client_uuid = ?`).get('client-uuid-0001') as { status: string };
-    expect(row.status).toBe('pending'); // verification flow unchanged
+    const row = ctx.db
+      .prepare(`SELECT status, patient_code FROM patients WHERE client_uuid = ?`)
+      .get('client-uuid-0001') as { status: string; patient_code: string };
+    // A synced offline registration gets its Patient ID on arrival, once.
+    expect(row).toEqual({ status: 'active', patient_code: 'P001' });
     expect(first.body.patients.length).toBeGreaterThanOrEqual(1); // refreshed list for badges
   });
 

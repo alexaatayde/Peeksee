@@ -9,13 +9,15 @@ import { ageOf } from '../lib/types';
 import { useAuth } from '../stores/auth';
 import { PatientForm, type PatientFormValues } from './PatientForm';
 
-const CAN_VERIFY = ['superadmin', 'admin'];
+// Email-verification override (offline units). The Patient ID is assigned
+// automatically at registration, so there is no manual verify step.
+const CAN_OVERRIDE_EMAIL = ['superadmin', 'admin'];
 const CAN_DELETE = ['superadmin', 'admin'];
 const CAN_WRITE = ['superadmin', 'admin', 'healthworker'];
 const CAN_SCREEN = ['superadmin', 'admin', 'healthworker'];
 
 /** Patient profile: Stitch patient-information card + session history +
- *  verification (admin) and screening entry points. */
+ *  email override (admin) and screening entry points. */
 export function PatientProfile() {
   const { id } = useParams<{ id: string }>();
   const role = useAuth((s) => s.user?.role);
@@ -29,9 +31,6 @@ export function PatientProfile() {
   const [offlineCached, setOfflineCached] = useState(false);
   const [pendingEdit, setPendingEdit] = useState(false);
   const [editing, setEditing] = useState(false);
-  const [verifying, setVerifying] = useState(false);
-  const [verifyDialog, setVerifyDialog] = useState(false);
-  const [verifyError, setVerifyError] = useState<string | null>(null);
   // Manual email-verification override (offline units, Admin only).
   const [emailOverrideDialog, setEmailOverrideDialog] = useState(false);
   const [overrideReason, setOverrideReason] = useState('');
@@ -76,21 +75,6 @@ export function PatientProfile() {
   useEffect(() => {
     void load();
   }, [load]);
-
-  async function onVerify() {
-    setVerifying(true);
-    setVerifyError(null);
-    try {
-      const res = await post<{ patient: Patient }>(`/api/patients/${id}/verify`);
-      setPatient(res.patient);
-      setVerifyDialog(false);
-      await load();
-    } catch (err) {
-      setVerifyError(err instanceof ApiError ? err.message : 'Verification failed');
-    } finally {
-      setVerifying(false);
-    }
-  }
 
   /** Admin manual email-verification override (offline units). */
   async function onEmailOverride() {
@@ -159,10 +143,10 @@ export function PatientProfile() {
             badge
           </span>
           <div className="space-y-0.5">
-            <p className="text-xs font-semibold text-slate-900">Your Patient ID has not been issued yet</p>
+            <p className="text-xs font-semibold text-slate-900">Your Patient ID is still being assigned</p>
             <p className="text-[11px] leading-relaxed text-slate-600">
-              Visit the health center so staff can verify your identity. Screening results and reports stay hidden
-              until your Patient ID is issued.
+              Patient IDs are assigned automatically when you register. If this message stays, please contact the
+              health center. Screening results and reports appear once your Patient ID is assigned.
             </p>
           </div>
         </div>
@@ -254,7 +238,7 @@ export function PatientProfile() {
                   </span>
                 </div>
                 <p className="text-xs font-medium text-slate-500 mt-0.5">
-                  Patient ID: <span className="font-mono font-semibold text-slate-700">{patient.patient_code ?? 'Not issued yet'}</span>
+                  Patient ID: <span className="font-mono font-semibold text-slate-700">{patient.patient_code ?? 'Pending'}</span>
                 </p>
               </div>
             </div>
@@ -290,17 +274,7 @@ export function PatientProfile() {
                   Start Screening
                 </Link>
               )}
-              {role && CAN_VERIFY.includes(role) && !patient.patient_code && (
-                <button
-                  type="button"
-                  onClick={() => setVerifyDialog(true)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 border border-emerald-500 text-emerald-700 bg-emerald-50/60 hover:bg-emerald-100 transition rounded-xl text-xs font-semibold touch-target"
-                >
-                  <span className="material-symbols-outlined text-[16px]">verified</span>
-                  Verify &amp; Issue Patient ID
-                </button>
-              )}
-              {role && CAN_VERIFY.includes(role) && emailVerification?.linked && !emailVerification.verified && (
+              {role && CAN_OVERRIDE_EMAIL.includes(role) && emailVerification?.linked && !emailVerification.verified && (
                 <button
                   type="button"
                   onClick={() => {
@@ -445,62 +419,6 @@ export function PatientProfile() {
               </p>
             </div>
             )}
-          </div>
-        </div>
-      )}
-
-      {/* Verify dialog */}
-      {verifyDialog && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4" role="dialog" aria-modal="true">
-          <div className="relative max-w-md w-full bg-white rounded-2xl shadow-2xl border border-slate-200/90 overflow-hidden">
-            <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/40">
-              <h3 className="text-base font-bold text-slate-900">Verify Identity &amp; Issue Patient ID</h3>
-              <button
-                type="button"
-                aria-label="Close dialog"
-                onClick={() => setVerifyDialog(false)}
-                className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-400 hover:text-slate-700 transition flex items-center justify-center"
-              >
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path d="M6 18L18 6M6 6l12 12" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" />
-                </svg>
-              </button>
-            </div>
-            <div className="p-6 space-y-4">
-              <p className="text-xs text-slate-600 leading-relaxed">
-                Confirm that <strong className="text-slate-900">{patient.full_name}</strong> has presented valid
-                identification. Verifying issues the Patient ID <strong className="font-mono">P###</strong> and
-                activates the patient&apos;s account. This action is audit-logged.
-              </p>
-              <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs space-y-1.5">
-                <div className="flex justify-between"><span className="text-slate-500">Name</span><span className="font-semibold text-slate-800">{patient.full_name}</span></div>
-                <div className="flex justify-between"><span className="text-slate-500">Date of birth</span><span className="font-semibold text-slate-800 tabular-nums">{patient.dob}</span></div>
-                <div className="flex justify-between"><span className="text-slate-500">Address</span><span className="font-semibold text-slate-800">{patient.address ?? '—'}</span></div>
-              </div>
-              {verifyError && (
-                <p role="alert" className="text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2.5">
-                  {verifyError}
-                </p>
-              )}
-              <div className="flex items-center gap-2.5 pt-1">
-                <button
-                  type="button"
-                  onClick={() => setVerifyDialog(false)}
-                  className="px-4 py-2 rounded-full border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 transition leading-none shadow-xs"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={verifying}
-                  onClick={() => void onVerify()}
-                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold text-white shadow-sm hover:opacity-95 transition leading-none bg-[#185699] disabled:opacity-60"
-                >
-                  {verifying ? 'Issuing…' : 'Confirm & Issue Patient ID'}
-                  <span className="material-symbols-outlined text-[16px]">verified</span>
-                </button>
-              </div>
-            </div>
           </div>
         </div>
       )}

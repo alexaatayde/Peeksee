@@ -68,15 +68,12 @@ test.describe('happy path: full screening workflow (3100)', () => {
     const verified = await context.request.post(`${base}/api/auth/patient/verify-email`, { data: { token } });
     expect(verified.status()).toBe(200);
 
-    /* ---- 3. SuperAdmin verifies identity and issues the Patient ID ---- */
+    /* ---- 3. SuperAdmin opens the record: the Patient ID was assigned at registration ---- */
     await page.goto(`${base}/patients`);
     await page.getByPlaceholder(/Search/i).fill('E2E Happy Patient');
     await expect(page.getByText('E2E Happy Patient')).toBeVisible();
     await page.getByRole('button', { name: 'View Patient Record' }).first().click();
     await expect(page).toHaveURL(/patients\/\d+/);
-    await page.getByRole('button', { name: /Verify & Issue Patient ID/i }).click();
-    // Confirmation dialog inside the profile page.
-    await page.getByRole('button', { name: /Confirm|Verify/i }).last().click();
     await expect(page.getByText(/P\d{3}/).first()).toBeVisible();
 
     /* ---- 3. Start the screening wizard ---- */

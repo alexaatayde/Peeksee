@@ -9,7 +9,7 @@ async function makeVerifiedPatient(admin: ReturnType<typeof request.agent>) {
     dob: '1955-03-12',
     gender: 'female',
   });
-  const verified = await admin.post(`/api/patients/${created.body.patient.id}/verify`);
+  const verified = created; // the Patient ID is assigned at registration
   return verified.body.patient as { id: number; patient_code: string };
 }
 
@@ -110,8 +110,7 @@ describe('screenings', () => {
       dob: '1940-01-01',
       gender: 'male',
     });
-    await admin.post(`/api/patients/${created.body.patient.id}/verify`);
-    const patientB = created.body.patient as { id: number };
+      const patientB = created.body.patient as { id: number };
 
     await insertActiveUser(ctx.db, 'patient', 'pt@test.local');
     ctx.db.prepare(`UPDATE patients SET user_id = (SELECT id FROM users WHERE email='pt@test.local') WHERE id = ?`).run(

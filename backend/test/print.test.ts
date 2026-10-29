@@ -21,7 +21,7 @@ async function screeningWithReport(hw: ReturnType<typeof request.agent>, ctx: Te
   const admin = request.agent(ctx.app);
   await admin.post('/api/auth/login').send({ email: 'admin@test.local', password: 'password-123' });
   const created = await admin.post('/api/patients').send({ fullName: 'Print Patient', dob: '1950-01-01', gender: 'male' });
-  const verified = await admin.post(`/api/patients/${created.body.patient.id}/verify`);
+  const verified = created; // the Patient ID is assigned at registration
   const session = await hw.post('/api/screenings').send({ patientId: verified.body.patient.id, laterality: 'os' });
   const id = session.body.screening.id as number;
   await hw.post(`/api/screenings/${id}/capture`).send({ eye: 'os' });

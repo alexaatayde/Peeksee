@@ -45,6 +45,9 @@ export function nextPatientCode(db: Database.Database): string {
   return `P${String(max + 1).padStart(3, '0')}`;
 }
 
+/** Creates a patient record. The Patient ID (P###) and active status are set
+ *  by the patients_assign_code trigger (migration 008) in the same statement,
+ *  so the returned row already carries its code. */
 export function createPatient(
   db: Database.Database,
   audit: AuditService,
@@ -84,40 +87,6 @@ export function createPatient(
     details: { patientCode: patient.patient_code },
   });
   return patient;
-}
-
-/** Admin verification: issues the Patient ID, activates the patient and their
- *  login account (self-registered patients only). Cannot be re-issued. */
-export function verifyPatient(db: Database.Database, audit: AuditService, patientId: number, actorId: number): PatientRow {
-  const patient = getPatientById(db, patientId);
-  if (!patient) throw Errors.notFound('Patient');
-  if (patient.patient_code) {
-    throw Errors.conflict('Patient ID has already been issued');
-  }
-
-  const code = nextPatientCode(db);
-  const update = db.transaction(() => {
-    db.prepare(
-      `UPDATE patients
-       SET patient_code = ?, status = 'active', verified_by = ?, verified_at = datetime('now'), updated_at = datetime('now')
-       WHERE id = ?`,
-    ).run(code, actorId, patientId);
-    // Identity verification only: link the record to the login account if
-    // the patient self-registered. Sign-in is activated by EMAIL
-    // verification, not here — the users.status stays untouched.
-    if (patient.user_id != null) {
-      db.prepare(`UPDATE users SET patient_id = ? WHERE id = ?`).run(patientId, patient.user_id);
-    }
-  });
-  update();
-  audit.log({
-    actorId,
-    action: 'patient.verified',
-    entityType: 'patient',
-    entityId: patientId,
-    details: { patientCode: code },
-  });
-  return getPatientById(db, patientId)!;
 }
 
 export function updatePatient(

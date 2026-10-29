@@ -37,8 +37,8 @@ export function createAuthMiddleware(db: Database.Database, config: Pick<AppConf
     }
     // Active accounts attach. Patients whose email is verified attach too:
     // activation is email-driven now, so a verified patient may still be
-    // 'pending' until the Admin issues the Patient ID (which never blocks
-    // sign-in — it only gates screening results and reports).
+    // 'pending' (the Patient ID is assigned automatically at registration;
+    // a missing ID only gates screening results and reports, as a fallback).
     if (user && (user.status === 'active' || (user.role === 'patient' && user.email_verified === 1))) {
       req.user = user;
       req.portal = payload.portal;
