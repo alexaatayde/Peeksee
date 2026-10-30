@@ -8,6 +8,7 @@ import { findUserByEmail, toPublicUserResolved } from '../db/index.js';
 import { hashPassword, verifyPassword } from '../lib/argon.js';
 import { PORTALS, PORTAL_ROLES, roleToPortal, signToken, type Portal } from '../lib/jwt.js';
 import { ApiError, Errors } from '../lib/ApiError.js';
+import { assertCurrentNotice, recordConsent } from '../services/consentService.js';
 import { AUTH_COOKIE, createAuthMiddleware } from '../middleware/auth.js';
 import { asyncHandler } from '../middleware/error.js';
 import { validate } from '../middleware/validate.js';
@@ -29,6 +30,38 @@ const loginSchema = z.object({
  * portal, or status fields a client sends are ignored (zod strips unknown
  * keys), never trusted.
  */
+/** Online sign-up consent: care is required (must be true); research is a free choice. */
+const signupConsentSchema = z.object({
+  noticeVersion: z.string().min(1).max(40),
+  care: z.literal(true, { message: 'Consent to screening and care is required' }),
+  research: z.boolean(),
+});
+
+/** Before creating a patient account: consent present (when required) and to the current notice. */
+function checkSignupConsent(config: AppConfig, consent: z.infer<typeof signupConsentSchema> | undefined): void {
+  if (!consent) {
+    if (config.CONSENT_REQUIRED) {
+      throw new ApiError(400, 'CONSENT_REQUIRED', 'Please read the privacy notice and consent to screening and care.');
+    }
+    return;
+  }
+  assertCurrentNotice(consent.noticeVersion);
+}
+
+/** After creating it: store both choices against the account and its record. */
+function storeSignupConsent(
+  db: Database.Database,
+  audit: AuditService,
+  userId: number,
+  consent: z.infer<typeof signupConsentSchema> | undefined,
+): void {
+  if (!consent) return;
+  const record = db.prepare(`SELECT id FROM patients WHERE user_id = ?`).get(userId) as { id: number } | undefined;
+  const base = { patientId: record?.id ?? null, userId, noticeVersion: consent.noticeVersion, method: 'online' as const, actorId: userId };
+  recordConsent(db, audit, { ...base, type: 'care', decision: 'granted' });
+  recordConsent(db, audit, { ...base, type: 'research', decision: consent.research ? 'granted' : 'declined' });
+}
+
 const portalSignupSchema = z.object({
   email: z.string().email('Enter a valid email address'),
   password: z.string().min(8, 'Password must be at least 8 characters'),
@@ -39,6 +72,8 @@ const portalSignupSchema = z.object({
   dob: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Enter a valid date of birth').optional(),
   gender: z.enum(['male', 'female', 'other', 'unspecified']).optional(),
   address: z.string().max(300).optional(),
+  // Online consent (patients): privacy notice version + the two choices.
+  consent: signupConsentSchema.optional(),
 });
 
 /** Legacy compatibility register body (role in body — deprecated for the
@@ -53,6 +88,7 @@ const registerSchema = z.object({
   dob: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Enter a valid date of birth').optional(),
   gender: z.enum(['male', 'female', 'other', 'unspecified']).optional(),
   address: z.string().max(300).optional(),
+  consent: signupConsentSchema.optional(),
 });
 
 const PASSWORD_MAX = 128;
@@ -320,11 +356,13 @@ export function createAuthRouter(
       // (admin → 'admin', healthworker → 'healthworker', patient → 'patient').
       // superadmin is never self-registerable — seeded from env only.
       const role = portal;
+      if (role === 'patient') checkSignupConsent(config, body.consent);
       const { userId } = await createPendingAccount(db, audit, {
         ...body,
         role,
         facilityCode: body.facilityCode,
       });
+      if (role === 'patient') storeSignupConsent(db, audit, userId, body.consent);
       // Patient accounts require email verification (the Email Address field
       // is the verification channel, not just contact information). The
       // response carries the honest delivery outcome — the UI must never say
@@ -506,7 +544,9 @@ export function createAuthRouter(
       }
       const existing = findUserByEmail(db, body.email);
       if (existing) throw Errors.conflict('An account with this email already exists');
+      if (body.role === 'patient') checkSignupConsent(config, body.consent);
       const { userId } = await createPendingAccount(db, audit, body);
+      if (body.role === 'patient') storeSignupConsent(db, audit, userId, body.consent);
       let email: { delivery: EmailDelivery; message: string; diagnostic?: SmtpFailureSummary } | undefined;
       if (body.role === 'patient') {
         const origin = `${req.protocol}://${req.get('host')}`;

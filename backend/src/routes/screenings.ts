@@ -28,6 +28,7 @@ import { ApiError, Errors } from '../lib/ApiError.js';
 import { createFileVault, type FileVault } from '../lib/fileVault.js';
 import { patientIdFromPublic, publicPatient, withPatientUuid } from '../lib/publicIds.js';
 import type { PatientRow } from '../services/patientService.js';
+import { hasCareConsent } from '../services/consentService.js';
 
 const createSchema = z.object({
   patientId: z.string().uuid('patientId must be the patient UUID'),
@@ -135,6 +136,10 @@ export function createScreeningsRouter(
       | PatientRow
       | undefined;
     if (!patient) throw Errors.notFound('Patient');
+    // RA 10173: no screening without recorded consent to screening and care.
+    if (config.CONSENT_REQUIRED && !hasCareConsent(db, patient.id)) {
+      throw new ApiError(409, 'CONSENT_REQUIRED', "Record the patient's consent to screening and care before starting.");
+    }
     if (patient.status === 'archived') throw Errors.conflict('Archived patients cannot be screened');
 
     const code = makeScreeningCode(db, patient.id);

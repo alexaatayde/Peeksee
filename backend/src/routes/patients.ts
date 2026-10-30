@@ -22,6 +22,12 @@ import { emitPatientUpdated } from '../socket/patientEvents.js';
 import { ApiError, Errors } from '../lib/ApiError.js';
 import { findUserById } from '../db/index.js';
 import { patientIdFromPublic, publicPatient, withPatientUuid } from '../lib/publicIds.js';
+import { consentSummary, parseSignaturePng, recordConsent, type ConsentState } from '../services/consentService.js';
+
+/** Consent state for API output (no internal ids). */
+function publicConsents(s: Record<'care' | 'research', ConsentState>) {
+  return s;
+}
 import { accountSummary, linkAccount, reassignAccountEmail } from '../services/accountLinking.js';
 import type { EmailService } from '../services/emailService.js';
 import { asyncHandler } from '../middleware/error.js';
@@ -55,6 +61,20 @@ export function emailVerificationFor(
   if (!user) return null;
   return { linked: true, verified: user.email_verified === 1, verifiedAt: user.email_verified_at };
 }
+
+const staffConsentSchema = z.object({
+  consentType: z.enum(['care', 'research']),
+  decision: z.enum(['granted', 'declined', 'withdrawn']),
+  noticeVersion: z.string().min(1).max(40),
+  // PNG of the signature captured on the tablet (data URL or base64).
+  signaturePng: z.string().min(16).max(400_000),
+  signedBy: z.string().max(120).optional(), // when a guardian signs
+  signerRelationship: z.string().max(40).optional(),
+});
+const researchChoiceSchema = z.object({
+  decision: z.enum(['granted', 'withdrawn']),
+  noticeVersion: z.string().min(1).max(40),
+});
 
 const accountEmailSchema = z.object({ email: z.string().trim().email('Enter a valid email address').max(254) });
 
@@ -118,6 +138,26 @@ export function createPatientsRouter(
     res.json({ patient: publicPatient(own as PatientRow) });
   });
 
+  /** Patient (online): give or withdraw the OPTIONAL research consent. */
+  router.post('/me/consents/research', requireAuth, validate(researchChoiceSchema), (req, res) => {
+    if (req.user!.role !== 'patient') throw Errors.forbidden();
+    const own = db.prepare(`SELECT id FROM patients WHERE user_id = ? AND deleted_at IS NULL`).get(req.user!.id) as
+      | { id: number }
+      | undefined;
+    if (!own) throw Errors.notFound('Patient record');
+    const body = req.body as z.infer<typeof researchChoiceSchema>;
+    recordConsent(db, audit, {
+      patientId: own.id,
+      userId: req.user!.id,
+      type: 'research',
+      decision: body.decision,
+      noticeVersion: body.noticeVersion,
+      method: 'online',
+      actorId: req.user!.id,
+    });
+    res.json({ consents: publicConsents(consentSummary(db, own.id)) });
+  });
+
   router.get('/:id', requireAuth, (req, res) => {
     const id = patientIdFromPublic(db, req.params.id);
     const patient = assertCanViewPatient(db, id, req.user!);
@@ -143,6 +183,7 @@ export function createPatientsRouter(
       patient: publicPatient(patient),
       screenings: (screenings as unknown as { patient_id: number }[]).map((s) => withPatientUuid(db, s)),
       emailVerification: emailVerificationFor(db, patient),
+      consents: publicConsents(consentSummary(db, id)),
       // In-person account link (staff only): is the online account confirmed for this record?
       ...(req.user!.role === 'patient' ? {} : { account: accountSummary(db, patient) }),
     });
@@ -276,6 +317,54 @@ export function createPatientsRouter(
       res.json({ patient: publicPatient(result.patient), account: accountSummary(db, result.patient), email: { delivery } });
     }),
   );
+
+  /** Staff-assisted consent at the Pi (walk-ins): signature captured and stored with the record. */
+  router.post('/:id/consents', ...writeRoles, validate(staffConsentSchema), (req, res) => {
+    const id = patientIdFromPublic(db, req.params.id);
+    assertCanViewPatient(db, id, req.user!);
+    const body = req.body as z.infer<typeof staffConsentSchema>;
+    const uuid = recordConsent(db, audit, {
+      patientId: id,
+      userId: null,
+      type: body.consentType,
+      decision: body.decision,
+      noticeVersion: body.noticeVersion,
+      method: 'staff_assisted',
+      signaturePng: parseSignaturePng(body.signaturePng),
+      signedBy: body.signedBy ?? null,
+      signerRelationship: body.signerRelationship ?? null,
+      recordedBy: req.user!.id,
+      actorId: req.user!.id,
+    });
+    res.status(201).json({ consentId: uuid, consents: publicConsents(consentSummary(db, id)) });
+  });
+
+  /** Consent history (staff, or the patient for their own record). Signatures are not inlined. */
+  router.get('/:id/consents', requireAuth, (req, res) => {
+    const id = patientIdFromPublic(db, req.params.id);
+    const patient = assertCanViewPatient(db, id, req.user!);
+    const history = db
+      .prepare(
+        `SELECT c.uuid AS id, c.consent_type AS type, c.decision, c.notice_version AS noticeVersion, c.method,
+                c.signed_by AS signedBy, c.signer_relationship AS signerRelationship,
+                c.signature_png IS NOT NULL AS hasSignature, u.full_name AS recordedBy, c.created_at AS at
+         FROM consents c LEFT JOIN users u ON u.id = c.recorded_by
+         WHERE c.patient_id = ? OR (? IS NOT NULL AND c.user_id = ?)
+         ORDER BY c.id DESC`,
+      )
+      .all(id, patient.user_id, patient.user_id);
+    res.json({ current: publicConsents(consentSummary(db, id)), history });
+  });
+
+  /** A stored signature (staff only), served from the encrypted database. */
+  router.get('/:id/consents/:consentId/signature', ...writeRoles, (req, res) => {
+    const id = patientIdFromPublic(db, req.params.id);
+    const row = db
+      .prepare(`SELECT signature_png FROM consents WHERE uuid = ? AND patient_id = ?`)
+      .get(req.params.consentId, id) as { signature_png: Buffer | null } | undefined;
+    if (!row?.signature_png) throw Errors.notFound('Signature');
+    res.type('image/png').send(row.signature_png);
+  });
 
   return router;
 }

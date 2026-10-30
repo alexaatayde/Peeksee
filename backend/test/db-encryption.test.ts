@@ -32,6 +32,7 @@ describe('SQLCipher database', () => {
       '008_auto_patient_id.sql',
       '009_results_release.sql',
       '010_patient_uuid_display_id.sql',
+      '011_consents.sql',
     ]);
     const user = db2.prepare(`SELECT email FROM users WHERE email = 'enc@test.local'`).get() as { email: string };
     expect(user.email).toBe('enc@test.local');

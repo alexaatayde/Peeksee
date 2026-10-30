@@ -16,6 +16,13 @@ const envSchema = z.object({
   SUPERADMIN_PASSWORD: z.string().min(8, 'SUPERADMIN_PASSWORD must be at least 8 characters'),
   // This unit's code: prefix of every display Patient ID (e.g. PK01 → PK01-P0001).
   // Required in production; fixed once the first ID is issued (see db/displayIds.ts).
+  // Require recorded care consent for online patient sign-up and before
+  // screening. Default: on in production, off elsewhere (until the consent
+  // screens ship in the redesign).
+  CONSENT_REQUIRED: z
+    .enum(['true', 'false'])
+    .optional()
+    .transform((v) => (v === undefined ? undefined : v === 'true')),
   UNIT_CODE: z
     .string()
     .trim()
@@ -105,13 +112,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     throw new Error(`Invalid environment configuration: ${issues}`);
   }
   // Development/test default; production must set it (checked above).
-  return { ...result.data, UNIT_CODE: result.data.UNIT_CODE ?? DEV_UNIT_CODE };
+  return {
+    ...result.data,
+    UNIT_CODE: result.data.UNIT_CODE ?? DEV_UNIT_CODE,
+    CONSENT_REQUIRED: result.data.CONSENT_REQUIRED ?? result.data.NODE_ENV === 'production',
+  };
 }
 
 export const DEV_UNIT_CODE = 'PK01';
 
 export const DEFAULT_TEST_CONFIG: AppConfig = {
   UNIT_CODE: DEV_UNIT_CODE,
+  CONSENT_REQUIRED: false,
   NODE_ENV: 'test',
   PORT: 0,
   DB_PATH: ':memory:',

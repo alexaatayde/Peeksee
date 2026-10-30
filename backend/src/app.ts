@@ -16,6 +16,7 @@ import { createDashboardRouter } from './routes/dashboard.js';
 import { createGpioRouter } from './routes/gpio.js';
 import { createMetaRouter } from './routes/meta.js';
 import { createPatientsRouter } from './routes/patients.js';
+import { createConsentsRouter } from './routes/consents.js';
 import { createScreeningsRouter } from './routes/screenings.js';
 import { createSettingsRouter } from './routes/settings.js';
 import { createSyncRouter } from './routes/sync.js';
@@ -83,6 +84,7 @@ export function createApp(deps: AppDeps): express.Express {
   app.use('/api/auth', createAuthRouter(db, config, audit, email));
   app.use('/api/camera', createCameraRouter(db, config, camera, audit));
   app.use('/api/gpio', createGpioRouter(db, config, gpio, audit));
+  app.use('/api/consents', createConsentsRouter());
   app.use('/api/patients', createPatientsRouter(db, config, audit, email));
   app.use('/api/screenings', createScreeningsRouter(db, config, camera, gpio, imageProcessing, inference, printer, audit));
   app.use('/api/print', createPrintRouter(db, config, printer));
