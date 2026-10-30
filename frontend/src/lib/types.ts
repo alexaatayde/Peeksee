@@ -97,6 +97,8 @@ export interface ScreeningDetail {
   aiResults: AiResult[];
   reports: ReportInfo[];
   patient: Patient;
+  /** ISO time the first capture began; null until then (starts the 150 s timer). */
+  firstCaptureAt?: string | null;
 }
 
 export interface TimingsInfo {

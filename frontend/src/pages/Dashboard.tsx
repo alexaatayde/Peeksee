@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { ApiError, get } from '../lib/api';
 import type { DashboardScreening, DashboardStats } from '../lib/types';
+import { canAccessRoute } from '../lib/access';
 import { useAuth } from '../stores/auth';
 import { CameraCard } from './CameraCard';
 
@@ -462,6 +463,7 @@ export function Dashboard() {
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [mode, setMode] = useState<ChartMode>('monthly');
+  const canSeeLogs = canAccessRoute(role, '/activity-logs');
 
   useEffect(() => {
     get<DashboardStats>('/api/dashboard/stats')
@@ -560,13 +562,15 @@ export function Dashboard() {
         <div className="lg:col-span-4 bg-white p-5 rounded-2xl border border-slate-200/80 shadow-soft-card flex flex-col justify-between">
           <div className="flex items-center justify-between pb-3 border-b border-slate-100">
             <h2 className="text-sm font-semibold text-slate-800 tracking-tight">Session History</h2>
-            <Link to="/activity-logs" className="text-slate-400 hover:text-slate-600" aria-label="View activity logs">
-              <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
-                <circle cx="5" cy="12" r="2" />
-                <circle cx="12" cy="12" r="2" />
-                <circle cx="19" cy="12" r="2" />
-              </svg>
-            </Link>
+            {canSeeLogs && (
+              <Link to="/activity-logs" className="text-slate-400 hover:text-slate-600" aria-label="View activity logs">
+                <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
+                  <circle cx="5" cy="12" r="2" />
+                  <circle cx="12" cy="12" r="2" />
+                  <circle cx="19" cy="12" r="2" />
+                </svg>
+              </Link>
+            )}
           </div>
           <div className="space-y-4 my-auto py-2">
             <div className="flex items-center gap-3.5 p-3 rounded-xl bg-slate-50/80 border border-slate-100">
@@ -588,12 +592,14 @@ export function Dashboard() {
               </div>
             </div>
           </div>
-          <div className="pt-3 border-t border-slate-100">
-            <Link to="/activity-logs" className="text-xs font-medium text-sky-700 hover:text-sky-800 flex items-center justify-between group">
-              <span>View detailed logs</span>
-              {chevron}
-            </Link>
-          </div>
+          {canSeeLogs && (
+            <div className="pt-3 border-t border-slate-100">
+              <Link to="/activity-logs" className="text-xs font-medium text-sky-700 hover:text-sky-800 flex items-center justify-between group">
+                <span>View detailed logs</span>
+                {chevron}
+              </Link>
+            </div>
+          )}
         </div>
       </div>
 

@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { Link, NavLink, useNavigate } from 'react-router-dom';
+import { Link, Navigate, NavLink, useNavigate } from 'react-router-dom';
+import { canAccessRoute } from '../lib/access';
 import { useAuth } from '../stores/auth';
 import {
   IconActivityLogs,
@@ -23,7 +24,7 @@ const NAV_ITEMS = [
   { to: '/appointments', label: 'Appointments', icon: IconAppointments },
   { to: '/activity-logs', label: 'Activity Logs', icon: IconActivityLogs },
   { to: '/settings', label: 'Settings', icon: IconSettings },
-  { to: '/users', label: 'Users', icon: IconUsers, roles: ['superadmin'] as string[] | undefined },
+  { to: '/users', label: 'Users', icon: IconUsers },
 ];
 
 const PAGE_TITLES: Record<string, string> = {
@@ -55,7 +56,8 @@ function SideNavContent({ onNavigate }: { onNavigate?: () => void }) {
   const user = useAuth((s) => s.user);
   const logout = useAuth((s) => s.logout);
   const navigate = useNavigate();
-  const items = NAV_ITEMS.filter((item) => !item.roles || (user && item.roles.includes(user.role)));
+  // Role-restricted entries (Users, Activity Logs) come from lib/access.
+  const items = NAV_ITEMS.filter((item) => canAccessRoute(user?.role, item.to));
 
   return (
     <>
@@ -151,6 +153,7 @@ function RailProfile() {
 export function AppShell({ pathname, children }: { pathname: string; children: ReactNode }) {
   const [navOpen, setNavOpen] = useState(false);
   const [updateReady, setUpdateReady] = useState(false);
+  const role = useAuth((s) => s.user?.role);
   const online = useConnectivity((s) => s.online);
   const title = titleFor(pathname);
 
@@ -160,6 +163,11 @@ export function AppShell({ pathname, children }: { pathname: string; children: R
     window.addEventListener('peeksee:update-ready', handler);
     return () => window.removeEventListener('peeksee:update-ready', handler);
   }, []);
+
+  // Route guard: a role that may not use this route never renders it.
+  if (!canAccessRoute(role, pathname)) {
+    return <Navigate to="/dashboard" replace />;
+  }
 
   return (
     // Viewport-height shell: only <main> scrolls, so the top bar stays pinned. dvh tracks the visible
