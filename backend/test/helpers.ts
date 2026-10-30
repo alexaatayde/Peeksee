@@ -60,7 +60,8 @@ export async function createTestContext(overrides: Partial<AppConfig> = {}): Pro
   const imageProcessing = createImageProcessingService(config);
   const inference = createInferenceService(config);
   const printer = createPrinterService(config);
-  const email = createEmailService(db, config);
+  // Unconfigured SMTP in tests (emails stay queued); quiet logger.
+  const email = createEmailService(db, config, audit, () => undefined);
   const app = createApp({ db, config, camera, gpio, imageProcessing, inference, printer, email, audit, logger: false });
   const server = await new Promise<http.Server>((resolve) => {
     const s = app.listen(0, () => resolve(s));

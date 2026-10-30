@@ -63,7 +63,7 @@ describe('auth', () => {
   });
 
   describe('register', () => {
-    it('patient registration creates a pending account and stores demographics', async () => {
+    it('patient registration creates an active account (no email gate) and stores demographics', async () => {
       const res = await request(ctx.app).post('/api/auth/register').send({
         role: 'patient',
         email: 'patient.new@test.local',
@@ -74,11 +74,11 @@ describe('auth', () => {
         address: 'Test address',
       });
       expect(res.status).toBe(201);
-      expect(res.body.status).toBe('pending');
+      expect(res.body.status).toBe('active');
       const row = ctx.db.prepare(`SELECT status, role FROM users WHERE email = ?`).get('patient.new@test.local') as
         | { status: string; role: string }
         | undefined;
-      expect(row).toMatchObject({ status: 'pending', role: 'patient' });
+      expect(row).toMatchObject({ status: 'active', role: 'patient' });
       const reg = ctx.db
         .prepare(`SELECT dob, gender FROM patient_registrations WHERE user_id = ?`)
         .get(res.body.userId) as { dob: string; gender: string } | undefined;

@@ -66,9 +66,14 @@ async function main(): Promise<void> {
   // response, command, message) through pino.
   const email = createEmailService(db, config, audit, (level, msg, extra) => logger[level](extra, msg));
 
-  // Show which SMTP account is in use. Never logs the password itself, only
-  // whether it is set.
-  logger.info(
+  if (!email.configured) {
+    // Optional: an offline unit runs without a relay. Registration and
+    // sign-in do not depend on email; messages wait in the outbox.
+    logger.warn('Email is OFF (no SMTP_* settings) — verification emails are queued and sent once SMTP is configured');
+  } else {
+    // Show which SMTP account is in use. Never logs the password itself,
+    // only whether it is set.
+    logger.info(
     {
       SMTP_HOST: config.SMTP_HOST,
       SMTP_PORT: config.SMTP_PORT,
@@ -78,18 +83,22 @@ async function main(): Promise<void> {
       SMTP_PASS: { set: Boolean(config.SMTP_PASS) },
     },
     'SMTP settings in use',
-  );
-  // transporter.verify(): connects, upgrades with STARTTLS (587) or TLS
-  // (465), and logs in. A failure is logged but not fatal — mail queues and
-  // retries.
-  const smtpCheck = await email.check();
-  if (smtpCheck.ok) {
-    logger.info('SMTP verify OK — logged in to the relay');
-  } else {
-    logger.error(
-      { reason: smtpCheck.reason, ...smtpCheck.error, stage: smtpCheck.failure?.stage, hint: smtpCheck.failure?.hint },
-      'SMTP verify FAILED — emails will queue and retry in the background',
     );
+    // transporter.verify(): connects, upgrades with STARTTLS (587) or TLS
+    // (465), and logs in. Not fatal: mail queues and retries, and with no
+    // network it simply waits until the unit is online.
+    const smtpCheck = await email.check();
+    if (smtpCheck.ok) {
+      logger.info('SMTP verify OK — logged in to the relay');
+    } else {
+      const offline = smtpCheck.failure?.stage === 'dns' || smtpCheck.failure?.stage === 'connect';
+      logger[offline ? 'warn' : 'error'](
+        { reason: smtpCheck.reason, ...smtpCheck.error, stage: smtpCheck.failure?.stage, hint: smtpCheck.failure?.hint },
+        offline
+          ? 'SMTP unreachable (offline?) — emails stay queued and are sent when the network returns'
+          : 'SMTP verify FAILED — emails will queue and retry in the background',
+      );
+    }
   }
   // Emails that failed under an older config retry now with this one.
   const requeued = requeueUndelivered(db, config.EMAIL_VERIFICATION_TTL_MINUTES);

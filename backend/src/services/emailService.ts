@@ -9,8 +9,13 @@ import type { AuditService } from './auditService.js';
  *  - every message is INSERTed into email_outbox as 'pending' first;
  *  - send() then attempts the SMTP send immediately so the API can answer
  *    honestly (sent / queued / unavailable);
- *  - a background worker retries pending rows with exponential backoff
- *    (offline units catch up when the connection returns);
+ *  - a background worker retries pending rows with exponential backoff;
+ *  - NO NETWORK (DNS / connect failures) is not a delivery failure: those
+ *    rows stay pending without using up attempts and are retried every
+ *    OFFLINE_RETRY_MS, so an offline Pi sends everything once it is online;
+ *  - SMTP may be unconfigured: rows wait until a relay is configured;
+ *  - a verification email whose link expired while queued is dropped
+ *    (marked failed), never sent dead — the user can ask for a new one;
  *  - no verification link is ever console-logged or exposed through an
  *    endpoint — it only exists inside the outbox row and the email itself.
  *
@@ -79,6 +84,17 @@ const BACKOFF_MAX_MS = 60 * 60_000;
 const MAX_ATTEMPTS = 10;
 /** Longest error text kept in last_error (never secrets, truncated anyway). */
 const MAX_ERROR_LEN = 500;
+/** While the network is down, retry queued rows this often (no attempts used). */
+export const OFFLINE_RETRY_MS = 2 * 60_000;
+/** last_error prefix for rows waiting on the network. */
+export const OFFLINE_PREFIX = 'offline: ';
+/** last_error for rows dropped because their link expired while queued. */
+export const EXPIRED_ERROR = 'expired: the verification link expired before the email could be sent';
+
+/** DNS or TCP connect failures mean "no network", not "bad message/config". */
+function isOfflineStage(stage: SmtpStage): boolean {
+  return stage === 'dns' || stage === 'connect';
+}
 
 function backoffMs(attempts: number): number {
   return Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** Math.max(0, attempts - 1));
@@ -221,6 +237,8 @@ export function createEmailService(
   config: AppConfig,
   audit: AuditService,
   log: EmailLog = defaultLog,
+  /** Tests inject a fake transport; production builds one from SMTP_*. */
+  opts: { transport?: Transporter } = {},
 ): EmailService {
   const resolved = resolveSmtpSettings(config);
   const configured = resolved.settings !== null;
@@ -230,7 +248,7 @@ export function createEmailService(
 
   // The transporter is only created when configured — nodemailer throws at
   // build time otherwise, and an unconfigured unit must keep running.
-  const transporter: Transporter | null = smtp ? createSmtpTransport(smtp) : null;
+  const transporter: Transporter | null = smtp ? (opts.transport ?? createSmtpTransport(smtp)) : null;
   const mailFrom = smtp?.from;
 
   const updateSent = db.prepare(
@@ -252,7 +270,7 @@ export function createEmailService(
   async function deliverRow(
     row: OutboxRow,
     source: 'send' | 'retry',
-  ): Promise<{ ok: boolean; failure?: SmtpFailureSummary }> {
+  ): Promise<{ ok: boolean; offline?: boolean; failure?: SmtpFailureSummary }> {
     if (!transporter || !mailFrom) return { ok: false };
     // A row is never sent twice at the same time (overlapping worker ticks,
     // or a tick racing the immediate send) — that would duplicate the email.
@@ -291,6 +309,28 @@ export function createEmailService(
       const details = smtpErrorDetails(err);
       const failure = summarizeSmtpFailure(details);
       const message = formatSmtpError(details).slice(0, MAX_ERROR_LEN);
+      if (isOfflineStage(failure.stage)) {
+        // No network: keep the row pending WITHOUT using an attempt, so it is
+        // delivered whenever the unit comes back online. Logged and audited
+        // once per outage, not on every retry.
+        const wasOffline = row.last_error?.startsWith(OFFLINE_PREFIX) ?? false;
+        updateFailed.run('pending', row.attempts, `${OFFLINE_PREFIX}${message}`.slice(0, MAX_ERROR_LEN), row.id);
+        if (!wasOffline) {
+          log('info', 'SMTP unreachable (offline) — email stays queued until the network returns', {
+            outboxId: row.id,
+            source,
+            stage: failure.stage,
+          });
+          audit.log({
+            actorId: row.user_id,
+            action: 'email.queued_offline',
+            entityType: 'user',
+            entityId: row.user_id ?? undefined,
+            details: { outboxId: row.id, to: row.to, stage: failure.stage },
+          });
+        }
+        return { ok: false, offline: true, failure };
+      }
       const attempts = row.attempts + 1;
       const failed = attempts >= MAX_ATTEMPTS;
       // This catch is what makes signup show "We couldn't reach the email
@@ -389,9 +429,20 @@ export function createEmailService(
         for (const row of rows) {
           // SQLite datetime('now') is 'YYYY-MM-DD HH:MM:SS' UTC — normalize to
           // an ISO string before parsing.
+          // Every outbox email today is a verification email: once its link has
+          // expired, sending it would only deliver a dead link.
+          const createdMs = new Date(`${row.created_at.replace(' ', 'T')}Z`).getTime();
+          if (row.user_id != null && Date.now() - createdMs > config.EMAIL_VERIFICATION_TTL_MINUTES * 60_000) {
+            updateFailed.run('failed', row.attempts, EXPIRED_ERROR, row.id);
+            continue;
+          }
           const ageMs = Date.now() - new Date(`${row.updated_at.replace(' ', 'T')}Z`).getTime();
-          if (ageMs < backoffMs(row.attempts)) continue;
-          if ((await deliverRow(row, 'retry')).ok) sent++;
+          const waitMs = row.last_error?.startsWith(OFFLINE_PREFIX) ? OFFLINE_RETRY_MS : backoffMs(row.attempts);
+          if (ageMs < waitMs) continue;
+          const result = await deliverRow(row, 'retry');
+          if (result.ok) sent++;
+          // Still offline: no point trying the rest of the queue this tick.
+          if (result.offline) break;
         }
         return sent;
       } finally {

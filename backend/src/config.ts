@@ -46,10 +46,10 @@ const envSchema = z.object({
     .default('false')
     .transform((v) => v === 'true'),
   // --- Patient email verification (real SMTP only — no mock mode) ---
-  // All five SMTP_* variables are required at startup (see
-  // REQUIRED_SMTP_VARS); they are optional here only so tests can build an
-  // unconfigured AppConfig directly. No defaults: a missing value must fail
-  // loudly, never fall back to some other account.
+  // SMTP is OPTIONAL: an offline Pi runs without it and emails wait in the
+  // outbox until a relay is configured and reachable. It is all-or-nothing
+  // (see SMTP_VARS): set none or all five. No defaults: a value is never
+  // borrowed from some other account.
   // EMAIL_MODE is a legacy variable: accepted and IGNORED.
   EMAIL_MODE: z.string().optional(),
   SMTP_HOST: z.string().trim().optional(),
@@ -71,7 +71,7 @@ const envSchema = z.object({
 
 export type AppConfig = z.infer<typeof envSchema>;
 
-const REQUIRED_SMTP_VARS = ['SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASS', 'SMTP_FROM'] as const;
+const SMTP_VARS = ['SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASS', 'SMTP_FROM'] as const;
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   // MAIL_FROM used to take priority over SMTP_FROM, so a stale value left in
@@ -79,9 +79,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   if (env.MAIL_FROM !== undefined) {
     throw new Error('MAIL_FROM is no longer supported — remove it (shell, .env, or EnvironmentFile) and set SMTP_FROM instead');
   }
-  const missingSmtp = REQUIRED_SMTP_VARS.filter((key) => !env[key]?.trim());
-  if (missingSmtp.length > 0) {
-    throw new Error(`Missing required SMTP setting(s): ${missingSmtp.join(', ')} — set them in backend/.env`);
+  // All five or none. None = email off (outbox holds messages); a partial
+  // set is almost always a typo, so it still fails loudly.
+  const missingSmtp = SMTP_VARS.filter((key) => !env[key]?.trim());
+  if (missingSmtp.length > 0 && missingSmtp.length < SMTP_VARS.length) {
+    throw new Error(
+      `Incomplete SMTP settings — missing: ${missingSmtp.join(', ')}. Set all five SMTP_* variables, or none to run without email (messages are queued).`,
+    );
   }
   const result = envSchema.safeParse(env);
   if (!result.success) {
