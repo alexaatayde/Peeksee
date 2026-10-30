@@ -72,8 +72,8 @@ GPIO_MODE=raspberrypi
 SIDECAR_URL=http://unix:/run/peeksee/sidecar.sock:
 # HTTPS (target, docs/pi-https.md): true. Bench testing over plain HTTP: false.
 COOKIE_SECURE=true
-# The address phones and tablets use; goes into verification-email links.
-APP_BASE_URL=https://peeksee.lan
+# Patient email links point at the online Patient portal (docs/pi-https.md).
+APP_BASE_URL=https://portal.peeksee.ph
 # Email relay: optional, all five or none. Without it (or offline) emails are
 # queued and sent once SMTP is reachable. Staff work offline; patients sign in
 # (online portal) after confirming their email.
@@ -144,7 +144,7 @@ Read by `backend/src/config.ts` from `/etc/peeksee/peeksee.env` (systemd
 | `PRINTER_MODE` | Set on Pi | `mock` | `cups` (keep `mock` if no printer) |
 | `SIDECAR_URL` | Set on Pi | `http://127.0.0.1:8400` | `http://unix:/run/peeksee/sidecar.sock:` |
 | `COOKIE_SECURE` | Set on Pi | `false` | `true` with HTTPS; `false` only for HTTP bench testing (see `docs/pi-https.md`). |
-| `APP_BASE_URL` | Set on Pi | — | The URL devices use (e.g. `https://peeksee.lan`); used in email links. |
+| `APP_BASE_URL` | Set on Pi | — | The online Patient portal URL (e.g. `https://portal.peeksee.ph`); used in email links. |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | Optional (all or none) | — | None set = email off; emails wait in the outbox. Offline = queued and sent when the network returns. A partial set stops startup. |
 | `MAIL_FROM` | Refused | — | Remove it; use `SMTP_FROM`. |
 | `EMAIL_MODE` | Ignored | — | Legacy; leave unset. |
