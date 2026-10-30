@@ -90,7 +90,7 @@ describe('patient email verification (offline-first)', () => {
     expect(login.status).toBe(200);
     expect((await agent.get('/api/auth/me')).body.user.email).toBe('verify@test.local');
     // Their record already has its Patient ID (migration 008).
-    expect((await agent.get('/api/patients/me')).body.patient.patient_code).toMatch(/^P\d{3}$/);
+    expect((await agent.get('/api/patients/me')).body.patient.patient_code).toMatch(/^PK01-P\d{4}$/);
   });
 
   it('a wrong password still gets the generic invalid-credentials response (no enumeration)', async () => {

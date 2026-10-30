@@ -14,6 +14,13 @@ const envSchema = z.object({
   DATA_DIR: z.string().min(1).default('./data'),
   SUPERADMIN_EMAIL: z.string().email(),
   SUPERADMIN_PASSWORD: z.string().min(8, 'SUPERADMIN_PASSWORD must be at least 8 characters'),
+  // This unit's code: prefix of every display Patient ID (e.g. PK01 → PK01-P0001).
+  // Required in production; fixed once the first ID is issued (see db/displayIds.ts).
+  UNIT_CODE: z
+    .string()
+    .trim()
+    .regex(/^[A-Z0-9]{2,8}$/, 'UNIT_CODE must be 2–8 uppercase letters or digits (e.g. PK01)')
+    .optional(),
   HARDWARE_MODE: z.enum(['mock', 'raspberrypi']).default('mock'),
   INFERENCE_MODE: z.enum(['mock', 'onnx']).default('mock'),
   PRINTER_MODE: z.enum(['mock', 'cups']).default('mock'),
@@ -87,6 +94,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       `Incomplete SMTP settings — missing: ${missingSmtp.join(', ')}. Set all five SMTP_* variables, or none to run without email (messages are queued).`,
     );
   }
+  if (env.NODE_ENV === 'production' && !env.UNIT_CODE?.trim()) {
+    throw new Error('UNIT_CODE is required in production (e.g. UNIT_CODE=PK01): it prefixes every Patient ID this unit issues');
+  }
   const result = envSchema.safeParse(env);
   if (!result.success) {
     const issues = result.error.issues
@@ -94,10 +104,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       .join('; ');
     throw new Error(`Invalid environment configuration: ${issues}`);
   }
-  return result.data;
+  // Development/test default; production must set it (checked above).
+  return { ...result.data, UNIT_CODE: result.data.UNIT_CODE ?? DEV_UNIT_CODE };
 }
 
+export const DEV_UNIT_CODE = 'PK01';
+
 export const DEFAULT_TEST_CONFIG: AppConfig = {
+  UNIT_CODE: DEV_UNIT_CODE,
   NODE_ENV: 'test',
   PORT: 0,
   DB_PATH: ':memory:',

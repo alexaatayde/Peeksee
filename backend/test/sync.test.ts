@@ -47,7 +47,7 @@ describe('sync', () => {
       .prepare(`SELECT status, patient_code FROM patients WHERE client_uuid = ?`)
       .get('client-uuid-0001') as { status: string; patient_code: string };
     // A synced offline registration gets its Patient ID on arrival, once.
-    expect(row).toEqual({ status: 'active', patient_code: 'P001' });
+    expect(row).toEqual({ status: 'active', patient_code: 'PK01-P0001' });
     expect(first.body.patients.length).toBeGreaterThanOrEqual(1); // refreshed list for badges
   });
 

@@ -33,18 +33,6 @@ export interface PatientInput {
 
 /** Next Patient ID: max numeric suffix of existing codes + 1, zero-padded to 3.
  *  Collision-safe via the UNIQUE constraint and a bounded retry. */
-export function nextPatientCode(db: Database.Database): string {
-  const rows = db.prepare(`SELECT patient_code FROM patients WHERE patient_code IS NOT NULL`).all() as {
-    patient_code: string;
-  }[];
-  let max = 0;
-  for (const row of rows) {
-    const m = /^P(\d+)$/.exec(row.patient_code);
-    if (m) max = Math.max(max, Number(m[1]));
-  }
-  return `P${String(max + 1).padStart(3, '0')}`;
-}
-
 /** Creates a patient record. The Patient ID (P###) and active status are set
  *  by the patients_assign_code trigger (migration 008) in the same statement,
  *  so the returned row already carries its code. */

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3-multiple-ciphers';
 import type { AppConfig } from '../config.js';
+import { applyUnitCode } from './displayIds.js';
 
 const MIGRATIONS_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'migrations');
 
@@ -12,7 +13,7 @@ function sqlQuote(value: string): string {
 }
 
 export function openDatabase(
-  config: Pick<AppConfig, 'DB_PATH' | 'DB_KEY'>,
+  config: Pick<AppConfig, 'DB_PATH' | 'DB_KEY'> & { UNIT_CODE?: string },
   opts: { readonly?: boolean } = {},
 ): Database.Database {
   if (!config.DB_PATH.startsWith('file:') && !opts.readonly) {
@@ -31,6 +32,8 @@ export function openDatabase(
     // Prove the key actually worked: any read fails immediately with a wrong key.
     db.prepare('SELECT count(*) FROM sqlite_master').get();
     migrate(db);
+    // Unit code for display Patient IDs (and one-time P### conversion).
+    if (config.UNIT_CODE && !opts.readonly) applyUnitCode(db, config.UNIT_CODE);
     return db;
   } catch (err) {
     db.close();

@@ -32,7 +32,7 @@ describe('patients', () => {
       const created = await admin.post('/api/patients').send(validPatient);
       expect(created.status).toBe(201);
       expect(created.body.patient.status).toBe('active');
-      expect(created.body.patient.patient_code).toBe('P001');
+      expect(created.body.patient.patient_code).toBe('PK01-P0001');
       const id = created.body.patient.id as number;
 
       const updated = await hw.patch(`/api/patients/${id}`).send({ phone: '555-0001' });
@@ -84,14 +84,14 @@ describe('patients', () => {
       const a = await admin.post('/api/patients').send(validPatient);
       const b = await hw.post('/api/patients').send({ ...validPatient, email: 'pepper@test.local' });
       expect(a.status).toBe(201);
-      expect(a.body.patient.patient_code).toBe('P001');
-      expect(b.body.patient.patient_code).toBe('P002');
+      expect(a.body.patient.patient_code).toBe('PK01-P0001');
+      expect(b.body.patient.patient_code).toBe('PK01-P0002');
       expect(a.body.patient.status).toBe('active');
       // The audit entry carries the assigned ID.
       const created = ctx.db
         .prepare(`SELECT details FROM audit_logs WHERE action = 'patient.created' AND entity_id = ?`)
         .get(a.body.patient.id) as { details: string };
-      expect(JSON.parse(created.details).patientCode).toBe('P001');
+      expect(JSON.parse(created.details).patientCode).toBe('PK01-P0001');
     });
 
     it('no longer exposes a manual issue-ID step', async () => {
@@ -117,7 +117,7 @@ describe('patients', () => {
            WHERE u.email = 'selfreg@test.local'`,
         )
         .get() as { id: number; patient_code: string; status: string; patient_id: number };
-      expect(row.patient_code).toBe('P002');
+      expect(row.patient_code).toBe('PK01-P0002');
       expect(row.status).toBe('active');
       expect(row.patient_id).toBe(row.id);
       // Nothing is left waiting in a verification queue.
@@ -126,10 +126,10 @@ describe('patients', () => {
 
     it('keeps an explicitly supplied code (imports) and continues after it', async () => {
       ctx.db
-        .prepare(`INSERT INTO patients (patient_code, full_name, dob, gender, status) VALUES ('P041', 'Imported', '1950-01-01', 'male', 'active')`)
+        .prepare(`INSERT INTO patients (patient_code, full_name, dob, gender, status) VALUES ('PK01-P0041', 'Imported', '1950-01-01', 'male', 'active')`)
         .run();
       const next = await admin.post('/api/patients').send(validPatient);
-      expect(next.body.patient.patient_code).toBe('P042');
+      expect(next.body.patient.patient_code).toBe('PK01-P0042');
     });
   });
 
