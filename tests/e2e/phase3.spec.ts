@@ -11,7 +11,7 @@ import { expect, test, type APIRequestContext, type Page } from '@playwright/tes
  */
 
 const SUPERADMIN = { email: 'superadmin@peeksee.local', password: 'superadmin123456' };
-const EYE_LABEL = { od: 'LEFT EYE', os: 'RIGHT EYE' } as const;
+const EYE_LABEL = { od: 'RIGHT EYE', os: 'LEFT EYE' } as const;
 
 async function loginViaUi(page: Page, baseUrl: string) {
   await page.goto(`${baseUrl}/login/admin`);

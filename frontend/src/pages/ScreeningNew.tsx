@@ -144,8 +144,8 @@ export function ScreeningNew() {
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
               {(
                 [
-                  ['od', 'Scan Left Eye', 'Left'],
-                  ['os', 'Scan Right Eye', 'Right'],
+                  ['od', 'Scan Right Eye', 'Right'],
+                  ['os', 'Scan Left Eye', 'Left'],
                   ['unspecified', 'Unspecified', 'Not set'],
                 ] as const
               ).map(([key, label, sub]) => (

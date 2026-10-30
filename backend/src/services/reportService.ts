@@ -12,7 +12,7 @@ import type { Classification } from './inferenceService.js';
  * PDFKit report generators (Increment 3). Two documents per screening:
  *  - provider_chart: "PRELIMINARY CATARACT SCREENING REPORT" — the medical
  *    chart matching the Stitch report-modal document layout (§4.5): header
- *    band, patient block, LEFT EYE | RIGHT EYE side-by-side with fundus
+ *    band, patient block, RIGHT EYE (OD) | LEFT EYE (OS) side-by-side with fundus
  *    photograph, Grad-CAM, findings I–V, interpretation, classification
  *    badge, confidence, physician footer.
  *  - patient_sheet: "PATIENT INFORMATION SHEET" — plain-language summary,
@@ -140,8 +140,9 @@ export function referralRecommendation(classification: Classification): string {
   return 'No referral recommended at this time. Routine follow-up per the clinic schedule.';
 }
 
-const EYE_LABEL = { od: 'LEFT EYE', os: 'RIGHT EYE' } as const;
-const EYE_TITLE = { od: 'Left Eye', os: 'Right Eye' } as const;
+// OD (oculus dexter) = patient's RIGHT eye; OS (oculus sinister) = LEFT eye.
+const EYE_LABEL = { od: 'RIGHT EYE', os: 'LEFT EYE' } as const;
+const EYE_TITLE = { od: 'Right Eye', os: 'Left Eye' } as const;
 
 function fmtDate(iso: string | null | undefined): string {
   if (!iso) return '—';

@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { StatusBadge } from '../components/Badges';
 import { ApiError, get, post } from '../lib/api';
 import type { PrintQueueResponse, ReportInfo, ScreeningDetail, TimingsInfo } from '../lib/types';
+import { eyeName } from '../lib/eyes';
 import { useMeta } from '../stores/meta';
 import { EyeResultCard, fmtMs } from './ScreeningSession';
 
@@ -413,7 +414,7 @@ export function ScreeningResult({ detail }: { detail: ScreeningDetail }) {
               return (
                 <div key={eye} className="flex flex-col">
                   <div className="bg-slate-100/80 border-b border-slate-300 py-1.5 px-3 font-bold text-slate-800 uppercase tracking-wider text-center">
-                    {eye === 'od' ? 'Left Eye' : 'Right Eye'}
+                    {eyeName(eye)}
                   </div>
                   <div className="p-3 space-y-2">
                     {result ? (
