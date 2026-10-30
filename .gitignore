@@ -16,3 +16,6 @@ models/*.onnx
 sidecar/models/
 sidecar/.tensor-cache/
 data-e2e-*/
+
+# Design-audit screenshots: large, kept locally only (docs/design-handoff/*/INVENTORY.md lists them)
+docs/design-handoff/**/screenshots/
