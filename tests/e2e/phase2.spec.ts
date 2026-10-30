@@ -71,9 +71,10 @@ test.describe('Phase 2 viewport pass', () => {
     await page.getByLabel(/Phone Number/).fill('+63 900 111 2222');
     await page.getByRole('button', { name: /Create Patient/i }).click();
     await expect(page).toHaveURL(/\/patients\/\d+/);
-    await expect(page.getByText('Not issued yet')).toBeVisible();
+    // The Patient ID is assigned the moment the record is created.
+    await expect(page.getByText(/Patient ID: P\d{3}/)).toBeVisible();
 
-    // 2. Verify as admin (issue the Patient ID). Portal isolation means a
+    // 2. Open the record as admin. Portal isolation means a
     //    signed-in healthworker cannot use the admin portal's sign-in form —
     //    sign out first, then sign in as the admin.
     await page.getByRole('button', { name: 'Log out' }).click();
@@ -83,13 +84,10 @@ test.describe('Phase 2 viewport pass', () => {
     await page.getByLabel(/^Password/).fill('dev-admin-password');
     await page.getByRole('button', { name: /Sign In/i }).click();
     await expect(page).toHaveURL(/\/dashboard/);
-    await page.goto('/patients?status=pending');
+    await page.goto('/patients');
     await page.getByPlaceholder(/Search Patients/).fill(patientName);
     await expect(page.getByText(patientName, { exact: false }).first()).toBeVisible();
     await page.getByRole('button', { name: /View Patient Record/i }).first().click();
-    await expect(page.getByText('Patient ID: Not issued yet')).toBeVisible();
-    await page.getByRole('button', { name: /Verify & Issue Patient ID/i }).click();
-    await page.getByRole('button', { name: /Confirm & Issue Patient ID/i }).click();
     await expect(page.getByText(/P\d{3}/)).toBeVisible();
 
     // 3. Start a screening session as the healthworker (portal isolation:

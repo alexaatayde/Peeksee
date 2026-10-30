@@ -95,7 +95,6 @@ async function setup(overrides: Parameters<typeof createTestContext>[0] = {}) {
   const admin = request.agent(ctx.app);
   await admin.post('/api/auth/login').send({ email: 'admin@test.local', password: 'password-123' });
   const patient = await admin.post('/api/patients').send({ fullName: 'Analyze Patient', dob: '1960-05-05', gender: 'male' });
-  await admin.post(`/api/patients/${patient.body.patient.id}/verify`);
   const hw = request.agent(ctx.app);
   await hw.post('/api/auth/login').send({ email: 'hw@test.local', password: 'password-123' });
   return { ctx, admin, hw, patient: patient.body.patient as { id: number; patient_code: string } };

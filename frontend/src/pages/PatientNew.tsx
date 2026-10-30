@@ -43,8 +43,8 @@ export function PatientNew() {
             <p className="text-sm font-semibold text-sky-900">Registration saved on this device</p>
           </div>
           <p className="text-xs text-slate-600 leading-relaxed">
-            PeekSee is offline. The registration is queued (encrypted) and will sync automatically — the patient will
-            appear as <strong>Pending</strong> in the directory once the connection returns.
+            PeekSee is offline. The registration is queued (encrypted) and will sync automatically — the patient
+            receives a Patient ID as soon as it reaches PeekSee.
           </p>
           <Link to="/appointments" className="text-xs font-semibold text-[#185699] hover:underline inline-block">
             Back to appointments

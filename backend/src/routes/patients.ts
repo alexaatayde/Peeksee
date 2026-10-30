@@ -12,11 +12,11 @@ import {
   listPatients,
   softDeletePatient,
   updatePatient,
-  verifyPatient,
   ageOf,
   patientIdNotIssued,
   PATIENT_ID_PENDING_MESSAGE,
 } from '../services/patientService.js';
+import { screeningsForViewer } from '../services/resultRelease.js';
 import { emitPatientUpdated } from '../socket/patientEvents.js';
 import { ApiError, Errors } from '../lib/ApiError.js';
 import { findUserById } from '../db/index.js';
@@ -60,18 +60,17 @@ const listQuerySchema = z.object({
 
 const PATIENT_WRITE_ROLES = ['superadmin', 'admin', 'healthworker'];
 const PATIENT_DELETE_ROLES = ['superadmin', 'admin'];
-const PATIENT_VERIFY_ROLES = ['superadmin', 'admin'];
+const EMAIL_OVERRIDE_ROLES = ['superadmin', 'admin'];
 
 export function createPatientsRouter(db: Database.Database, config: AppConfig, audit: AuditService): Router {
   const router = Router();
   const { requireAuth, requireRole, requirePortal } = createAuthMiddleware(db, config);
-  // Write/verify/delete are an operator route group: role checks first
+  // Write/delete are an operator route group: role checks first
   // (unchanged), then the portal claim.
   const writeRoles: RequestHandler[] = [requireRole(...PATIENT_WRITE_ROLES), requirePortal('admin', 'healthworker')];
   const deleteRoles: RequestHandler[] = [requireRole(...PATIENT_DELETE_ROLES), requirePortal('admin', 'healthworker')];
-  const verifyRoles: RequestHandler[] = [requireRole(...PATIENT_VERIFY_ROLES), requirePortal('admin', 'healthworker')];
   // Email override: Admins only (superadmin + admin), via the Admin portal.
-  const emailVerifyRoles: RequestHandler[] = [requireRole(...PATIENT_VERIFY_ROLES), requirePortal('admin')];
+  const emailVerifyRoles: RequestHandler[] = [requireRole(...EMAIL_OVERRIDE_ROLES), requirePortal('admin')];
 
   router.get(
     '/',
@@ -119,9 +118,13 @@ export function createPatientsRouter(db: Database.Database, config: AppConfig, a
     // Patient portal: screening history stays hidden until the Patient ID is
     // issued. The record itself remains readable so the portal can show the
     // pending-ID notice.
+    // Patients see unreleased screenings listed without their results.
     const screenings = patientIdNotIssued(db, req.user!)
       ? []
-      : db.prepare(`SELECT * FROM screenings WHERE patient_id = ? ORDER BY created_at DESC`).all(id);
+      : screeningsForViewer(
+          db.prepare(`SELECT * FROM screenings WHERE patient_id = ? ORDER BY created_at DESC`).all(id) as { status: string }[],
+          req.user!,
+        );
     res.json({ patient, screenings, emailVerification: emailVerificationFor(db, patient) });
   });
 
@@ -133,9 +136,12 @@ export function createPatientsRouter(db: Database.Database, config: AppConfig, a
     if (patientIdNotIssued(db, req.user!)) {
       throw new ApiError(403, 'PATIENT_ID_PENDING', PATIENT_ID_PENDING_MESSAGE);
     }
-    const screenings = db
-      .prepare(`SELECT * FROM screenings WHERE patient_id = ? ORDER BY created_at DESC`)
-      .all(id);
+    // Unreleased screenings stay listed ("Pending Results") but carry no
+    // results for patient viewers.
+    const screenings = screeningsForViewer(
+      db.prepare(`SELECT * FROM screenings WHERE patient_id = ? ORDER BY created_at DESC`).all(id) as { status: string }[],
+      req.user!,
+    );
     res.json({ screenings });
   });
 
@@ -174,14 +180,9 @@ export function createPatientsRouter(db: Database.Database, config: AppConfig, a
     res.json({ ok: true });
   });
 
-  router.post('/:id/verify', ...verifyRoles, (req, res) => {
-    const patient = verifyPatient(db, audit, Number(req.params.id), req.user!.id);
-    res.json({ patient });
-  });
-
   /** Admin override for offline units: mark the linked account's email as
-   *  verified manually. Separate from Patient-ID verification — a patient
-   *  still signs in only once BOTH checks pass. Reason required; audit-logged. */
+   *  verified manually. The Patient ID itself is assigned automatically
+   *  at registration (migration 008). Reason required; audit-logged. */
   router.post(
     '/:id/verify-email',
     ...emailVerifyRoles,

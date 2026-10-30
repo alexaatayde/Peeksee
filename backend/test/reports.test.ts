@@ -54,7 +54,7 @@ async function setup() {
   const admin = request.agent(ctx.app);
   await admin.post('/api/auth/login').send({ email: 'admin@test.local', password: 'password-123' });
   const created = await admin.post('/api/patients').send({ fullName: 'Report Patient', dob: '1948-02-02', gender: 'female' });
-  const verified = await admin.post(`/api/patients/${created.body.patient.id}/verify`);
+  const verified = created; // the Patient ID is assigned at registration
   const hw = request.agent(ctx.app);
   await hw.post('/api/auth/login').send({ email: 'hw@test.local', password: 'password-123' });
   const session = await hw.post('/api/screenings').send({ patientId: verified.body.patient.id, laterality: 'od' });
@@ -145,6 +145,9 @@ describe('reports', () => {
 
   it('serves the PDF inline for preview and as attachment for download, audit-logged', async () => {
     const { ctx, hw, screeningId } = state;
+    // Download (export) of a result-bearing report needs released results.
+    await hw.post(`/api/screenings/${screeningId}/finish`);
+    await hw.post(`/api/screenings/${screeningId}/release`);
     await hw.post(`/api/screenings/${screeningId}/reports/provider_chart/generate`);
 
     const preview = await hw.get(`/api/screenings/${screeningId}/reports/provider_chart/pdf`);
@@ -170,6 +173,8 @@ describe('reports', () => {
     await hw.post(`/api/screenings/${sibling.body.screening.id}/capture`).send({ eye: 'os' });
     await hw.post(`/api/screenings/${sibling.body.screening.id}/analyze`).send({ eye: 'os' });
     await hw.post(`/api/screenings/${sibling.body.screening.id}/finish`);
+    // Only a released sibling fills the other eye column.
+    await hw.post(`/api/screenings/${sibling.body.screening.id}/release`);
 
     const gen = await hw.post(`/api/screenings/${screeningId}/reports/provider_chart/generate`);
     expect(gen.status).toBe(201);
@@ -211,6 +216,10 @@ describe('reports', () => {
     await pt.post('/api/auth/login').send({ email: 'rp@test.local', password: 'password-123' });
 
     await admin.post(`/api/screenings/${screeningId}/reports/patient_sheet/generate`);
+    // Not before the results are released.
+    expect((await pt.get(`/api/screenings/${screeningId}/reports/patient_sheet/pdf`)).status).toBe(403);
+    await admin.post(`/api/screenings/${screeningId}/finish`);
+    await admin.post(`/api/screenings/${screeningId}/release`);
     expect((await pt.get(`/api/screenings/${screeningId}/reports/patient_sheet/pdf`)).status).toBe(200);
     expect((await pt.get(`/api/screenings/${screeningId}/reports/patient_sheet/pdf?download=1`)).status).toBe(200);
 

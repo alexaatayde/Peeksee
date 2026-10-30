@@ -73,7 +73,7 @@ export function PatientForm({
     <div className="bg-white shadow-soft-card border border-slate-200/80 rounded-2xl p-6">
       <div className="pb-4 border-b border-slate-100 mb-5">
         <h2 className="text-base font-bold tracking-tight text-slate-900">{initial ? 'Edit Patient' : 'New Patient'}</h2>
-        <p className="text-xs text-slate-500 mt-0.5">Patient records are pending until an Administrator issues the Patient ID</p>
+        <p className="text-xs text-slate-500 mt-0.5">A Patient ID is assigned automatically when the record is saved</p>
       </div>
 
       {error && (

@@ -101,6 +101,11 @@ export function ScreeningResult({ detail }: { detail: ScreeningDetail }) {
     }
   }
 
+  // Printing or downloading a report that shows the AI result waits for
+  // release (the server enforces this too). Preview stays available for review.
+  const holdDistribution = screening.status !== 'released' && detail.aiResults.length > 0;
+  const holdTitle = 'Available after the results are released';
+
   const eyes = (['od', 'os'] as const).filter((eye) => detail.aiResults.some((r) => r.eye === eye));
   const worst = eyes.length
     ? eyes
@@ -312,6 +317,12 @@ export function ScreeningResult({ detail }: { detail: ScreeningDetail }) {
             Both documents carry the patient ID and report reference number. Preview opens the PDF in a new tab;
             regenerate re-renders from the latest data (new version).
           </p>
+          {holdDistribution && (
+            <p className="text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 mt-2">
+              Results are awaiting review. Printing and downloading are available after they are released; Preview
+              stays available for the review.
+            </p>
+          )}
         </div>
         <div className="grid md:grid-cols-2 gap-4">
           {(['provider_chart', 'patient_sheet'] as const).map((type) => {
@@ -362,12 +373,22 @@ export function ScreeningResult({ detail }: { detail: ScreeningDetail }) {
                       >
                         Preview
                       </a>
-                      <a
-                        href={`/api/screenings/${screening.id}/reports/${type}/pdf?download=1`}
-                        className="px-3 py-1.5 rounded-full border border-sky-300 text-sky-700 hover:bg-sky-50 text-[11px] font-semibold transition leading-none"
-                      >
-                        Download
-                      </a>
+                      {holdDistribution ? (
+                        <span
+                          aria-disabled="true"
+                          title={holdTitle}
+                          className="px-3 py-1.5 rounded-full border border-slate-200 text-slate-400 text-[11px] font-semibold leading-none cursor-not-allowed"
+                        >
+                          Download
+                        </span>
+                      ) : (
+                        <a
+                          href={`/api/screenings/${screening.id}/reports/${type}/pdf?download=1`}
+                          className="px-3 py-1.5 rounded-full border border-sky-300 text-sky-700 hover:bg-sky-50 text-[11px] font-semibold transition leading-none"
+                        >
+                          Download
+                        </a>
+                      )}
                       <button
                         type="button"
                         disabled={isBusy}
@@ -378,7 +399,8 @@ export function ScreeningResult({ detail }: { detail: ScreeningDetail }) {
                       </button>
                       <button
                         type="button"
-                        disabled={isBusy}
+                        disabled={isBusy || holdDistribution}
+                        title={holdDistribution ? holdTitle : undefined}
                         onClick={() => void print(type)}
                         className="px-3 py-1.5 rounded-full text-[11px] font-semibold text-white bg-[#185699] hover:bg-[#154c84] transition leading-none shadow-sm disabled:opacity-60"
                       >

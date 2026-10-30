@@ -228,7 +228,7 @@ describe('portal authentication', () => {
       const created = await admin
         .post('/api/patients')
         .send({ fullName: 'Linked Patient', dob: '1950-02-02', gender: 'female' });
-      const verified = await admin.post(`/api/patients/${created.body.patient.id}/verify`);
+      const verified = created; // the Patient ID is assigned at registration
       const patientRecord = verified.body.patient as { id: number };
       ctx.db
         .prepare(`UPDATE patients SET user_id = (SELECT id FROM users WHERE email = 'patient@test.local') WHERE id = ?`)

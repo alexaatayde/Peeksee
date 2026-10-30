@@ -98,7 +98,7 @@ export function ScreeningNew() {
                   </span>
                 </div>
                 <p className="text-xs font-medium text-slate-500 mt-0.5">
-                  Patient ID: <span className="font-mono font-semibold text-slate-700">{patient!.patient_code ?? 'Pending verification'}</span>
+                  Patient ID: <span className="font-mono font-semibold text-slate-700">{patient!.patient_code ?? 'Pending'}</span>
                 </p>
               </div>
             </div>

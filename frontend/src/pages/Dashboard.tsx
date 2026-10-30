@@ -281,7 +281,7 @@ const AVATAR_TONES = [
 ];
 
 const STATUS_PILL: Record<string, { label: string; wrap: string; dot: string }> = {
-  completed: { label: 'Completed', wrap: 'bg-emerald-50 text-emerald-700 border-emerald-200', dot: 'bg-emerald-500' },
+  released: { label: 'Released', wrap: 'bg-emerald-50 text-emerald-700 border-emerald-200', dot: 'bg-emerald-500' },
   in_progress: { label: 'In Progress', wrap: 'bg-sky-50 text-sky-700 border-sky-200', dot: 'bg-sky-600' },
   captured: { label: 'Pending', wrap: 'bg-amber-50 text-amber-800 border-amber-200', dot: 'bg-amber-500' },
   analyzed: { label: 'Pending', wrap: 'bg-amber-50 text-amber-800 border-amber-200', dot: 'bg-amber-500' },

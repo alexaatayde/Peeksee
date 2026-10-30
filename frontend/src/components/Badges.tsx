@@ -9,6 +9,9 @@ const STYLES: Record<string, { wrap: string; dot: string }> = {
   // screenings
   in_progress: { wrap: 'bg-sky-50 text-sky-700 border-sky-200', dot: 'bg-sky-600 animate-pulse' },
   captured: { wrap: 'bg-amber-50 text-amber-800 border-amber-200', dot: 'bg-amber-500' },
+  pending_review: { wrap: 'bg-amber-50 text-amber-800 border-amber-200', dot: 'bg-amber-500' },
+  released: { wrap: 'bg-emerald-50 text-emerald-700 border-emerald-200', dot: 'bg-emerald-500' },
+  // legacy: screenings were 'completed' before the release workflow (migration 009)
   completed: { wrap: 'bg-emerald-50 text-emerald-700 border-emerald-200', dot: 'bg-emerald-500' },
   cancelled: { wrap: 'bg-slate-100 text-slate-600 border-slate-200', dot: 'bg-slate-400' },
   // users

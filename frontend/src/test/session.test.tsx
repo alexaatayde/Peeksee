@@ -34,7 +34,7 @@ function screeningPayload(status: string, aiResults: unknown[] = []) {
       confidence: aiResults.length ? (aiResults[0] as { confidence: number }).confidence : null,
       timings: JSON.stringify({ patient_id_entry: 4200, capture_od: 1800, preprocessing_od: 40, inference_od: 15 }),
       started_at: new Date(Date.now() - 65_000).toISOString().slice(0, 19),
-      completed_at: status === 'completed' ? new Date().toISOString().slice(0, 19) : null,
+      completed_at: status === 'pending_review' || status === 'released' ? new Date().toISOString().slice(0, 19) : null,
       created_at: '2026-10-05 10:30:00',
     },
     images: [
@@ -148,8 +148,8 @@ describe('screening wizard', () => {
     expect(await screen.findByText('Unavailable')).toBeInTheDocument();
   });
 
-  it('renders the results page for a completed screening: classification, disclaimer, timings, reports', async () => {
-    mockFetch('completed', [AI_RESULT]);
+  it('renders the results page for a finished screening (pending review): classification, disclaimer, timings, reports', async () => {
+    mockFetch('pending_review', [AI_RESULT]);
     renderSession();
     expect(await screen.findByText('Referral Needed')).toBeInTheDocument();
     // Screening-vs-diagnosis disclaimer with ophthalmologist confirmation.
