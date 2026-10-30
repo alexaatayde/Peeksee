@@ -120,7 +120,7 @@ describe('portal authentication', () => {
     };
 
     for (const portal of ['admin', 'healthworker', 'patient']) {
-      it(`${portal} portal sign-up always creates a pending ${portalRoles[portal]} account (tampered body ignored)`, async () => {
+      it(`${portal} portal sign-up always creates a ${portalRoles[portal]} account (tampered body ignored)`, async () => {
         const res = await request(ctx.app)
           .post(`/api/auth/${portal}/signup`)
           .send({
@@ -136,7 +136,8 @@ describe('portal authentication', () => {
           status: string;
         };
         expect(user.role).toBe(portalRoles[portal]);
-        expect(user.status).toBe('pending'); // approval flows unchanged
+        // Staff requests wait for approval; patients are active at once (offline units).
+        expect(user.status).toBe(portal === 'patient' ? 'active' : 'pending');
       });
     }
   });

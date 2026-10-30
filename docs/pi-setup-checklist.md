@@ -25,8 +25,10 @@ document doesn't mention.
 - "Offline" means a browser lost its connection to the Pi. Walk-in registrations and edits made then
   are queued (encrypted) in that browser and sent to the Pi automatically via `POST /api/sync` when it
   reconnects. They get their Patient ID when they arrive (migration 008).
-- Email (patient verification) is the only thing that needs the internet. Without it, Admins use
-  **Mark Email Verified** (reason required, audit-logged).
+- Email (patient verification) is the only thing that needs the internet, and nothing waits for it:
+  registration, sign-in and the results workflow work offline. Verification emails wait in the
+  outbox and are sent when the Pi is online (links that expired meanwhile are dropped; the patient
+  can request a new one). Admins can still confirm an address in person with **Mark Email Verified**.
 
 ## 2. Configuration: `/etc/peeksee/peeksee.env` (mode 600)
 
@@ -40,13 +42,14 @@ document doesn't mention.
 | `PRINTER_MODE` | `cups` (or `mock` if no printer) | Run `deploy/setup-cups.sh` for CUPS. |
 | `SIDECAR_URL` | `http://unix:/run/peeksee/sidecar.sock:` | |
 | `PWM_CHIP`, `PWM_PERIOD_NS` | confirm on device | Default `pwmchip2` / 1 kHz is **unverified**, see `docs/hardware.md`. |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | real relay | Listed in `SD-IMAGE.md` §6. Required by the current build; to become optional (queued, sent when online). |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | relay, or none | Optional (all five or none). Offline or unset: emails are queued and sent when reachable; registration and sign-in do not need email. |
 | `APP_BASE_URL` | `https://peeksee.lan` | Used in verification-email links; must be reachable from patient phones. |
 | `COOKIE_SECURE` | `true` | Target is HTTPS (`docs/pi-https.md`). `false` only for HTTP bench testing. |
 | `MOCK_CAMERA_FAIL`, `MOCK_PRINTER_FAIL` | unset | Dev only. |
 
-- [ ] **No `backend/.env` on the Pi.** The backend loads `backend/.env` with *override* on, so a dev
-  `.env` copied over would silently replace the systemd settings (including `DB_KEY`).
+- [ ] **No `backend/.env` on the Pi.** In production the backend refuses to start while it exists
+  (it would otherwise override the systemd settings, including `DB_KEY`); the error is in
+  `journalctl -u peeksee-backend`.
 - [ ] Never run `npm run seed:dev` on the Pi (it creates sample accounts and patients).
 
 ## 3. Database & migrations
@@ -59,9 +62,10 @@ Migrations run **automatically** when `peeksee-backend` starts (numbered `.sql` 
 | 001–007 | Base schema: users/roles, patients, screenings, AI results, reports/print, sessions, email verification. |
 | 008_auto_patient_id | Trigger: every new patient gets the next `P###` automatically. Back-fill: nothing to do on an empty DB. |
 | 009_results_release | Screening statuses `pending_review` → `released` (`completed` removed). Nothing to convert on an empty DB. |
+| 010_patient_accounts_active | Patient accounts are active at registration (sign-in no longer waits for email). Nothing to change on an empty DB. |
 
 - [ ] After first start, confirm all migrations applied: `sudo journalctl -u peeksee-backend` shows a clean
-  start, and `schema_migrations` lists 001–009 (`cd backend && npm run db:tables` with the env sourced).
+  start, and `schema_migrations` lists 001–010 (`cd backend && npm run db:tables` with the env sourced).
 - [ ] **No data migration is needed today**: there are no screenings anywhere.
 - [ ] If a Pi ever runs a build **older** than `fix/eye-laterality` with real patients, stop before upgrading:
   back it up, then check the saved eye data with the team. In that old build "Scan Left Eye" stored

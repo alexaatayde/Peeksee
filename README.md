@@ -86,7 +86,7 @@ See `.env.example` for the full annotated list. The important ones:
 | `GRADCAM_BUDGET_MS` | Grad-CAM latency budget |
 | `CAPTURE_SHOTS` | exposures per capture (3 = triple shot) |
 | `MOCK_CAMERA_FAIL` / `MOCK_PRINTER_FAIL` | exercise failure UI states (mock providers only) |
-| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` / `SMTP_FROM` | patient verification email relay (real SMTP via nodemailer — there is no mock mode). **All required** — the backend refuses to start if any is missing. `SMTP_FROM` is the sender on every email; `MAIL_FROM` is no longer supported. `backend/.env` overrides variables already set in the shell. Gmail example in `.env.example` |
+| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` / `SMTP_FROM` | patient verification email relay (real SMTP via nodemailer — there is no mock mode). **Optional, all-or-nothing**: set all five or none (email off; messages wait in the outbox and are sent once SMTP is set and reachable). A partial set stops startup. `SMTP_FROM` is the sender on every email; `MAIL_FROM` is no longer supported. `backend/.env` overrides variables already set in the shell (development only — with `NODE_ENV=production` the backend refuses to start while `backend/.env` exists). Gmail example in `.env.example` |
 | `APP_BASE_URL` | base URL for the verification link inside emails. **Must be an address the patient's phone can actually reach** — the unit's LAN address or hostname (e.g. `http://192.168.1.50:3000`), never `localhost` in production. Unset → the request origin is used (local development only) |
 
 Patient sign-in requires **two separate checks**: the emailed verification link

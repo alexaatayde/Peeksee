@@ -74,7 +74,8 @@ SIDECAR_URL=http://unix:/run/peeksee/sidecar.sock:
 COOKIE_SECURE=true
 # The address phones and tablets use; goes into verification-email links.
 APP_BASE_URL=https://peeksee.lan
-# Email relay (see section 6 for whether these are required on your build)
+# Email relay: optional, all five or none. Without it (or offline) emails are
+# queued and sent once SMTP is reachable; registration and sign-in still work.
 SMTP_HOST=<smtp host>
 SMTP_PORT=587
 SMTP_USER=<smtp user>
@@ -143,7 +144,7 @@ Read by `backend/src/config.ts` from `/etc/peeksee/peeksee.env` (systemd
 | `SIDECAR_URL` | Set on Pi | `http://127.0.0.1:8400` | `http://unix:/run/peeksee/sidecar.sock:` |
 | `COOKIE_SECURE` | Set on Pi | `false` | `true` with HTTPS; `false` only for HTTP bench testing (see `docs/pi-https.md`). |
 | `APP_BASE_URL` | Set on Pi | — | The URL devices use (e.g. `https://peeksee.lan`); used in email links. |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | See note | — | **Current build: all five required** (startup fails without them). The decision is to make them optional so an offline Pi works (emails queued and sent when online); this table changes when that lands. |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | Optional (all or none) | — | None set = email off; emails wait in the outbox. Offline = queued and sent when the network returns. A partial set stops startup. |
 | `MAIL_FROM` | Refused | — | Remove it; use `SMTP_FROM`. |
 | `EMAIL_MODE` | Ignored | — | Legacy; leave unset. |
 | `PWM_CHIP` | Confirm | `pwmchip2` | Check `ls /sys/class/pwm/` (`docs/hardware.md`). |
@@ -163,6 +164,7 @@ Read by `backend/src/config.ts` from `/etc/peeksee/peeksee.env` (systemd
 | `MOCK_CAMERA_FAIL`, `MOCK_PRINTER_FAIL` | Dev only | `false` | Never set on a Pi. |
 
 **`backend/.env` must not exist on the Pi.** In development the backend loads
-`backend/.env` and lets it override the environment. On a Pi that would
-silently replace `/etc/peeksee/peeksee.env` (including `DB_KEY`). Install from a
-clean checkout or release archive and check: `test ! -e /opt/peeksee/backend/.env`.
+`backend/.env` and lets it override the environment. With `NODE_ENV=production`
+the backend **refuses to start** while that file exists (clear error in
+`journalctl -u peeksee-backend`), so it can never replace `/etc/peeksee/peeksee.env`
+(including `DB_KEY`). Install from a clean checkout or release archive.

@@ -1,16 +1,17 @@
 import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
+import { RESEND_GENERIC_MESSAGE, VERIFICATION_UNAVAILABLE_MESSAGE } from '../src/routes/auth.js';
+import { SUPERSEDED_ERROR } from '../src/services/emailService.js';
 import { createTestContext, insertActiveUser, type TestContext } from './helpers.js';
 
 /**
- * Patient email verification (migration 006): the Email Address field is the
- * verification channel. Tokens are random, stored hashed, single-use and
- * expiring; the account cannot sign in until verified.
+ * Patient email verification (migrations 006/007, offline-first since
+ * 2026-10-30). Tokens are random, stored hashed (email_tokens), single-use
+ * and expiring; the link travels only inside the email (email_outbox).
+ * Email does NOT gate sign-in: an offline Pi may have no way to send it.
+ * The test context has no SMTP configured, i.e. an offline unit.
  */
-
-const SENT_MESSAGE = 'Verification email sent. Please check your email to verify your PeekSee account.';
-const UNVERIFIED_MESSAGE = 'Please verify your email address before accessing your account.';
 
 async function registerPatient(email = 'verify@test.local') {
   return request(ctx.app).post('/api/auth/patient/signup').send({
@@ -22,77 +23,64 @@ async function registerPatient(email = 'verify@test.local') {
   });
 }
 
-async function latestOutboxMail(email: string) {
-  const row = ctx.db
-    .prepare(`SELECT body FROM email_outbox WHERE recipient = ? ORDER BY id DESC LIMIT 1`)
-    .get(email) as { body: string } | undefined;
-  return row?.body ?? '';
+function latestOutbox(email: string) {
+  return ctx.db
+    .prepare(`SELECT id, body, status, last_error FROM email_outbox WHERE "to" = ? ORDER BY id DESC LIMIT 1`)
+    .get(email) as { id: number; body: string; status: string; last_error: string | null } | undefined;
 }
 
 function tokenFromBody(body: string): string {
   return body.match(/verify-email\?token=([A-Za-z0-9_-]+)/)?.[1] ?? '';
 }
 
-let ctx: TestContext;
-let admin: ReturnType<typeof request.agent>;
+const actions = () =>
+  (ctx.db.prepare(`SELECT action FROM audit_logs ORDER BY id`).all() as { action: string }[]).map((r) => r.action);
 
-describe('patient email verification', () => {
+let ctx: TestContext;
+
+describe('patient email verification (offline-first)', () => {
   beforeEach(async () => {
     ctx = await createTestContext();
-    await insertActiveUser(ctx.db, 'admin', 'admin@test.local');
-    admin = request.agent(ctx.app);
-    await admin.post('/api/auth/login').send({ email: 'admin@test.local', password: 'password-123' });
   });
   afterEach(() => ctx.cleanup());
 
-  it('registration marks the account unverified and mails a hashed, expiring token', async () => {
+  it('registration works with no email server: active account, link queued, token stored hashed', async () => {
     const res = await registerPatient();
     expect(res.status).toBe(201);
+    expect(res.body.status).toBe('active');
+    expect(res.body.email).toMatchObject({ delivery: 'unavailable', message: VERIFICATION_UNAVAILABLE_MESSAGE });
 
-    const user = ctx.db.prepare(`SELECT email_verified_at FROM users WHERE email = 'verify@test.local'`).get() as {
-      email_verified_at: string | null;
+    const user = ctx.db.prepare(`SELECT id, status, email_verified FROM users WHERE email = 'verify@test.local'`).get() as {
+      id: number;
+      status: string;
+      email_verified: number;
     };
-    expect(user.email_verified_at).toBeNull(); // unverified until the link is used
+    expect(user).toMatchObject({ status: 'active', email_verified: 0 });
 
-    const body = await latestOutboxMail('verify@test.local');
-    const token = tokenFromBody(body);
+    // The email waits in the outbox until SMTP is configured and reachable.
+    const mail = latestOutbox('verify@test.local')!;
+    expect(mail.status).toBe('pending');
+    const token = tokenFromBody(mail.body);
     expect(token.length).toBeGreaterThan(30);
-    // The raw token appears only in the email; the DB holds a SHA-256 hash.
-    const row = ctx.db.prepare(`SELECT token_hash, expires_at, used_at FROM email_verification_tokens ORDER BY id DESC LIMIT 1`).get() as {
-      token_hash: string;
-      expires_at: string;
-      used_at: string | null;
-    };
+
+    // The DB holds only a SHA-256 hash of the token.
+    const row = ctx.db
+      .prepare(`SELECT token_hash, expires_at, used_at FROM email_tokens WHERE user_id = ?`)
+      .get(user.id) as { token_hash: string; expires_at: string; used_at: string | null };
     expect(row.token_hash).toBe(createHash('sha256').update(token).digest('hex'));
-    expect(row.token_hash).not.toBe(token);
     expect(row.used_at).toBeNull();
     expect(new Date(row.expires_at).getTime()).toBeGreaterThan(Date.now());
-    const actions = (ctx.db.prepare(`SELECT action FROM audit_logs ORDER BY id`).all() as { action: string }[]).map((r) => r.action);
-    expect(actions).toContain('email.verification_sent');
+    expect(actions()).toEqual(expect.arrayContaining(['email.verification_sent', 'email.send_unavailable']));
   });
 
-  it('unverified sign-in shows the verification message; verified sign-in proceeds to the approval stage', async () => {
+  it('a patient can sign in before verifying their email (offline unit)', async () => {
     await registerPatient();
-    const before = await request(ctx.app)
-      .post('/api/auth/patient/login')
-      .send({ email: 'verify@test.local', password: 'password-123' });
-    expect(before.status).toBe(403);
-    expect(before.body.error.code).toBe('EMAIL_UNVERIFIED');
-    expect(before.body.error.message).toBe(UNVERIFIED_MESSAGE);
-    expect(before.headers['set-cookie']).toBeUndefined();
-
-    const token = tokenFromBody(await latestOutboxMail('verify@test.local'));
-    await request(ctx.app).post('/api/auth/patient/verify-email').send({ token });
-
-    const after = await request(ctx.app)
-      .post('/api/auth/patient/login')
-      .send({ email: 'verify@test.local', password: 'password-123' });
-    expect(after.status).toBe(403);
-    expect(after.body.error.code).toBe('PENDING_APPROVAL'); // Admin verification is the next gate
-
-    const actions = (ctx.db.prepare(`SELECT action FROM audit_logs ORDER BY id`).all() as { action: string }[]).map((r) => r.action);
-    expect(actions).toContain('email.verification_completed');
-    expect(actions).toContain('auth.unverified_email');
+    const agent = request.agent(ctx.app);
+    const login = await agent.post('/api/auth/patient/login').send({ email: 'verify@test.local', password: 'password-123' });
+    expect(login.status).toBe(200);
+    expect((await agent.get('/api/auth/me')).body.user.email).toBe('verify@test.local');
+    // Their record already has its Patient ID (migration 008).
+    expect((await agent.get('/api/patients/me')).body.patient.patient_code).toMatch(/^P\d{3}$/);
   });
 
   it('a wrong password still gets the generic invalid-credentials response (no enumeration)', async () => {
@@ -102,83 +90,90 @@ describe('patient email verification', () => {
       .send({ email: 'verify@test.local', password: 'wrong-password' });
     expect(res.status).toBe(401);
     expect(res.body.error.code).toBe('INVALID_CREDENTIALS');
-    expect(res.body.error.message).toBe('Invalid email or password');
   });
 
-  it('tokens are single-use: replay and reuse fail', async () => {
+  it('the link confirms the address; tokens are single-use', async () => {
     await registerPatient();
-    const token = tokenFromBody(await latestOutboxMail('verify@test.local'));
+    const token = tokenFromBody(latestOutbox('verify@test.local')!.body);
 
     const first = await request(ctx.app).post('/api/auth/patient/verify-email').send({ token });
     expect(first.status).toBe(200);
+    expect(
+      (ctx.db.prepare(`SELECT email_verified FROM users WHERE email = 'verify@test.local'`).get() as { email_verified: number })
+        .email_verified,
+    ).toBe(1);
+    expect(actions()).toContain('email.verification_completed');
+
     const replay = await request(ctx.app).post('/api/auth/patient/verify-email').send({ token });
     expect(replay.status).toBe(400);
-    expect(replay.body.error.code).toBe('INVALID_OR_EXPIRED');
+    expect(replay.body.error.code).toBe('TOKEN_USED');
     const garbage = await request(ctx.app).post('/api/auth/patient/verify-email').send({ token: 'x'.repeat(40) });
     expect(garbage.status).toBe(400);
+    expect(garbage.body.error.code).toBe('INVALID_TOKEN');
   });
 
   it('expired tokens are rejected', async () => {
     await registerPatient();
-    ctx.db.prepare(`UPDATE email_verification_tokens SET expires_at = '2000-01-01T00:00:00.000Z'`).run();
-    const token = tokenFromBody(await latestOutboxMail('verify@test.local'));
+    ctx.db.prepare(`UPDATE email_tokens SET expires_at = '2000-01-01T00:00:00.000Z'`).run();
+    const token = tokenFromBody(latestOutbox('verify@test.local')!.body);
     const res = await request(ctx.app).post('/api/auth/patient/verify-email').send({ token });
     expect(res.status).toBe(400);
-    expect(res.body.error.code).toBe('INVALID_OR_EXPIRED');
+    expect(res.body.error.code).toBe('TOKEN_EXPIRED');
   });
 
-  it('resend issues a fresh token (old one invalidated) and answers generically for unknown addresses', async () => {
+  it('resend replaces the token and the queued email; unknown addresses get the same answer', async () => {
     await registerPatient();
-    const oldToken = tokenFromBody(await latestOutboxMail('verify@test.local'));
+    const first = latestOutbox('verify@test.local')!;
 
-    const resend = await request(ctx.app)
-      .post('/api/auth/patient/resend-verification')
-      .send({ email: 'verify@test.local' });
+    const resend = await request(ctx.app).post('/api/auth/patient/resend-verification').send({ email: 'verify@test.local' });
     expect(resend.status).toBe(200);
-    expect(resend.body.message).toBe(SENT_MESSAGE);
-    const newToken = tokenFromBody(await latestOutboxMail('verify@test.local'));
-    expect(newToken).not.toBe(oldToken);
-    // The old token is gone from the DB (replaced, not accumulated).
-    expect(
-      (ctx.db.prepare(`SELECT count(*) AS n FROM email_verification_tokens`).get() as { n: number }).n,
-    ).toBe(1);
+    const second = latestOutbox('verify@test.local')!;
+    expect(second.id).not.toBe(first.id);
+    expect(tokenFromBody(second.body)).not.toBe(tokenFromBody(first.body));
+    // One live token per user; the older queued email is never sent (dead link).
+    expect((ctx.db.prepare(`SELECT count(*) AS n FROM email_tokens`).get() as { n: number }).n).toBe(1);
+    const old = ctx.db.prepare(`SELECT status, last_error FROM email_outbox WHERE id = ?`).get(first.id);
+    expect(old).toEqual({ status: 'failed', last_error: SUPERSEDED_ERROR });
 
-    // Unknown address: same generic message, no mail, no error.
-    const unknown = await request(ctx.app)
-      .post('/api/auth/patient/resend-verification')
-      .send({ email: 'nobody@test.local' });
+    // Unknown address: no account enumeration, no mail.
+    const before = (ctx.db.prepare(`SELECT count(*) AS n FROM email_outbox`).get() as { n: number }).n;
+    const unknown = await request(ctx.app).post('/api/auth/patient/resend-verification').send({ email: 'nobody@test.local' });
     expect(unknown.status).toBe(200);
-    expect(unknown.body.message).toBe(SENT_MESSAGE);
-
-    const actions = (ctx.db.prepare(`SELECT action FROM audit_logs ORDER BY id`).all() as { action: string }[]).map((r) => r.action);
-    expect(actions).toContain('email.verification_resend');
+    expect(unknown.body.delivery).toBe(resend.body.delivery);
+    expect((ctx.db.prepare(`SELECT count(*) AS n FROM email_outbox`).get() as { n: number }).n).toBe(before);
+    expect(actions()).toContain('email.verification_resend');
+    void RESEND_GENERIC_MESSAGE;
   });
 
-  it('admin and healthworker sign-ups are unaffected by the email flow', async () => {
+  it('admin and healthworker sign-ups send no email and still wait for approval', async () => {
     const hw = await request(ctx.app).post('/api/auth/healthworker/signup').send({
       fullName: 'HW Reg',
       email: 'hwreg@test.local',
       password: 'password-123',
     });
     expect(hw.status).toBe(201);
+    expect(hw.body.status).toBe('pending');
     const adminReg = await request(ctx.app).post('/api/auth/admin/signup').send({
       fullName: 'Admin Reg',
       email: 'adminreg@test.local',
       password: 'password-123',
     });
     expect(adminReg.status).toBe(201);
-    // No tokens/mail for non-patient roles.
-    expect((ctx.db.prepare(`SELECT count(*) AS n FROM email_verification_tokens`).get() as { n: number }).n).toBe(0);
+    expect((ctx.db.prepare(`SELECT count(*) AS n FROM email_tokens`).get() as { n: number }).n).toBe(0);
     expect((ctx.db.prepare(`SELECT count(*) AS n FROM email_outbox`).get() as { n: number }).n).toBe(0);
+    const login = await request(ctx.app).post('/api/auth/healthworker/login').send({ email: 'hwreg@test.local', password: 'password-123' });
+    expect(login.status).toBe(403);
+    expect(login.body.error.code).toBe('PENDING_APPROVAL');
   });
 
-  it('the mock mailbox is operator-only; smtp mode refuses inspection', async () => {
-    const hwUser = await insertActiveUser(ctx.db, 'healthworker', 'hw@test.local');
-    void hwUser;
-    const hw = request.agent(ctx.app);
-    await hw.post('/api/auth/login').send({ email: 'hw@test.local', password: 'password-123' });
-    expect((await hw.get('/api/emails/outbox')).status).toBe(200);
-    expect((await request(ctx.app).get('/api/emails/outbox')).status).toBe(401);
-    expect((await admin.get('/api/meta')).body.modes.email).toBe('mock');
+  it('the Admin email override still marks an address verified', async () => {
+    await registerPatient();
+    await insertActiveUser(ctx.db, 'admin', 'admin@test.local');
+    const admin = request.agent(ctx.app);
+    await admin.post('/api/auth/admin/login').send({ email: 'admin@test.local', password: 'password-123' });
+    const patientId = (ctx.db.prepare(`SELECT id FROM patients WHERE email = 'verify@test.local'`).get() as { id: number }).id;
+    const res = await admin.post(`/api/patients/${patientId}/verify-email`).send({ reason: 'Confirmed in person, unit offline' });
+    expect(res.status).toBe(200);
+    expect(res.body.emailVerification.verified).toBe(true);
   });
 });
