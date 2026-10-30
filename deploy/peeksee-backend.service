@@ -15,6 +15,11 @@ Type=simple
 User=peeksee
 Group=peeksee
 WorkingDirectory=/opt/peeksee/backend
+# Production mode is required: it serves the built PWA (frontend/dist) and
+# hides dev-only sign-in diagnostics. Set here so a missing line in the env
+# file cannot leave the Pi without a UI. (EnvironmentFile is read after
+# Environment=, so the file can still override it on a bench unit.)
+Environment=NODE_ENV=production
 EnvironmentFile=/etc/peeksee/peeksee.env
 # Built JS runs under Node 20+; no transpiler on the Pi.
 ExecStart=/usr/bin/node dist/server.js

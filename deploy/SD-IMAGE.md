@@ -55,9 +55,12 @@ npm run build
 mkdir -p ../sidecar/models/efficientnet
 # place model_int8.onnx there (not in git — models/*.onnx is gitignored)
 
-# Environment
+# Environment (full reference: section 6 below). The systemd unit already sets
+# NODE_ENV=production; keep it here too so the file is self-describing.
+# Do NOT copy a dev backend/.env onto the Pi (see section 6).
 sudo mkdir -p /etc/peeksee
 sudo tee /etc/peeksee/peeksee.env > /dev/null <<'EOF'
+NODE_ENV=production
 DB_KEY=<generated: npm run keygen>
 JWT_SECRET=<generated: npm run keygen>
 SUPERADMIN_EMAIL=superadmin@<your-rhu>.ph
@@ -67,6 +70,16 @@ INFERENCE_MODE=onnx
 PRINTER_MODE=cups
 GPIO_MODE=raspberrypi
 SIDECAR_URL=http://unix:/run/peeksee/sidecar.sock:
+# HTTPS (target, docs/pi-https.md): true. Bench testing over plain HTTP: false.
+COOKIE_SECURE=true
+# The address phones and tablets use; goes into verification-email links.
+APP_BASE_URL=https://peeksee.lan
+# Email relay (see section 6 for whether these are required on your build)
+SMTP_HOST=<smtp host>
+SMTP_PORT=587
+SMTP_USER=<smtp user>
+SMTP_PASS=<smtp password>
+SMTP_FROM=PeekSee <no-reply@<your-rhu>.ph>
 EOF
 sudo chmod 600 /etc/peeksee/peeksee.env
 
@@ -93,8 +106,9 @@ EOF
 ## 4. Verify
 
 - `curl http://127.0.0.1:3000/api/health` → camera/inference/printer status.
-- Open `http://peeksee.local:3000` in a browser — the PWA loads, the mock
-  label is gone (real modes), and a capture preview streams.
+- Open `https://peeksee.lan` (HTTPS, see `docs/pi-https.md`; bench units:
+  `http://peeksee.local:3000` with `COOKIE_SECURE=false`) — the PWA loads, the
+  mock label is gone (real modes), and a capture preview streams.
 - `sudo journalctl -u peeksee-backend -u peeksee-sidecar -f` for logs.
 
 ## 5. Backups
@@ -108,3 +122,47 @@ Schedule nightly with cron:
 ```
 
 Keep the DB_KEY safe — the backup is useless without it.
+
+## 6. Environment variables (complete list)
+
+Read by `backend/src/config.ts` from `/etc/peeksee/peeksee.env` (systemd
+`EnvironmentFile`). **Required** = the backend refuses to start without it.
+**Set on Pi** = has a default, but the default is wrong for a Pi.
+
+| Variable | Status | Default | Pi value / notes |
+|---|---|---|---|
+| `NODE_ENV` | Set on Pi | `development` | `production` — also set in the systemd unit. Without it the PWA is not served. |
+| `DB_KEY` | **Required** | — | ≥ 16 chars, `npm run keygen`. Keep a copy off the Pi; backups need it. |
+| `JWT_SECRET` | **Required** | — | ≥ 16 chars, `npm run keygen`. |
+| `SUPERADMIN_EMAIL` | **Required** | — | Seeded on first start. |
+| `SUPERADMIN_PASSWORD` | **Required** | — | ≥ 8 chars. Change after first sign-in. |
+| `HARDWARE_MODE` | Set on Pi | `mock` | `raspberrypi` |
+| `GPIO_MODE` | Set on Pi | `mock` | `raspberrypi` |
+| `INFERENCE_MODE` | Set on Pi | `mock` | `onnx` |
+| `PRINTER_MODE` | Set on Pi | `mock` | `cups` (keep `mock` if no printer) |
+| `SIDECAR_URL` | Set on Pi | `http://127.0.0.1:8400` | `http://unix:/run/peeksee/sidecar.sock:` |
+| `COOKIE_SECURE` | Set on Pi | `false` | `true` with HTTPS; `false` only for HTTP bench testing (see `docs/pi-https.md`). |
+| `APP_BASE_URL` | Set on Pi | — | The URL devices use (e.g. `https://peeksee.lan`); used in email links. |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | See note | — | **Current build: all five required** (startup fails without them). The decision is to make them optional so an offline Pi works (emails queued and sent when online); this table changes when that lands. |
+| `MAIL_FROM` | Refused | — | Remove it; use `SMTP_FROM`. |
+| `EMAIL_MODE` | Ignored | — | Legacy; leave unset. |
+| `PWM_CHIP` | Confirm | `pwmchip2` | Check `ls /sys/class/pwm/` (`docs/hardware.md`). |
+| `PWM_PERIOD_NS` | Optional | `1000000` | 1 kHz. |
+| `PORT` | Optional | `3000` | Behind the HTTPS proxy, leave 3000. |
+| `DB_PATH` | Optional | `./data/peeksee.db` | Relative to `/opt/peeksee/backend` (the unit's writable path). |
+| `DATA_DIR` | Optional | `./data` | Captures and reports. Must stay under `/opt/peeksee/backend/data`. |
+| `JWT_EXPIRES_MINUTES` | Optional | `60` | |
+| `EMAIL_VERIFICATION_TTL_MINUTES` | Optional | `1440` | |
+| `CAPTURE_SHOTS` | Optional | `3` | 1–5. |
+| `GRADCAM_BUDGET_MS` | Optional | `500` | |
+| `SIDECAR_TIMEOUT_MS` | Optional | `15000` | |
+| `PRINTER_NAME` | Optional | `''` | CUPS queue; empty = default printer. |
+| `PAIRING_TOKEN_TTL_MINUTES` | Optional | `15` | |
+| `REGISTER_RATE_LIMIT_MAX` / `_WINDOW_MS` | Optional | `10` / 15 min | |
+| `LOGIN_RATE_LIMIT_MAX` / `_WINDOW_MS` | Optional | `60` / 15 min | Shared kiosk: keep generous. |
+| `MOCK_CAMERA_FAIL`, `MOCK_PRINTER_FAIL` | Dev only | `false` | Never set on a Pi. |
+
+**`backend/.env` must not exist on the Pi.** In development the backend loads
+`backend/.env` and lets it override the environment. On a Pi that would
+silently replace `/etc/peeksee/peeksee.env` (including `DB_KEY`). Install from a
+clean checkout or release archive and check: `test ! -e /opt/peeksee/backend/.env`.

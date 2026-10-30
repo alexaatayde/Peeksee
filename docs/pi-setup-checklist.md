@@ -2,7 +2,7 @@
 
 **Status: prepared, not executed.** No Pi has been set up and no real screenings exist yet
 (2026-10-29). Work through this when the hardware is complete. Full install commands are in
-[`deploy/SD-IMAGE.md`](../deploy/SD-IMAGE.md); this list covers what to check and the gaps that
+[`deploy/SD-IMAGE.md`](../deploy/SD-IMAGE.md); HTTPS setup is proposed in [`pi-https.md`](pi-https.md); this list covers what to check and the gaps that
 document doesn't mention.
 
 ## 0. Before you image the SD card
@@ -32,7 +32,7 @@ document doesn't mention.
 
 | Variable | Pi value | Note |
 |---|---|---|
-| `NODE_ENV` | `production` | **Required, and missing from both the systemd unit and `SD-IMAGE.md`.** Without it the backend does not serve the web app (`frontend/dist`), so `:3000` shows no UI. It also hides sign-in diagnostics and makes `seed:dev` refuse to run. |
+| `NODE_ENV` | `production` | Required: without it the backend does not serve the web app. Now set in `deploy/peeksee-backend.service` and the `SD-IMAGE.md` env block. |
 | `DB_KEY`, `JWT_SECRET` | generate with `npm run keygen` | **Store `DB_KEY` off the Pi.** Backups are useless without it. |
 | `SUPERADMIN_EMAIL`, `SUPERADMIN_PASSWORD` | real account | Created on first start. Change the password after first sign-in. |
 | `HARDWARE_MODE`, `GPIO_MODE` | `raspberrypi` | |
@@ -40,9 +40,9 @@ document doesn't mention.
 | `PRINTER_MODE` | `cups` (or `mock` if no printer) | Run `deploy/setup-cups.sh` for CUPS. |
 | `SIDECAR_URL` | `http://unix:/run/peeksee/sidecar.sock:` | |
 | `PWM_CHIP`, `PWM_PERIOD_NS` | confirm on device | Default `pwmchip2` / 1 kHz is **unverified**, see `docs/hardware.md`. |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | real relay | **Missing from `SD-IMAGE.md`.** The current backend refuses to start without all five. |
-| `APP_BASE_URL` | `http://peeksee.local:3000` | Used in verification-email links; must be reachable from patient phones. |
-| `COOKIE_SECURE` | `false` over plain HTTP | Set `true` only if the Pi serves HTTPS (`architecture.md` shows HTTPS, `SD-IMAGE.md` uses HTTP, so decide which). |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | real relay | Listed in `SD-IMAGE.md` §6. Required by the current build; to become optional (queued, sent when online). |
+| `APP_BASE_URL` | `https://peeksee.lan` | Used in verification-email links; must be reachable from patient phones. |
+| `COOKIE_SECURE` | `true` | Target is HTTPS (`docs/pi-https.md`). `false` only for HTTP bench testing. |
 | `MOCK_CAMERA_FAIL`, `MOCK_PRINTER_FAIL` | unset | Dev only. |
 
 - [ ] **No `backend/.env` on the Pi.** The backend loads `backend/.env` with *override* on, so a dev
@@ -103,11 +103,11 @@ Do this with the clinical lead before any patient screening. Use a staff volunte
 - [ ] Sign in as the linked test patient on a phone: the screening shows as **Pending Results**, not openable.
 - [ ] Release the results (Health Worker). Until the redesign adds the button, use
   `POST /api/screenings/:id/release` from a signed-in staff session.
+- [ ] Before release, Print and Download of the result-bearing reports are refused (Preview works); after release both work.
 - [ ] The patient now sees the result and can open the PDF; Activity Logs show **Results Released** with who and when.
 
 ## Open items to settle before go-live
 
-- HTTP vs HTTPS on the Pi (drives `COOKIE_SECURE` and browser features on phones).
-- Whether the patient sheet may be printed and handed over **before** results are released.
+- Choose the HTTPS option per site (local CA, public DNS-01 certificate, or both): see `pi-https.md`.
 - How post-release corrections (`_v1 → _v2`) work; see the comments on the release and regenerate routes in
   `backend/src/routes/screenings.ts`.
