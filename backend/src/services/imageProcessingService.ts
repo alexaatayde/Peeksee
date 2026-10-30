@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { AppConfig } from '../config.js';
+import { createFileVault } from '../lib/fileVault.js';
 import { encodePng } from './camera/mockFrames.js';
 import { sidecarPost } from './sidecarClient.js';
 
@@ -113,8 +114,13 @@ export function generateMockProcessedImage(seed: string): Buffer {
 
 /* ---------------------------------------------------------------- onnx --- */
 
-export function createImageProcessingService(config: Pick<AppConfig, 'INFERENCE_MODE' | 'SIDECAR_URL' | 'SIDECAR_TIMEOUT_MS'>): ImageProcessingProvider {
+export function createImageProcessingService(
+  config: Pick<AppConfig, 'INFERENCE_MODE' | 'SIDECAR_URL' | 'SIDECAR_TIMEOUT_MS' | 'DB_KEY' | 'NODE_ENV'>,
+): ImageProcessingProvider {
   if (config.INFERENCE_MODE === 'onnx') {
+    // Captures are encrypted at rest: decrypt in memory and send the bytes,
+    // so the sidecar never needs the key or a plaintext file.
+    const vault = createFileVault(config);
     return {
       mode: 'onnx',
       async preprocess(imagePaths, opts = {}) {
@@ -124,7 +130,12 @@ export function createImageProcessingService(config: Pick<AppConfig, 'INFERENCE_
           processedImage: { b64: string; mime: string; width: number; height: number };
           elapsedMs: number;
           meta: { shape: number[]; dtype: string; mean: number[]; std: number[] };
-        }>(config.SIDECAR_URL, '/preprocess', { images: imagePaths, seed: opts.seed }, config.SIDECAR_TIMEOUT_MS);
+        }>(
+          config.SIDECAR_URL,
+          '/preprocess',
+          { imagesB64: imagePaths.map((p) => vault.read(p).toString('base64')), seed: opts.seed },
+          config.SIDECAR_TIMEOUT_MS,
+        );
         return {
           provider: 'onnx' as const,
           processedImage: {

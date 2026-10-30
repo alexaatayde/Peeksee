@@ -126,30 +126,36 @@ export function createRaspberryPiCameraProvider(options: RaspberryPiOptions = {}
     async captureStill(): Promise<CaptureResult> {
       const id = randomUUID();
       const capturedAt = new Date().toISOString();
-      const path = `${id}.jpg`; // caller resolves the full path under DATA_DIR/captures
+      const path = `${id}.jpg`; // file NAME only: the image comes back in memory (stdout)
+      // `-o -` writes the JPEG to stdout, so no plaintext copy ever touches the
+      // disk; the caller encrypts it straight into DATA_DIR/captures.
       const args = [
-        '-o', path,
+        '-o', '-',
         '--width', String(captureWidth),
         '--height', String(captureHeight),
         '--nopreview',
         '-t', '1',
         '--quality', '95',
       ];
-      await new Promise<void>((resolve, reject) => {
+      const data = await new Promise<Buffer>((resolve, reject) => {
         const child = spawnFn('libcamera-still', args);
+        const chunks: Buffer[] = [];
+        child.stdout?.on('data', (c: Buffer) => chunks.push(c));
         child.on('error', (e) => {
           lastHealth = { status: 'error', mode: 'raspberrypi', details: e.message };
           reject(new Error(`libcamera-still failed to start: ${e.message}`));
         });
-        child.on('exit', (code) => {
-          if (code === 0) resolve();
+        // close (not exit): stdout is fully read before we use the image.
+        child.on('close', (code) => {
+          if (code === 0 && chunks.length > 0) resolve(Buffer.concat(chunks));
+          else if (code === 0) reject(new Error('libcamera-still returned no image data'));
           else {
             lastHealth = { status: 'error', mode: 'raspberrypi', details: `libcamera-still exited ${code}` };
             reject(new Error(`libcamera-still exited with code ${code}`));
           }
         });
       });
-      return { id, path, mime: 'image/jpeg', width: captureWidth, height: captureHeight, provider: 'raspberrypi', capturedAt };
+      return { id, path, data, mime: 'image/jpeg', width: captureWidth, height: captureHeight, provider: 'raspberrypi', capturedAt };
     },
   };
 }

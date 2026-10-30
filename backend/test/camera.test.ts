@@ -102,16 +102,20 @@ describe('raspberrypi camera provider (mocked process)', () => {
     expect((await provider.health()).status).toBe('disconnected');
   });
 
-  it('captures via libcamera-still at 3280x2464 and rejects on failure', async () => {
+  it('captures via libcamera-still to stdout (never a file) at 3280x2464 and rejects on failure', async () => {
     const child = fakeProcess();
+    const spawn = vi.fn(() => child);
     const provider = createRaspberryPiCameraProvider({
-      spawnFn: vi.fn(() => child) as never,
+      spawnFn: spawn as never,
       checkBinary: async () => ({ ok: true }),
     });
     const pending = provider.captureStill();
     expect(child.stdout).toBeDefined();
-    child.emit('exit', 0);
+    child.stdout.emit('data', Buffer.from([0xff, 0xd8, 0xff]));
+    child.emit('close', 0);
     const result = await pending;
+    expect(spawn.mock.calls[0][1].slice(0, 2)).toEqual(['-o', '-']);
+    expect(result.data).toEqual(Buffer.from([0xff, 0xd8, 0xff]));
     expect(result.width).toBe(3280);
     expect(result.height).toBe(2464);
     expect(result.mime).toBe('image/jpeg');
@@ -121,7 +125,7 @@ describe('raspberrypi camera provider (mocked process)', () => {
       checkBinary: async () => ({ ok: true }),
     });
     const failing = failProvider.captureStill();
-    child.emit('exit', 1);
+    child.emit('close', 1);
     await expect(failing).rejects.toThrow(/exited with code 1/);
     expect((await failProvider.health()).status).toBe('error');
   });
@@ -165,9 +169,18 @@ describe('camera HTTP endpoints (mock mode)', () => {
     const imagePath = path.resolve(meta.path);
     const metaPath = `${imagePath}.meta.json`;
     expect(fs.existsSync(imagePath)).toBe(true);
-    expect(fs.readFileSync(imagePath).subarray(0, 8)).toEqual(
-      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-    );
+    // Encrypted at rest: no PNG signature on disk...
+    const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    expect(fs.readFileSync(imagePath).subarray(0, 5).toString('ascii')).toBe('PKENC');
+    expect(fs.readFileSync(imagePath).includes(PNG)).toBe(false);
+    // ...and the API serves the original image, decrypted in memory.
+    const served = await agent.get(`/api/camera/captures/${path.basename(imagePath)}`).buffer(true).parse((r, cb) => {
+      const chunks: Buffer[] = [];
+      r.on('data', (c: Buffer) => chunks.push(c));
+      r.on('end', () => cb(null, Buffer.concat(chunks)));
+    });
+    expect(served.status).toBe(200);
+    expect((served.body as Buffer).subarray(0, 8)).toEqual(PNG);
     const sidecar = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as Record<string, unknown>;
     expect(sidecar.id).toBe(meta.id ?? undefined);
     expect(sidecar.provider).toBe('mock');

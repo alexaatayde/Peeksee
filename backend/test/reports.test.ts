@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { inflateSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import { createTestContext, insertActiveUser, type TestContext } from './helpers.js';
+import { createTestContext, insertActiveUser, readTestFile, type TestContext } from './helpers.js';
 
 /**
  * Report generation (Increment 3): PDFKit Provider Medical Chart + Patient
@@ -13,7 +13,7 @@ import { createTestContext, insertActiveUser, type TestContext } from './helpers
 /** Minimal PDF text extraction: inflate content streams, pull Tj/TJ strings
  *  (PDFKit writes them as hex strings — <5045454b…> — as well as literals). */
 function extractPdfText(file: string): string {
-  const buf = fs.readFileSync(file);
+  const buf = readTestFile(file); // PDFs are encrypted at rest
   const text: string[] = [];
   const decode = (s: string): string => {
     if (s.startsWith('<')) {

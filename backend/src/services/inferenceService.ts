@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { AppConfig } from '../config.js';
+import { createFileVault } from '../lib/fileVault.js';
 import { ApiError } from '../lib/ApiError.js';
 import { encodePng } from './camera/mockFrames.js';
 import { generateMockProcessedImage } from './imageProcessingService.js';
@@ -133,9 +134,11 @@ function mockInfer(opts: InferOptions): InferenceResult {
 /* ---------------------------------------------------------------- onnx --- */
 
 export function createInferenceService(
-  config: Pick<AppConfig, 'INFERENCE_MODE' | 'SIDECAR_URL' | 'SIDECAR_TIMEOUT_MS' | 'GRADCAM_BUDGET_MS'>,
+  config: Pick<AppConfig, 'INFERENCE_MODE' | 'SIDECAR_URL' | 'SIDECAR_TIMEOUT_MS' | 'GRADCAM_BUDGET_MS' | 'DB_KEY' | 'NODE_ENV'>,
 ): InferenceProvider {
   if (config.INFERENCE_MODE === 'onnx') {
+    // Encrypted captures: decrypted in memory and sent as bytes (see imageProcessingService).
+    const vault = createFileVault(config);
     return {
       mode: 'onnx',
       async infer(opts) {
@@ -144,7 +147,7 @@ export function createInferenceService(
           config.SIDECAR_URL,
           '/infer',
           {
-            images: opts.imagePaths,
+            imagesB64: opts.imagePaths.map((p) => vault.read(p).toString('base64')),
             gradCam: opts.gradCam !== false,
             budgetMs: opts.budgetMs ?? config.GRADCAM_BUDGET_MS,
             seed,

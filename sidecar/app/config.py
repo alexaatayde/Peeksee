@@ -16,9 +16,6 @@ MODEL_PATH = Path(os.environ.get("MODEL_PATH", str(SIDECAR_DIR / "models" / "eff
 # Grad-CAM is generated only when it fits this per-request latency budget (ms).
 GRADCAM_BUDGET_MS = int(os.environ.get("GRADCAM_BUDGET_MS", "500"))
 
-# Cache directory for preprocessed tensors (keyed by request cacheKey).
-TENSOR_CACHE_DIR = Path(os.environ.get("TENSOR_CACHE_DIR", str(SIDECAR_DIR / ".tensor-cache")))
-
 # When the model outputs 2 logits (normal/referral), a top probability below
 # this threshold is reported as `inconclusive`.
 INCONCLUSIVE_THRESHOLD = float(os.environ.get("INCONCLUSIVE_THRESHOLD", "0.65"))

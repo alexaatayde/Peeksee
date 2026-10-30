@@ -7,6 +7,7 @@ import { pinoHttp } from 'pino-http';
 import { loadConfig } from './config.js';
 import { createApp } from './app.js';
 import { findUserByEmail, openDatabase } from './db/index.js';
+import { createFileVault, findPlaintextFiles } from './lib/fileVault.js';
 import { createAuditService } from './services/auditService.js';
 import { createCameraService } from './services/camera/index.js';
 import { createGpioService } from './services/gpio/index.js';
@@ -42,6 +43,18 @@ async function main(): Promise<void> {
   fs.mkdirSync(path.resolve(config.DATA_DIR, 'reports'), { recursive: true });
 
   const db = openDatabase(config);
+  // Patient files (captures, derived images, report PDFs) are encrypted at
+  // rest with a key derived from DB_KEY. Production refuses to run with any
+  // unencrypted one left over; development warns.
+  const plaintextFiles = findPlaintextFiles(createFileVault(config), config.DATA_DIR);
+  if (plaintextFiles.length > 0) {
+    const msg = `${plaintextFiles.length} unencrypted patient file(s) under ${config.DATA_DIR} — run "npm run files:encrypt"`;
+    if (config.NODE_ENV === 'production') {
+      logger.fatal({ count: plaintextFiles.length }, msg);
+      process.exit(1);
+    }
+    logger.warn({ count: plaintextFiles.length }, msg);
+  }
   const audit = createAuditService(db);
   await seedSuperAdmin(db, config, audit);
   // Startup only creates the SuperAdmin. If .env names dev test accounts that

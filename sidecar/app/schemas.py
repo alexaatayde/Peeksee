@@ -9,7 +9,9 @@ Classification = Literal["normal", "referral", "inconclusive"]
 
 
 class ImageInput(BaseModel):
-    images: list[str] = Field(min_length=1, max_length=5, description="Absolute paths to the capture exposures")
+    # Image BYTES (base64), decrypted in memory by Express. File paths are no
+    # longer accepted: captures are encrypted at rest and the sidecar has no key.
+    imagesB64: list[str] = Field(min_length=1, max_length=5, description="Base64-encoded capture exposures (PNG/JPEG)")
     seed: Optional[str] = Field(default=None, description="Determinism seed / tensor-cache key")
     cacheKey: Optional[str] = Field(default=None, description="Preprocessed-tensor cache key")
 

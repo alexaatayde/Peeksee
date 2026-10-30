@@ -2,12 +2,12 @@ import fs from 'node:fs';
 import { inflateSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import { createTestContext, insertActiveUser, type TestContext } from './helpers.js';
+import { createTestContext, insertActiveUser, readTestFile, type TestContext } from './helpers.js';
 
 /** Text of a PDFKit file (enough to look for the eye-column labels). */
 function pdfText(file: string): string {
   const out: string[] = [];
-  const raw = fs.readFileSync(file).toString('latin1');
+  const raw = readTestFile(file).toString('latin1'); // PDFs are encrypted at rest
   for (const m of raw.matchAll(/stream\r?\n([\s\S]*?)endstream/g)) {
     let s: string;
     try {

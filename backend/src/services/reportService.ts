@@ -6,6 +6,8 @@ import QRCode from 'qrcode';
 import type Database from 'better-sqlite3-multiple-ciphers';
 import type { AppConfig } from '../config.js';
 import { Errors } from '../lib/ApiError.js';
+import { createFileVault, type FileVault } from '../lib/fileVault.js';
+import { Writable } from 'node:stream';
 import type { Classification } from './inferenceService.js';
 
 /**
@@ -220,6 +222,8 @@ function drawFooter(d: PDFKit.PDFDocument, ctx: ReportContext, y: number, width:
 /* -------------------------------------------------------- report ctx --- */
 
 export interface ReportContext {
+  /** Encrypted patient files (images in, PDF out); set by generateReport. */
+  vault?: FileVault;
   screeningId: number;
   screeningCode: string;
   screeningStartedAt: string | null;
@@ -396,10 +400,34 @@ export function mintPairingToken(
 
 /* --------------------------------------------------------- rendering --- */
 
-function imageOrPlaceholder(d: PDFKit.PDFDocument, x: number, y: number, w: number, h: number, imagePath: string | null, label: string): number {
+/** Collects the PDF in memory, so the plaintext never touches the disk. */
+function memorySink(): { stream: Writable; bytes: () => Buffer } {
+  const chunks: Buffer[] = [];
+  const stream = new Writable({
+    write(chunk: Buffer, _enc, cb) {
+      chunks.push(chunk);
+      cb();
+    },
+  });
+  return { stream, bytes: () => Buffer.concat(chunks) };
+}
+
+/** Writes the finished PDF: encrypted when a vault is present. */
+function savePdf(ctx: ReportContext, outPath: string, data: Buffer): void {
+  if (ctx.vault) ctx.vault.write(outPath, data);
+  else fs.writeFileSync(outPath, data);
+}
+
+/** Image bytes for the PDF, decrypted in memory (null = draw the placeholder). */
+function readImage(ctx: ReportContext, imagePath: string | null | undefined): Buffer | null {
+  if (!imagePath || !fs.existsSync(imagePath)) return null;
+  return ctx.vault ? ctx.vault.read(imagePath) : fs.readFileSync(imagePath);
+}
+
+function imageOrPlaceholder(d: PDFKit.PDFDocument, x: number, y: number, w: number, h: number, image: Buffer | null, label: string): number {
   d.roundedRect(x, y, w, h, 3).stroke(HAIRLINE);
-  if (imagePath && fs.existsSync(imagePath)) {
-    d.image(imagePath, x + 3, y + 3, { width: w - 6, height: h - 6, fit: [w - 6, h - 6] });
+  if (image) {
+    d.image(image, x + 3, y + 3, { width: w - 6, height: h - 6, fit: [w - 6, h - 6] });
   } else {
     d.font('Helvetica').fontSize(7).fill(MUTED).text(label, x + 4, y + h / 2 - 4, { width: w - 8, align: 'center' });
   }
@@ -417,14 +445,14 @@ function renderEyeColumn(d: PDFKit.PDFDocument, ctx: ReportContext, eye: 'od' | 
   // Fundus photograph + Grad-CAM side by side.
   const imgW = (colW - 8) / 2;
   const imgH = imgW * 0.75;
-  imageOrPlaceholder(d, x, cy, imgW, imgH, state.captured ? state.imagePath : null, 'Not captured');
+  imageOrPlaceholder(d, x, cy, imgW, imgH, state.captured ? readImage(ctx, state.imagePath) : null, 'Not captured');
   imageOrPlaceholder(
     d,
     x + imgW + 4,
     cy,
     imgW,
     imgH,
-    result?.grad_cam_path && fs.existsSync(result.grad_cam_path) ? result.grad_cam_path : null,
+    readImage(ctx, result?.grad_cam_path),
     'Grad-CAM not available',
   );
   d.font('Helvetica').fontSize(6).fill(MUTED);
@@ -466,7 +494,8 @@ function renderEyeColumn(d: PDFKit.PDFDocument, ctx: ReportContext, eye: 'od' | 
 
 export async function renderProviderChartPdf(ctx: ReportContext, outPath: string): Promise<void> {
   const doc = new PDFDocument({ size: 'LETTER', margins: { top: 0, bottom: 40, left: 40, right: 40 } });
-  const stream = fs.createWriteStream(outPath);
+  const sink = memorySink();
+  const stream = sink.stream;
   doc.pipe(stream);
   await new Promise<void>((resolve, reject) => {
     stream.on('finish', resolve);
@@ -522,11 +551,13 @@ export async function renderProviderChartPdf(ctx: ReportContext, outPath: string
 
     doc.end();
   });
+  savePdf(ctx, outPath, sink.bytes());
 }
 
 export async function renderPatientSheetPdf(ctx: ReportContext, outPath: string): Promise<void> {
   const doc = new PDFDocument({ size: 'LETTER', margins: { top: 0, bottom: 40, left: 40, right: 40 } });
-  const stream = fs.createWriteStream(outPath);
+  const sink = memorySink();
+  const stream = sink.stream;
   doc.pipe(stream);
 
   // Pairing QR (async PNG render — done before drawing so the Promise
@@ -599,6 +630,7 @@ export async function renderPatientSheetPdf(ctx: ReportContext, outPath: string)
     drawFooter(doc, ctx, y, 532);
     doc.end();
   });
+  savePdf(ctx, outPath, sink.bytes());
 }
 
 /* ------------------------------------------------------- persistence --- */
@@ -607,7 +639,7 @@ export async function renderPatientSheetPdf(ctx: ReportContext, outPath: string)
  *  upserts the reports row, returns it. Caller audit-logs. */
 export async function generateReport(
   db: Database.Database,
-  config: Pick<AppConfig, 'DATA_DIR' | 'PAIRING_TOKEN_TTL_MINUTES'>,
+  config: Pick<AppConfig, 'DATA_DIR' | 'PAIRING_TOKEN_TTL_MINUTES' | 'DB_KEY' | 'NODE_ENV'>,
   screeningId: number,
   reportType: ReportType,
   actorId: number,
@@ -621,6 +653,7 @@ export async function generateReport(
 
   const ctx = buildReportContext(db, config, screeningId, reportType);
   ctx.version = (existing?.version ?? 0) + 1;
+  ctx.vault = createFileVault(config); // images decrypted in memory; the PDF is written encrypted
   const filename = `${ctx.screeningCode}_${reportType === 'provider_chart' ? 'ScreeningResult' : 'PatientInfo'}_v${ctx.version}.pdf`;
   const pdfPath = path.join(reportsDir, filename);
   if (reportType === 'provider_chart') {

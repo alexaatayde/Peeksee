@@ -25,6 +25,7 @@ import {
 import { assertMayDistributeReport, assertPatientMaySeeResults, ENDED_STATUSES } from '../services/resultRelease.js';
 import { emitScreeningEvent, emitUserEvent } from '../socket/events.js';
 import { ApiError, Errors } from '../lib/ApiError.js';
+import { createFileVault, type FileVault } from '../lib/fileVault.js';
 
 const createSchema = z.object({
   patientId: z.number().int().positive(),
@@ -100,11 +101,9 @@ const CLASS_SEVERITY: Record<Classification, number> = { normal: 0, inconclusive
 /** Saves a derived image under the captures dir. Filenames must match the
  *  capture-serving whitelist `^[a-f0-9-]{10,}\.(png|jpg|jpeg)$`, so the
  *  suffixes are hex-ish: -01 processed visual, -02 Grad-CAM overlay. */
-function saveDerivedImage(dataDir: string, b64: string, suffix: '01' | '02'): string {
-  const capturesDir = path.join(dataDir, 'captures');
-  fs.mkdirSync(capturesDir, { recursive: true });
-  const file = path.join(capturesDir, `${randomUUID()}-${suffix}.png`);
-  fs.writeFileSync(file, Buffer.from(b64, 'base64'));
+function saveDerivedImage(vault: FileVault, dataDir: string, b64: string, suffix: '01' | '02'): string {
+  const file = path.join(dataDir, 'captures', `${randomUUID()}-${suffix}.png`);
+  vault.write(file, Buffer.from(b64, 'base64')); // encrypted at rest
   return file;
 }
 
@@ -119,6 +118,7 @@ export function createScreeningsRouter(
   audit: AuditService,
 ): Router {
   const router = Router();
+  const vault = createFileVault(config);
   const { requireAuth, requireRole, requirePortal } = createAuthMiddleware(db, config);
   // Write routes are an operator route group: role checks first (unchanged),
   // then the portal claim (patient-portal sessions never reach them).
@@ -272,8 +272,12 @@ export function createScreeningsRouter(
     const persist = (shot: { id: string; path: string; data?: Buffer; mime: string; width: number; height: number; provider: string; capturedAt: string }) => {
       const filename = shot.path.split(/[\\/]/).pop() ?? `${shot.id}.bin`;
       const targetPath = path.join(capturesDir, filename);
-      if (shot.data) fs.writeFileSync(targetPath, shot.data);
-      else if (fs.existsSync(shot.path)) fs.renameSync(shot.path, targetPath);
+      // Encrypted at rest; a provider's temporary plaintext file is removed.
+      if (shot.data) vault.write(targetPath, shot.data);
+      else if (fs.existsSync(shot.path)) {
+        vault.write(targetPath, fs.readFileSync(shot.path));
+        fs.unlinkSync(shot.path);
+      }
       return { ...shot, path: targetPath };
     };
 
@@ -381,8 +385,8 @@ export function createScreeningsRouter(
         budgetMs: config.GRADCAM_BUDGET_MS,
       });
 
-      const processedPath = saveDerivedImage(config.DATA_DIR, result.processedImage.b64, '01');
-      const gradCamPath = result.gradCam ? saveDerivedImage(config.DATA_DIR, result.gradCam.b64, '02') : null;
+      const processedPath = saveDerivedImage(vault, config.DATA_DIR, result.processedImage.b64, '01');
+      const gradCamPath = result.gradCam ? saveDerivedImage(vault, config.DATA_DIR, result.gradCam.b64, '02') : null;
 
       const timings = parseTimings(screening);
       timings[`preprocessing_${eye}`] = pre.elapsedMs;
@@ -629,9 +633,10 @@ export function createScreeningsRouter(
         entityId: screening.id,
         details: { reportId: report.id, reportType: type, reference: report.reference },
       });
-      res.download(report.pdf_path, path.basename(report.pdf_path));
+      // Decrypted in memory only.
+      res.attachment(path.basename(report.pdf_path)).type('application/pdf').send(vault.read(report.pdf_path));
     } else {
-      res.type('application/pdf').sendFile(report.pdf_path);
+      res.type('application/pdf').send(vault.read(report.pdf_path));
     }
   });
 
@@ -656,7 +661,8 @@ export function createScreeningsRouter(
       .run(report.id, config.PRINTER_NAME || 'default', req.user!.id);
     const jobId = Number(job.lastInsertRowid);
     try {
-      const printed = await printer.print({ pdfPath: report.pdf_path, jobName: report.reference });
+      // The PDF is decrypted in memory and streamed to the printer (no plaintext file).
+      const printed = await printer.print({ pdfData: vault.read(report.pdf_path), jobName: report.reference });
       db.prepare(`UPDATE print_jobs SET status = 'printed', job_ref = ?, completed_at = datetime('now') WHERE id = ?`).run(
         printed.jobId,
         jobId,

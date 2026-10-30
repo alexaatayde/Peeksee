@@ -78,6 +78,9 @@ Migrations run **automatically** when `peeksee-backend` starts (numbered `.sql` 
 - [ ] `ls /sys/class/pwm/` matches `PWM_CHIP`; IR and white LEDs switch from the LED panel in a session.
 - [ ] SuperAdmin signs in at `/login/admin`; create the Admin and Health Worker accounts from **Users**.
 - [ ] Register a test walk-in: it shows a `P###` Patient ID immediately (no verify step).
+- [ ] Patient files are encrypted at rest: `cd backend && npm run files:encrypt -- --check` (env sourced) reports 0
+  unencrypted files. The backend refuses to start in production if any are found. Changing `DB_KEY` later would
+  require re-encrypting every file as well as the database.
 - [ ] Back up: `node deploy/backup-db.mjs` with the env sourced; schedule the nightly cron from `SD-IMAGE.md`.
 
 ## 5. Laterality check on the first real capture (sign-off required)

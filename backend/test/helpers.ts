@@ -18,6 +18,7 @@ import { createPrinterService, type PrinterProvider } from '../src/services/prin
 import { createEmailService, type EmailProvider } from '../src/services/emailService.js';
 import { seedSuperAdmin } from '../src/seed/superadmin.js';
 import { hashPassword } from '../src/lib/argon.js';
+import { createFileVault } from '../src/lib/fileVault.js';
 
 export interface TestContext {
   app: Express;
@@ -39,15 +40,29 @@ export interface TestContext {
 /** Cheap argon2 parameters for tests (production defaults are 64 MiB / 3 iterations). */
 export const TEST_HASH_OPTIONS = { memoryCost: 4096, timeCost: 2, parallelism: 1 } as const;
 
+/** DATA_DIR → DB_KEY for every test config, so readTestFile can decrypt. */
+const testKeys = new Map<string, string>();
+
 export function makeTestConfig(): AppConfig {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'peeksee-test-'));
-  return {
+  const config = {
     ...DEFAULT_TEST_CONFIG,
     DB_PATH: path.join(tempDir, 'test.db'),
     DATA_DIR: path.join(tempDir, 'data'),
     DB_KEY: randomBytes(16).toString('hex'),
     JWT_SECRET: randomBytes(16).toString('hex'),
   };
+  testKeys.set(config.DATA_DIR, config.DB_KEY);
+  return config;
+}
+
+/** Reads a patient file (capture or PDF) written by a test context: files are
+ *  encrypted at rest, so tests that inspect them decrypt with that context's key. */
+export function readTestFile(file: string): Buffer {
+  for (const [dataDir, key] of testKeys) {
+    if (file.startsWith(dataDir)) return createFileVault({ DB_KEY: key }).read(file);
+  }
+  throw new Error(`No test context owns `);
 }
 
 export async function createTestContext(overrides: Partial<AppConfig> = {}): Promise<TestContext> {

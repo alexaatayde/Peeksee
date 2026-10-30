@@ -24,15 +24,22 @@ uvicorn app.main:app --host 127.0.0.1 --port 8400
 ```
 
 Environment: `MODEL_PATH` (default `models/efficientnet/model_int8.onnx`),
-`GRADCAM_BUDGET_MS` (500), `TENSOR_CACHE_DIR`, `INCONCLUSIVE_THRESHOLD` (0.65).
+`GRADCAM_BUDGET_MS` (500), `INCONCLUSIVE_THRESHOLD` (0.65).
+
+**No patient data on disk.** Captures arrive as base64 bytes (`imagesB64`) that Express
+decrypts in memory from its encrypted store; file paths are not accepted and the sidecar holds
+no key. The preprocess → infer hand-off cache is in memory only (bounded, short-lived, and the
+entry is dropped once `/infer` uses it). The processed visual and the Grad-CAM heatmap are
+returned in the response (Express stores them encrypted); the Grad-CAM helper model is loaded
+from memory. Nothing else is written.
 
 ## Endpoints
 
 | Method & path | Purpose |
 |---|---|
 | `GET /health` | liveness + model state (`loaded`, `version`, `path`) |
-| `POST /preprocess` | full pipeline over capture file paths → 224×224 processed PNG visual + cached tensor |
-| `POST /infer` | preprocess (cache-aware) + ONNX inference + budget-gated Grad-CAM |
+| `POST /preprocess` | `{imagesB64, seed?}` → full pipeline → 224×224 processed PNG visual (+ in-memory hand-off to `/infer`) |
+| `POST /infer` | `{imagesB64, seed?, gradCam?, budgetMs?}` → preprocess (cache-aware) + ONNX inference + budget-gated Grad-CAM |
 
 `/infer` contract (mirrored by the Express `inferenceResultSchema`):
 

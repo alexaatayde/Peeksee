@@ -14,6 +14,7 @@
     "test:watch": "vitest",
     "db:init": "tsx src/scripts/db-init.ts",
     "seed:dev": "tsx src/scripts/seed-dev.ts",
+    "files:encrypt": "tsx src/scripts/files-encrypt.ts",
     "db:tables": "tsx src/scripts/db-view.ts tables",
     "db:show": "tsx src/scripts/db-view.ts show",
     "db:shell": "tsx src/scripts/db-view.ts shell",

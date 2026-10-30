@@ -113,19 +113,22 @@ describe('printer forced failure (MOCK_PRINTER_FAIL=true)', () => {
 });
 
 describe('cups printer provider (injected exec)', () => {
-  it('sends the PDF to lp with -d/-n/-t and parses the job id', async () => {
-    const calls: { cmd: string; args: string[] }[] = [];
-    const exec = (async (cmd: string, args: string[]) => {
-      calls.push({ cmd, args });
+  it('sends the PDF to lp on stdin with -d/-n/-t and parses the job id', async () => {
+    const calls: { cmd: string; args: string[]; input?: Buffer }[] = [];
+    const exec = (async (cmd: string, args: string[], opts: { input?: Buffer }) => {
+      calls.push({ cmd, args, input: opts.input });
       return { stdout: 'request id is HP-LaserJet-42 (1 file(s))\n', stderr: '' };
     }) as unknown as ExecFn;
 
     const printer = createCupsPrinterProvider({ exec, defaultPrinter: 'HP-LaserJet' });
-    const result = await printer.print({ pdfPath: '/data/reports/x.pdf', jobName: 'PSR-000042-MC', copies: 2 });
+    const pdf = Buffer.from('%PDF-1.7 test');
+    const result = await printer.print({ pdfData: pdf, jobName: 'PSR-000042-MC', copies: 2 });
     expect(result.jobId).toBe('HP-LaserJet-42');
     expect(result.printer).toBe('HP-LaserJet');
     const lpCall = calls.find((c) => c.cmd === 'lp')!;
-    expect(lpCall.args).toEqual(['-d', 'HP-LaserJet', '-n', '2', '-t', 'PSR-000042-MC', '/data/reports/x.pdf']);
+    // No file path: the decrypted PDF goes to lp on stdin.
+    expect(lpCall.args).toEqual(['-d', 'HP-LaserJet', '-n', '2', '-t', 'PSR-000042-MC']);
+    expect(lpCall.input).toEqual(pdf);
   });
 
   it('reports PRINTER_UNAVAILABLE when lp fails', async () => {
@@ -135,7 +138,7 @@ describe('cups printer provider (injected exec)', () => {
       throw err;
     }) as unknown as ExecFn;
     const printer = createCupsPrinterProvider({ exec });
-    await expect(printer.print({ pdfPath: 'x.pdf' })).rejects.toMatchObject({ status: 503, code: 'PRINTER_UNAVAILABLE' });
+    await expect(printer.print({ pdfData: Buffer.from('x') })).rejects.toMatchObject({ status: 503, code: 'PRINTER_UNAVAILABLE' });
     const health = await printer.health();
     expect(health.available).toBe(false);
   });

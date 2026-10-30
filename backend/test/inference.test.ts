@@ -6,9 +6,11 @@ import { describe, expect, it } from 'vitest';
 import { createInferenceService, inferenceResultSchema } from '../src/services/inferenceService.js';
 import { generateFrame } from '../src/services/camera/mockFrames.js';
 import { createImageProcessingService as createPreprocessing } from '../src/services/imageProcessingService.js';
+import { createFileVault } from '../src/lib/fileVault.js';
 
 const TEST_CONFIG = {
   INFERENCE_MODE: 'mock' as const,
+  DB_KEY: 'inference-test-key-0123456789',
   SIDECAR_URL: 'http://127.0.0.1:8400',
   SIDECAR_TIMEOUT_MS: 2000,
   GRADCAM_BUDGET_MS: 500,
@@ -101,12 +103,14 @@ const VALID_SIDECAR_RESULT = {
 
 function startFakeSidecar(
   mode: 'ok' | 'model-missing',
-): Promise<{ url: string; close: () => Promise<void> }> {
+): Promise<{ url: string; close: () => Promise<void>; bodies: Record<string, unknown>[] }> {
+  const bodies: Record<string, unknown>[] = [];
   return new Promise((resolve) => {
     const server = http.createServer((req, res) => {
       let body = '';
       req.on('data', (c) => (body += c));
       req.on('end', () => {
+        if (body) bodies.push(JSON.parse(body) as Record<string, unknown>);
         if (req.url === '/health') {
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ ok: true }));
@@ -143,12 +147,39 @@ function startFakeSidecar(
       resolve({
         url: `http://127.0.0.1:${port}`,
         close: () => new Promise<void>((r) => server.close(() => r())),
+        bodies,
       });
     });
   });
 }
 
 describe('onnx inference provider (fake sidecar, identical schema)', () => {
+  it('sends encrypted captures to the sidecar as decrypted bytes, never as file paths', async () => {
+    const fake = await startFakeSidecar('ok');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'peeksee-inf-'));
+    try {
+      const config = { ...TEST_CONFIG, INFERENCE_MODE: 'onnx' as const, SIDECAR_URL: fake.url };
+      const vault = createFileVault(config);
+      const frames = [0, 1, 2].map((i) => generateFrame({ width: 64, height: 48, frameIndex: i }));
+      const paths = frames.map((f, i) => {
+        const p = path.join(dir, `shot${i}.png`);
+        vault.write(p, f); // encrypted at rest, as the capture route writes them
+        return p;
+      });
+      await createPreprocessing(config).preprocess(paths, { seed: 's' });
+      await createInferenceService(config).infer({ imagePaths: paths });
+      expect(fake.bodies).toHaveLength(2);
+      for (const body of fake.bodies) {
+        expect(body.images).toBeUndefined();
+        const sent = (body.imagesB64 as string[]).map((b) => Buffer.from(b, 'base64'));
+        expect(sent).toEqual(frames);
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+      await fake.close();
+    }
+  });
+
   it('maps the sidecar /infer response onto the identical result schema', async () => {
     const fake = await startFakeSidecar('ok');
     try {

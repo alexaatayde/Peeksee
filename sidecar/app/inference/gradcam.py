@@ -11,7 +11,6 @@ run + overlay would exceed it, no heatmap is produced and the UI hides the
 section (per the locked heatmap policy).
 """
 
-import tempfile
 import time
 from pathlib import Path
 
@@ -37,21 +36,36 @@ def _find_gap_head(model: onnx.ModelProto) -> tuple[str, np.ndarray, str]:
     gap = next((n for n in graph.node if n.op_type == "GlobalAveragePool"), None)
     if gap is None:
         raise GradCamUnavailable("no GlobalAveragePool node")
-    # The tensor feeding GAP is the final conv output.
+    # The tensor feeding GAP holds the final feature maps (Grad-CAM's input).
+    # Real networks put an activation between the last conv and GAP (ReLU;
+    # SiLU in EfficientNet), so only require that the graph is convolutional.
     gap_input = gap.input[0]
-    conv = by_output.get(gap_input)
-    if conv is None or conv.op_type not in ("Conv", "ConvInteger"):
-        raise GradCamUnavailable("GAP input is not a convolution output")
+    if by_output.get(gap_input) is None or not any(n.op_type in ("Conv", "ConvInteger") for n in graph.node):
+        raise GradCamUnavailable("GAP input is not produced by a convolutional feature extractor")
 
     # Linear head consuming the GAP output: MatMul/Gemm with a weight initializer.
-    head = next((n for n in graph.node if n.op_type in ("MatMul", "Gemm") and gap.output[0] in n.input), None)
+    # Exports usually put a Flatten (or Reshape/Squeeze) between GAP and the
+    # head (PyTorch: avgpool → flatten → Linear), so follow those through.
+    pooled = gap.output[0]
+    passthrough = ("Flatten", "Reshape", "Squeeze")
+    for _ in range(4):
+        nxt = next((n for n in graph.node if n.op_type in passthrough and n.input and n.input[0] == pooled), None)
+        if nxt is None:
+            break
+        pooled = nxt.output[0]
+    head = next((n for n in graph.node if n.op_type in ("MatMul", "Gemm") and pooled in n.input), None)
     if head is None:
         raise GradCamUnavailable("no linear head after GAP")
-    weight_name = head.input[1] if head.op_type == "MatMul" else head.input[1]
+    weight_name = head.input[1]
     weight = next((init for init in graph.initializer if init.name == weight_name), None)
     if weight is None:
         raise GradCamUnavailable("head weight is not an initializer")
-    matrix = onnx.numpy_helper.to_array(weight)  # (classes, channels)
+    matrix = onnx.numpy_helper.to_array(weight)
+    # Gemm(transB=1) stores (classes, channels); MatMul / Gemm(transB=0) store
+    # (channels, classes). Normalize to (classes, channels).
+    trans_b = next((a.i for a in head.attribute if a.name == "transB"), 0) if head.op_type == "Gemm" else 0
+    if not trans_b:
+        matrix = matrix.T
     return gap_input, matrix, gap.output[0]
 
 
@@ -96,14 +110,9 @@ def compute_gradcam(
     except GradCamUnavailable:
         return None
 
-    with tempfile.NamedTemporaryFile(suffix=".onnx", delete=False) as tmp:
-        tmp.write(model_bytes)
-        truncated_path = Path(tmp.name)
-    try:
-        truncated = ort.InferenceSession(str(truncated_path), providers=["CPUExecutionProvider"])
-        activations = truncated.run([conv_output], {input_name: tensor})[0]  # (1, C, h, w)
-    finally:
-        truncated_path.unlink(missing_ok=True)
+    # Loaded from memory: nothing is written to disk (no temp model file).
+    truncated = ort.InferenceSession(model_bytes, providers=["CPUExecutionProvider"])
+    activations = truncated.run([conv_output], {input_name: tensor})[0]  # (1, C, h, w)
 
     spent = (time.perf_counter() - started) * 1000.0
     if spent >= budget_ms:

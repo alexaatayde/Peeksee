@@ -9,6 +9,7 @@ import { createAuthMiddleware } from '../middleware/auth.js';
 import { asyncHandler } from '../middleware/error.js';
 import { auditCamera, type AuditService } from '../services/auditService.js';
 import type { CameraService } from '../services/camera/index.js';
+import { createFileVault } from '../lib/fileVault.js';
 
 const BOUNDARY = 'peeksee-frame';
 /** Camera access: operator roles only (patient portal never touches the camera). */
@@ -21,6 +22,7 @@ export function createCameraRouter(
   audit: AuditService,
 ): Router {
   const router = Router();
+  const vault = createFileVault(config);
   const { requireRole, requirePortal } = createAuthMiddleware(db, config);
   // Operator route group: patient-portal sessions are rejected even if the
   // URL is manipulated (role checks still run first, unchanged).
@@ -85,12 +87,14 @@ export function createCameraRouter(
     const filename = result.path.split(/[\\/]/).pop() ?? `${randomUUID()}.bin`;
     const targetPath = path.join(capturesDir, filename);
 
-    // The route owns persistence in the canonical captures dir:
-    // mock providers hand over frame bytes; libcamera-still writes its own file.
+    // The route owns persistence in the canonical captures dir, encrypted at
+    // rest (lib/fileVault). Providers hand over the image bytes; a provider
+    // that wrote a temporary file has it encrypted here and the plaintext removed.
     if (result.data) {
-      fs.writeFileSync(targetPath, result.data);
+      vault.write(targetPath, result.data);
     } else if (fs.existsSync(result.path)) {
-      fs.renameSync(result.path, targetPath);
+      vault.write(targetPath, fs.readFileSync(result.path));
+      fs.unlinkSync(result.path);
     }
     const metaPath = `${targetPath}.meta.json`;
     const meta = {
@@ -126,7 +130,8 @@ export function createCameraRouter(
       res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Capture not found' } });
       return;
     }
-    res.type(path.extname(filename)).sendFile(filePath);
+    // Decrypted in memory only; nothing plaintext touches the disk.
+    res.type(path.extname(filename)).send(vault.read(filePath));
   });
 
   return router;

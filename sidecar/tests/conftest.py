@@ -36,9 +36,10 @@ def triple_exposure(synthetic_image) -> list[np.ndarray]:
 
 @pytest.fixture(scope="session")
 def stub_model_path(tmp_path_factory) -> Path:
-    """Tiny Conv→GlobalAveragePool→MatMul ONNX model: 3x8x8 input, 8 conv
+    """Tiny Conv→GlobalAveragePool→Flatten→Gemm ONNX model: 3x8x8 input, 8 conv
     channels, 2 output classes. Deterministic weights favor class 1."""
-    input_tensor = helper.make_tensor_value_info("input", TensorProto.FLOAT, [1, 3, 8, 8])
+    # Symbolic height/width: the pipeline feeds 224x224; GAP makes the head size-independent.
+    input_tensor = helper.make_tensor_value_info("input", TensorProto.FLOAT, [1, 3, "H", "W"])
     gap_out = helper.make_tensor_value_info("gap_out", TensorProto.FLOAT, [1, 8, 1, 1])
     output_tensor = helper.make_tensor_value_info("logits", TensorProto.FLOAT, [1, 2])
 
@@ -52,7 +53,9 @@ def stub_model_path(tmp_path_factory) -> Path:
         helper.make_node("Relu", ["conv_out"], ["relu_out"]),
         helper.make_node("GlobalAveragePool", ["relu_out"], ["gap_out"]),
         helper.make_node("Flatten", ["gap_out"], ["flat_out"]),
-        helper.make_node("MatMul", ["flat_out", "FC"], ["logits"]),
+        # Same head shape as a PyTorch Linear export: GAP → Flatten → Gemm(transB=1),
+        # weights stored (classes, channels).
+        helper.make_node("Gemm", ["flat_out", "FC"], ["logits"], transB=1),
     ]
     graph = helper.make_graph(
         nodes,
@@ -66,6 +69,9 @@ def stub_model_path(tmp_path_factory) -> Path:
         ],
     )
     model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
+    # Pin the file format: newer onnx releases default to an IR version that
+    # older onnxruntime builds (e.g. the Pi's) cannot load. Opset 13 needs IR 7+.
+    model.ir_version = 8
     model.metadata_props.add(key="model_version", value="stub-v1")
     path = tmp_path_factory.mktemp("model") / "model_stub.onnx"
     onnx.save(model, str(path))
