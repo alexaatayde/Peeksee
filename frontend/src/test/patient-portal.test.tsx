@@ -50,11 +50,11 @@ const screening = (id: number, status: string) => ({
   operator_id: 3,
   laterality: 'unspecified',
   status,
-  classification: status === 'completed' ? 'referral' : null,
+  classification: status === 'released' ? 'referral' : null,
   confidence: 0.9,
   timings: '{}',
   started_at: '2026-08-02 02:30:00',
-  completed_at: status === 'completed' ? '2026-08-02 03:30:00' : null,
+  completed_at: status === 'released' ? '2026-08-02 03:30:00' : null,
   created_at: '2026-08-02 02:30:00',
 });
 
@@ -67,7 +67,7 @@ function stubApi({ user = PATIENT_USER, code = 'P042' as string | null } = {}) {
       if (url === '/api/meta') return Promise.resolve(json({ modes: {} }));
       if (url === '/api/patients/me') return Promise.resolve(json({ patient: patientRow(code) }));
       if (url === '/api/patients/42/screenings') {
-        return Promise.resolve(json({ screenings: [screening(2, 'completed'), screening(1, 'analyzed'), screening(3, 'cancelled')] }));
+        return Promise.resolve(json({ screenings: [screening(2, 'released'), screening(1, 'analyzed'), screening(3, 'cancelled')] }));
       }
       if (url === '/api/screenings/2/reports') {
         return Promise.resolve(json({ reports: [{ id: 5, screening_id: 2, report_type: 'provider_chart', pdf_path: '/data/x.pdf' }] }));
