@@ -48,26 +48,25 @@ export function accountSummary(
   };
 }
 
-function patientUserByEmail(db: Database.Database, email: string) {
-  const user = findUserByEmail(db, email);
-  if (!user || user.role !== 'patient') throw Errors.notFound('Patient account with this email');
-  return user;
-}
-
 /**
- * Staff checked the patient's ID: link the account (by its email) to this
- * record and mark the identity confirmed.
+ * Staff checked the patient's ID: link the account to this record and mark
+ * the identity confirmed. The account is identified by the short code the
+ * patient showed from the portal (see linkCodes.ts) — never by typing an
+ * email, which anyone could claim.
  */
 export function linkAccount(
   db: Database.Database,
   audit: AuditService,
   patientId: number,
-  email: string,
+  userId: number,
   actorId: number,
 ): PatientRow {
   const patient = getPatientById(db, patientId);
   if (!patient || patient.deleted_at) throw Errors.notFound('Patient');
-  const user = patientUserByEmail(db, email);
+  const user = db.prepare(`SELECT id, email, role FROM users WHERE id = ?`).get(userId) as
+    | { id: number; email: string; role: string }
+    | undefined;
+  if (!user || user.role !== 'patient') throw Errors.notFound('Patient account');
   if (patient.user_id != null && patient.user_id !== user.id) {
     throw Errors.conflict('This record is linked to a different account. Reassign the email instead.');
   }
@@ -105,7 +104,7 @@ export function linkAccount(
     action: 'patient.account_linked',
     entityType: 'patient',
     entityId: patientId,
-    details: { patientId, userId: user.id, email: user.email, retiredRecordId: previous?.id ?? null },
+    details: { patientId, userId: user.id, email: user.email, method: 'code', retiredRecordId: previous?.id ?? null },
   });
   return getPatientById(db, patientId)!;
 }

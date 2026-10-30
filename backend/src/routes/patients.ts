@@ -29,6 +29,7 @@ function publicConsents(s: Record<'care' | 'research', ConsentState>) {
   return s;
 }
 import { accountSummary, linkAccount, reassignAccountEmail } from '../services/accountLinking.js';
+import { issueLinkCode, LINK_CODE_TTL_MINUTES, redeemLinkCode } from '../services/linkCodes.js';
 import type { EmailService } from '../services/emailService.js';
 import { asyncHandler } from '../middleware/error.js';
 import { sendVerificationEmail } from './auth.js';
@@ -76,6 +77,7 @@ const researchChoiceSchema = z.object({
   noticeVersion: z.string().min(1).max(40),
 });
 
+const linkCodeSchema = z.object({ code: z.string().trim().min(1, 'Enter the code').max(32) });
 const accountEmailSchema = z.object({ email: z.string().trim().email('Enter a valid email address').max(254) });
 
 const listQuerySchema = z.object({
@@ -136,6 +138,16 @@ export function createPatientsRouter(
       : null;
     if (!own) throw Errors.notFound('Patient record');
     res.json({ patient: publicPatient(own as PatientRow) });
+  });
+
+  /**
+   * Patient (online): get a short single-use code to show staff at the
+   * screening so they can link this account to the patient record. A new
+   * request replaces any earlier code.
+   */
+  router.post('/me/link-code', requireAuth, (req, res) => {
+    if (req.user!.role !== 'patient') throw Errors.forbidden();
+    res.status(201).json({ ...issueLinkCode(db, audit, req.user!.id), ttlMinutes: LINK_CODE_TTL_MINUTES });
   });
 
   /** Patient (online): give or withdraw the OPTIONAL research consent. */
@@ -286,12 +298,18 @@ export function createPatientsRouter(
 
   /**
    * In-person account linking (staff, after checking the patient's ID at the
-   * screening): ties the online account with this email to this record and
-   * marks the identity confirmed. Only linked accounts see released results.
+   * screening): the patient shows a short code from the portal; it identifies
+   * their account, which is tied to this record and marked identity-confirmed.
+   * Only linked accounts see released results. A code is used up only when
+   * the link succeeds.
    */
-  router.post('/:id/link-account', ...writeRoles, validate(accountEmailSchema), (req, res) => {
-    const { email } = req.body as z.infer<typeof accountEmailSchema>;
-    const patient = linkAccount(db, audit, patientIdFromPublic(db, req.params.id), email, req.user!.id);
+  router.post('/:id/link-account', ...writeRoles, validate(linkCodeSchema), (req, res) => {
+    const { code } = req.body as z.infer<typeof linkCodeSchema>;
+    const patientId = patientIdFromPublic(db, req.params.id);
+    const patient = db.transaction(() => {
+      const userId = redeemLinkCode(db, code, req.user!.id);
+      return linkAccount(db, audit, patientId, userId, req.user!.id);
+    })();
     emitPatientUpdated(db, patient.id, { reason: 'account_linked' });
     res.json({ patient: publicPatient(patient), account: accountSummary(db, patient) });
   });

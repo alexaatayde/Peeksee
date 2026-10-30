@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import { createTestContext, insertActiveUser, type TestContext } from './helpers.js';
+import { resetLinkCodeThrottle } from '../src/services/linkCodes.js';
 
 /**
  * In-person account linking: staff check the patient's ID at the screening
@@ -29,6 +30,13 @@ async function registeredPatient(email: string) {
   return { userId: user.id, recordId: record.id, agent };
 }
 
+/** The patient opens a link code in the portal. */
+async function linkCode(agent: ReturnType<typeof request.agent>): Promise<string> {
+  const res = await agent.post('/api/patients/me/link-code');
+  expect(res.status).toBe(201);
+  return res.body.code as string;
+}
+
 async function releasedScreening(patientId: number) {
   const id = (await hw.post('/api/screenings').send({ patientId, laterality: 'od' })).body.screening.id as number;
   await hw.post(`/api/screenings/${id}/capture`).send({ eye: 'od' });
@@ -45,6 +53,7 @@ const audit = (action: string) =>
   }[];
 
 beforeEach(async () => {
+  resetLinkCodeThrottle();
   ctx = await createTestContext();
   hwId = await insertActiveUser(ctx.db, 'healthworker', 'hw@test.local');
   hw = request.agent(ctx.app);
@@ -64,7 +73,7 @@ describe('in-person account linking', () => {
     const listed = (await pt.agent.get(`/api/patients/${pt.recordId}/screenings`)).body.screenings[0];
     expect(listed.classification).toBeNull();
 
-    const link = await hw.post(`/api/patients/${pt.recordId}/link-account`).send({ email: 'online@test.local' });
+    const link = await hw.post(`/api/patients/${pt.recordId}/link-account`).send({ code: await linkCode(pt.agent) });
     expect(link.status).toBe(200);
     expect(link.body.account).toMatchObject({ linked: true, email: 'online@test.local', confirmedBy: hwId });
     expect(link.body.account.identityConfirmedAt).toBeTruthy();
@@ -75,7 +84,7 @@ describe('in-person account linking', () => {
     const logged = audit('patient.account_linked');
     expect(logged).toHaveLength(1);
     expect(logged[0].actor_id).toBe(hwId);
-    expect(JSON.parse(logged[0].details)).toMatchObject({ email: 'online@test.local', retiredRecordId: null });
+    expect(JSON.parse(logged[0].details)).toMatchObject({ email: 'online@test.local', method: 'code', retiredRecordId: null });
   });
 
   it('links an online account to an existing walk-in record and retires the empty self-registration record', async () => {
@@ -83,7 +92,7 @@ describe('in-person account linking', () => {
     const pt = await registeredPatient('walkin.online@test.local');
     const screeningId = await releasedScreening(walkIn.id);
 
-    const link = await hw.post(`/api/patients/${walkIn.id}/link-account`).send({ email: 'walkin.online@test.local' });
+    const link = await hw.post(`/api/patients/${walkIn.id}/link-account`).send({ code: await linkCode(pt.agent) });
     expect(link.status).toBe(200);
 
     const retired = ctx.db.prepare(`SELECT user_id, deleted_at FROM patients WHERE uuid = ?`).get(pt.recordId) as {
@@ -102,21 +111,24 @@ describe('in-person account linking', () => {
 
   it('refuses unsafe links', async () => {
     const a = await registeredPatient('a@test.local');
-    await registeredPatient('b@test.local');
-    // Unknown address / a staff account.
-    expect((await hw.post(`/api/patients/${a.recordId}/link-account`).send({ email: 'nobody@test.local' })).status).toBe(404);
-    expect((await hw.post(`/api/patients/${a.recordId}/link-account`).send({ email: 'hw@test.local' })).status).toBe(404);
+    const b = await registeredPatient('b@test.local');
     // Record already belongs to another account → reassign instead.
-    expect((await hw.post(`/api/patients/${a.recordId}/link-account`).send({ email: 'b@test.local' })).status).toBe(409);
+    const bCode = await linkCode(b.agent);
+    expect((await hw.post(`/api/patients/${a.recordId}/link-account`).send({ code: bCode })).status).toBe(409);
+    // A refused link does not use up the code.
+    expect((await hw.post(`/api/patients/${b.recordId}/link-account`).send({ code: bCode })).status).toBe(200);
     // The account's own record already has screenings → needs review, not a silent merge.
     const walkIn = (await hw.post('/api/patients').send({ fullName: 'Other', dob: '1960-01-01', gender: 'male' })).body.patient;
     await hw.post('/api/screenings').send({ patientId: a.recordId, laterality: 'od' });
-    expect((await hw.post(`/api/patients/${walkIn.id}/link-account`).send({ email: 'a@test.local' })).status).toBe(409);
+    expect((await hw.post(`/api/patients/${walkIn.id}/link-account`).send({ code: await linkCode(a.agent) })).status).toBe(409);
+    // Linking by email is gone.
+    expect((await hw.post(`/api/patients/${a.recordId}/link-account`).send({ email: 'a@test.local' })).status).toBe(400);
   });
 
   it('patients cannot link or reassign', async () => {
     const pt = await registeredPatient('self@test.local');
-    expect((await pt.agent.post(`/api/patients/${pt.recordId}/link-account`).send({ email: 'self@test.local' })).status).toBe(403);
+    const code = await linkCode(pt.agent);
+    expect((await pt.agent.post(`/api/patients/${pt.recordId}/link-account`).send({ code })).status).toBe(403);
     expect((await pt.agent.post(`/api/patients/${pt.recordId}/reassign-email`).send({ email: 'x@test.local' })).status).toBe(403);
   });
 
@@ -128,10 +140,82 @@ describe('in-person account linking', () => {
   });
 });
 
+describe('link codes', () => {
+  it('formats the code as XXXX-XXXX without look-alike letters, valid for 15 minutes', async () => {
+    const pt = await registeredPatient('fmt@test.local');
+    const res = await pt.agent.post('/api/patients/me/link-code');
+    expect(res.body.code).toMatch(/^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/);
+    expect(res.body.ttlMinutes).toBe(15);
+    const minutes = (new Date(res.body.expiresAt).getTime() - Date.now()) / 60_000;
+    expect(minutes).toBeGreaterThan(14);
+    expect(minutes).toBeLessThanOrEqual(15);
+  });
+
+  it('accepts lower case, spaces and look-alike letters when typed', async () => {
+    const pt = await registeredPatient('typed@test.local');
+    const code = await linkCode(pt.agent);
+    const typed = ` ${code.toLowerCase().replace('-', ' ').replace(/0/g, 'o').replace(/1/g, 'l')} `;
+    expect((await hw.post(`/api/patients/${pt.recordId}/link-account`).send({ code: typed })).status).toBe(200);
+  });
+
+  it('works once', async () => {
+    const pt = await registeredPatient('once@test.local');
+    const code = await linkCode(pt.agent);
+    expect((await hw.post(`/api/patients/${pt.recordId}/link-account`).send({ code })).status).toBe(200);
+    const again = await hw.post(`/api/patients/${pt.recordId}/link-account`).send({ code });
+    expect(again.status).toBe(400);
+    expect(again.body.error.code).toBe('LINK_CODE_INVALID');
+  });
+
+  it('expires', async () => {
+    const pt = await registeredPatient('late@test.local');
+    const code = await linkCode(pt.agent);
+    ctx.db.prepare(`UPDATE link_codes SET expires_at = ?`).run(new Date(Date.now() - 1000).toISOString());
+    const res = await hw.post(`/api/patients/${pt.recordId}/link-account`).send({ code });
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe('LINK_CODE_INVALID');
+  });
+
+  it('a new code replaces the previous one', async () => {
+    const pt = await registeredPatient('again@test.local');
+    const first = await linkCode(pt.agent);
+    const second = await linkCode(pt.agent);
+    expect((await hw.post(`/api/patients/${pt.recordId}/link-account`).send({ code: first })).status).toBe(400);
+    expect((await hw.post(`/api/patients/${pt.recordId}/link-account`).send({ code: second })).status).toBe(200);
+  });
+
+  it('only patients can get a code; only the hash is stored and the code is never logged', async () => {
+    expect((await hw.post('/api/patients/me/link-code')).status).toBe(403);
+    expect((await request(ctx.app).post('/api/patients/me/link-code')).status).toBe(401);
+    const pt = await registeredPatient('hash@test.local');
+    const code = await linkCode(pt.agent);
+    await hw.post(`/api/patients/${pt.recordId}/link-account`).send({ code });
+    const raw = code.replace('-', '');
+    const stored = ctx.db.prepare(`SELECT code_hash FROM link_codes`).all() as { code_hash: string }[];
+    expect(stored).toHaveLength(1);
+    expect(stored[0].code_hash).toMatch(/^[0-9a-f]{64}$/);
+    const logs = JSON.stringify(ctx.db.prepare(`SELECT action, details FROM audit_logs`).all());
+    expect(logs).toContain('patient.link_code_issued');
+    expect(logs).not.toContain(raw);
+    expect(logs).not.toContain(code);
+  });
+
+  it('limits wrong guesses per staff member', async () => {
+    const pt = await registeredPatient('guess@test.local');
+    const code = await linkCode(pt.agent);
+    for (let i = 0; i < 10; i++) {
+      expect((await hw.post(`/api/patients/${pt.recordId}/link-account`).send({ code: 'AAAA-AAAA' })).status).toBe(400);
+    }
+    const blocked = await hw.post(`/api/patients/${pt.recordId}/link-account`).send({ code });
+    expect(blocked.status).toBe(429);
+    expect(blocked.body.error.code).toBe('TOO_MANY_ATTEMPTS');
+  });
+});
+
 describe('email reassignment (staff, after an ID check)', () => {
   it('moves the account to the new address, signs it out everywhere and requires the new address to be confirmed', async () => {
     const pt = await registeredPatient('old@test.local');
-    await hw.post(`/api/patients/${pt.recordId}/link-account`).send({ email: 'old@test.local' });
+    await hw.post(`/api/patients/${pt.recordId}/link-account`).send({ code: await linkCode(pt.agent) });
 
     const res = await hw.post(`/api/patients/${pt.recordId}/reassign-email`).send({ email: 'new@test.local' });
     expect(res.status).toBe(200);

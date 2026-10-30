@@ -80,6 +80,13 @@ every site had reliable internet, which rural RHUs don't.
   type it on the Pi after checking ID. The Pi records the link and the cloud account id, and pushes
   the confirmation. The Pi never needs a list of all online accounts. The existing patient-sheet
   pairing token covers the reverse direction (printed QR → claim results online).
+  *Implemented on the Pi (step 7):* `POST /api/patients/me/link-code` (patient) returns an 8-character
+  code `XXXX-XXXX` (no I/L/O/U; typed input is normalised), 15-minute lifetime, single use, a new
+  code replaces the old one, only a SHA-256 hash is stored (migration 012), the code is never logged.
+  Staff send `{ code }` to `POST /api/patients/:uuid/link-account`; invalid/expired/used codes get one
+  generic error and each staff member gets 10 wrong tries per 15 minutes. Linking by email is removed.
+  Until the portal server exists, codes are issued by the Pi itself; when it does, issuance moves to
+  the server and the Pi redeems codes it receives through sync.
 
 ### A.4 Sync and conflict handling
 
