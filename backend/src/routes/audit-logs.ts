@@ -32,6 +32,8 @@ const ACTION_LABELS: Record<string, string> = {
   'screening.started': 'Diagnostic Eye Scan',
   'screening.completed': 'Screening Completed',
   'screening.released': 'Results Released',
+  'patient.account_linked': 'Account Linked',
+  'patient.email_reassigned': 'Email Reassigned',
   'screening.cancelled': 'Screening Cancelled',
   'ai.inference_completed': 'AI Inference',
   'report.generated': 'Screening Report Generated',

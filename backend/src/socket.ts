@@ -3,6 +3,7 @@ import { Server as SocketServer } from 'socket.io';
 import type Database from 'better-sqlite3-multiple-ciphers';
 import type { AppConfig } from './config.js';
 import { findUserById } from './db/index.js';
+import { isAccountLinked } from './services/accountLinking.js';
 import { verifyToken } from './lib/jwt.js';
 import { AUTH_COOKIE } from './middleware/auth.js';
 import { setSocketServer } from './socket/events.js';
@@ -78,6 +79,11 @@ export function attachSocket(server: HttpServer, db: Database.Database, config: 
         // only follow a screening once its results have been released.
         if (screening.status !== 'released') {
           respond({ ok: false, reason: 'not_released' });
+          return;
+        }
+        // ...and only once staff have linked the account in person.
+        if (!isAccountLinked(db, { id: socket.data.userId, role: socket.data.role })) {
+          respond({ ok: false, reason: 'account_not_linked' });
           return;
         }
       }

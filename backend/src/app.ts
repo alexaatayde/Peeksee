@@ -83,7 +83,7 @@ export function createApp(deps: AppDeps): express.Express {
   app.use('/api/auth', createAuthRouter(db, config, audit, email));
   app.use('/api/camera', createCameraRouter(db, config, camera, audit));
   app.use('/api/gpio', createGpioRouter(db, config, gpio, audit));
-  app.use('/api/patients', createPatientsRouter(db, config, audit));
+  app.use('/api/patients', createPatientsRouter(db, config, audit, email));
   app.use('/api/screenings', createScreeningsRouter(db, config, camera, gpio, imageProcessing, inference, printer, audit));
   app.use('/api/print', createPrintRouter(db, config, printer));
   app.use('/api/users', createUsersRouter(db, config, audit));

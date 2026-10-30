@@ -139,7 +139,7 @@ describe('patients', () => {
       const p1 = await admin.post('/api/patients').send(validPatient);
       const p2 = await admin.post('/api/patients').send({ ...validPatient, email: 'other@test.local' });
       await insertActiveUser(ctx.db, 'patient', 'pt@test.local');
-      ctx.db.prepare(`UPDATE patients SET user_id = (SELECT id FROM users WHERE email='pt@test.local') WHERE id = ?`).run(
+      ctx.db.prepare(`UPDATE patients SET user_id = (SELECT id FROM users WHERE email='pt@test.local'), verified_at = datetime('now') WHERE id = ?`).run(
         p1.body.patient.id,
       );
       const patient = request.agent(ctx.app);

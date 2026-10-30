@@ -231,7 +231,7 @@ describe('portal authentication', () => {
       const verified = created; // the Patient ID is assigned at registration
       const patientRecord = verified.body.patient as { id: number };
       ctx.db
-        .prepare(`UPDATE patients SET user_id = (SELECT id FROM users WHERE email = 'patient@test.local') WHERE id = ?`)
+        .prepare(`UPDATE patients SET user_id = (SELECT id FROM users WHERE email = 'patient@test.local'), verified_at = datetime('now') WHERE id = ?`)
         .run(patientRecord.id);
 
       const patient = await agentFor('patient', 'patient');

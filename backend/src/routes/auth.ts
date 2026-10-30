@@ -141,7 +141,7 @@ export function deliveryMessage(delivery: EmailDelivery): string {
 /** Builds the verification link, enqueues the mail through the outbox and
  *  attempts immediate delivery. The raw token only ever appears inside the
  *  email body/outbox row — it is never logged or returned to the client. */
-async function sendVerificationEmail(
+export async function sendVerificationEmail(
   db: Database.Database,
   config: AppConfig,
   emailService: EmailService,

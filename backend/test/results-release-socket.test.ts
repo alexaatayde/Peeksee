@@ -27,7 +27,7 @@ describe('live screening room: patients only after release', () => {
     const hw = request.agent(ctx.app);
     await hw.post('/api/auth/login').send({ email: 'hw@test.local', password: 'password-123' });
     const created = await hw.post('/api/patients').send({ fullName: 'Socket Patient', dob: '1960-01-01', gender: 'female' });
-    ctx.db.prepare(`UPDATE patients SET user_id = ? WHERE id = ?`).run(ptUser, created.body.patient.id);
+    ctx.db.prepare(`UPDATE patients SET user_id = ?, verified_at = datetime('now') WHERE id = ?`).run(ptUser, created.body.patient.id);
     const id = (await hw.post('/api/screenings').send({ patientId: created.body.patient.id, laterality: 'od' })).body.screening.id;
 
     const socket = await connect(ctx.port, await loginCookie(ctx.app, 'pt@test.local', 'password-123'));
