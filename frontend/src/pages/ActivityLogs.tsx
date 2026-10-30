@@ -42,6 +42,8 @@ const DOT_COLORS: Record<string, string> = {
   'Diagnostic Eye Scan': 'bg-purple-500',
   'Screening Completed': 'bg-purple-500',
   'Results Released': 'bg-emerald-500',
+  'Account Linked': 'bg-sky-500',
+  'Email Reassigned': 'bg-amber-500',
   'Screening Cancelled': 'bg-amber-500',
   'AI Inference': 'bg-purple-500',
   'Screening Report Generated': 'bg-teal-500',
@@ -140,6 +142,10 @@ function describe(row: LogRow): string {
       return 'Screening session finished — results awaiting review';
     case 'screening.released':
       return 'Results released to the patient';
+    case 'patient.account_linked':
+      return `Online account ${String(d.email ?? '')} linked after an ID check`;
+    case 'patient.email_reassigned':
+      return `Account email changed from ${String(d.from ?? '')} to ${String(d.to ?? '')} after an ID check`;
     case 'screening.cancelled':
       return 'Screening session cancelled';
   }

@@ -20,6 +20,10 @@ import { screeningsForViewer } from '../services/resultRelease.js';
 import { emitPatientUpdated } from '../socket/patientEvents.js';
 import { ApiError, Errors } from '../lib/ApiError.js';
 import { findUserById } from '../db/index.js';
+import { accountSummary, linkAccount, reassignAccountEmail } from '../services/accountLinking.js';
+import type { EmailService } from '../services/emailService.js';
+import { asyncHandler } from '../middleware/error.js';
+import { sendVerificationEmail } from './auth.js';
 
 const patientInputSchema = z.object({
   fullName: z.string().min(2, 'Enter the full name').max(120),
@@ -50,6 +54,8 @@ export function emailVerificationFor(
   return { linked: true, verified: user.email_verified === 1, verifiedAt: user.email_verified_at };
 }
 
+const accountEmailSchema = z.object({ email: z.string().trim().email('Enter a valid email address').max(254) });
+
 const listQuerySchema = z.object({
   q: z.string().max(120).optional(),
   status: z.enum(['pending', 'verified', 'active', 'archived']).optional(),
@@ -62,7 +68,12 @@ const PATIENT_WRITE_ROLES = ['superadmin', 'admin', 'healthworker'];
 const PATIENT_DELETE_ROLES = ['superadmin', 'admin'];
 const EMAIL_OVERRIDE_ROLES = ['superadmin', 'admin'];
 
-export function createPatientsRouter(db: Database.Database, config: AppConfig, audit: AuditService): Router {
+export function createPatientsRouter(
+  db: Database.Database,
+  config: AppConfig,
+  audit: AuditService,
+  emailService?: EmailService,
+): Router {
   const router = Router();
   const { requireAuth, requireRole, requirePortal } = createAuthMiddleware(db, config);
   // Write/delete are an operator route group: role checks first
@@ -122,10 +133,17 @@ export function createPatientsRouter(db: Database.Database, config: AppConfig, a
     const screenings = patientIdNotIssued(db, req.user!)
       ? []
       : screeningsForViewer(
+          db,
           db.prepare(`SELECT * FROM screenings WHERE patient_id = ? ORDER BY created_at DESC`).all(id) as { status: string }[],
           req.user!,
         );
-    res.json({ patient, screenings, emailVerification: emailVerificationFor(db, patient) });
+    res.json({
+      patient,
+      screenings,
+      emailVerification: emailVerificationFor(db, patient),
+      // In-person account link (staff only): is the online account confirmed for this record?
+      ...(req.user!.role === 'patient' ? {} : { account: accountSummary(db, patient) }),
+    });
   });
 
   /** Screening history for a patient. */
@@ -139,6 +157,7 @@ export function createPatientsRouter(db: Database.Database, config: AppConfig, a
     // Unreleased screenings stay listed ("Pending Results") but carry no
     // results for patient viewers.
     const screenings = screeningsForViewer(
+      db,
       db.prepare(`SELECT * FROM screenings WHERE patient_id = ? ORDER BY created_at DESC`).all(id) as { status: string }[],
       req.user!,
     );
@@ -221,6 +240,40 @@ export function createPatientsRouter(db: Database.Database, config: AppConfig, a
     const patient = assertCanViewPatient(db, Number(req.params.id), req.user!);
     res.json({ age: ageOf(patient.dob) });
   });
+
+  /**
+   * In-person account linking (staff, after checking the patient's ID at the
+   * screening): ties the online account with this email to this record and
+   * marks the identity confirmed. Only linked accounts see released results.
+   */
+  router.post('/:id/link-account', ...writeRoles, validate(accountEmailSchema), (req, res) => {
+    const { email } = req.body as z.infer<typeof accountEmailSchema>;
+    const patient = linkAccount(db, audit, Number(req.params.id), email, req.user!.id);
+    emitPatientUpdated(db, patient.id, { reason: 'account_linked' });
+    res.json({ patient, account: accountSummary(db, patient) });
+  });
+
+  /**
+   * Reassign the linked account to a new email (staff, after an ID check):
+   * logged in Activity Logs, signs the account out everywhere, and the new
+   * address must be confirmed (a verification email is queued) before the
+   * next sign-in.
+   */
+  router.post(
+    '/:id/reassign-email',
+    ...writeRoles,
+    validate(accountEmailSchema),
+    asyncHandler(async (req, res) => {
+      const { email } = req.body as z.infer<typeof accountEmailSchema>;
+      const result = reassignAccountEmail(db, audit, Number(req.params.id), email, req.user!.id);
+      let delivery: string | undefined;
+      if (emailService) {
+        const origin = `${req.protocol}://${req.get('host')}`;
+        delivery = (await sendVerificationEmail(db, config, emailService, audit, { id: result.userId, email }, origin)).delivery;
+      }
+      res.json({ patient: result.patient, account: accountSummary(db, result.patient), email: { delivery } });
+    }),
+  );
 
   return router;
 }

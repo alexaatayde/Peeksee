@@ -85,8 +85,14 @@ export async function listReports(patient: Patient): Promise<ReportSummary[]> {
     visible.map(async (s) => {
       let ready = false;
       if (s.status === 'released') {
-        const { reports } = await get<{ reports: ReportInfo[] }>(`/api/screenings/${s.id}/reports`);
-        ready = hasPatientReport(reports);
+        try {
+          const { reports } = await get<{ reports: ReportInfo[] }>(`/api/screenings/${s.id}/reports`);
+          ready = hasPatientReport(reports);
+        } catch (err) {
+          // Released, but the account is not linked in person yet
+          // (ACCOUNT_NOT_LINKED): list it as pending, not as an error.
+          if (!(err instanceof ApiError && err.status === 403)) throw err;
+        }
       }
       return {
         screeningId: s.id,

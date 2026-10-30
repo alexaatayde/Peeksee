@@ -1,6 +1,7 @@
 import type Database from 'better-sqlite3-multiple-ciphers';
 import { ApiError, Errors } from '../lib/ApiError.js';
 import { patientIdNotIssued, PATIENT_ID_PENDING_MESSAGE } from './patientService.js';
+import { assertAccountLinked, isAccountLinked } from './accountLinking.js';
 
 /**
  * Result release (migration 009). A finished screening is 'pending_review'
@@ -27,7 +28,8 @@ interface ScreeningLike {
 }
 
 /**
- * Patient role only: own screening, Patient ID assigned, results released.
+ * Patient role only: own screening, Patient ID assigned, account linked in
+ * person by staff (identity confirmed), results released.
  * Operators pass through unchanged.
  */
 export function assertPatientMaySeeResults(db: Database.Database, screening: ScreeningLike, viewer: Viewer): void {
@@ -37,6 +39,7 @@ export function assertPatientMaySeeResults(db: Database.Database, screening: Scr
   if (patientIdNotIssued(db, viewer)) {
     throw new ApiError(403, 'PATIENT_ID_PENDING', PATIENT_ID_PENDING_MESSAGE);
   }
+  assertAccountLinked(db, viewer);
   if (screening.status !== 'released') {
     throw new ApiError(403, 'RESULTS_NOT_RELEASED', RESULTS_NOT_RELEASED_MESSAGE);
   }
@@ -45,12 +48,14 @@ export function assertPatientMaySeeResults(db: Database.Database, screening: Scr
 /**
  * Screening rows as a patient may see them in lists: unreleased screenings
  * stay listed (the portal shows them as "Pending Results") but carry no
- * result fields. Operators get the rows unchanged.
+ * result fields; an account not yet linked in person sees no results at
+ * all. Operators get the rows unchanged.
  */
-export function screeningsForViewer<T extends { status: string }>(rows: T[], viewer: Viewer): T[] {
+export function screeningsForViewer<T extends { status: string }>(db: Database.Database, rows: T[], viewer: Viewer): T[] {
   if (viewer.role !== 'patient') return rows;
+  const linked = isAccountLinked(db, viewer);
   return rows.map((row) =>
-    row.status === 'released'
+    linked && row.status === 'released'
       ? row
       : { ...row, classification: null, confidence: null, findings_json: null, remarks: null, report_pdf_path: null },
   );

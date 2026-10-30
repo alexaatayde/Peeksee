@@ -75,7 +75,8 @@ COOKIE_SECURE=true
 # The address phones and tablets use; goes into verification-email links.
 APP_BASE_URL=https://peeksee.lan
 # Email relay: optional, all five or none. Without it (or offline) emails are
-# queued and sent once SMTP is reachable; registration and sign-in still work.
+# queued and sent once SMTP is reachable. Staff work offline; patients sign in
+# (online portal) after confirming their email.
 SMTP_HOST=<smtp host>
 SMTP_PORT=587
 SMTP_USER=<smtp user>

@@ -68,7 +68,7 @@ describe('socket.io rooms and authorization', () => {
     // A patient linked to this screening may join once its results are released.
     await insertActiveUser(ctx.db, 'patient', 'pt@test.local');
     ctx.db
-      .prepare(`UPDATE patients SET user_id = (SELECT id FROM users WHERE email = 'pt@test.local') WHERE id = ?`)
+      .prepare(`UPDATE patients SET user_id = (SELECT id FROM users WHERE email = 'pt@test.local'), verified_at = datetime('now') WHERE id = ?`)
       .run(patient.id);
     const ptCookie = await loginCookie(ctx.app, 'pt@test.local', 'password-123');
     const ptSocket = await connect(ctx.port, ptCookie);
@@ -141,7 +141,7 @@ describe('socket.io rooms and authorization', () => {
     const { ctx, admin, patient } = state;
     await insertActiveUser(ctx.db, 'patient', 'pt3@test.local');
     ctx.db
-      .prepare(`UPDATE patients SET user_id = (SELECT id FROM users WHERE email = 'pt3@test.local') WHERE id = ?`)
+      .prepare(`UPDATE patients SET user_id = (SELECT id FROM users WHERE email = 'pt3@test.local'), verified_at = datetime('now') WHERE id = ?`)
       .run(patient.id);
 
     const ptCookie = await loginCookie(ctx.app, 'pt3@test.local', 'password-123');

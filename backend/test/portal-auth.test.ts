@@ -120,7 +120,7 @@ describe('portal authentication', () => {
     };
 
     for (const portal of ['admin', 'healthworker', 'patient']) {
-      it(`${portal} portal sign-up always creates a ${portalRoles[portal]} account (tampered body ignored)`, async () => {
+      it(`${portal} portal sign-up always creates a pending ${portalRoles[portal]} account (tampered body ignored)`, async () => {
         const res = await request(ctx.app)
           .post(`/api/auth/${portal}/signup`)
           .send({
@@ -136,8 +136,7 @@ describe('portal authentication', () => {
           status: string;
         };
         expect(user.role).toBe(portalRoles[portal]);
-        // Staff requests wait for approval; patients are active at once (offline units).
-        expect(user.status).toBe(portal === 'patient' ? 'active' : 'pending');
+        expect(user.status).toBe('pending'); // approval flows unchanged
       });
     }
   });
@@ -232,7 +231,7 @@ describe('portal authentication', () => {
       const verified = created; // the Patient ID is assigned at registration
       const patientRecord = verified.body.patient as { id: number };
       ctx.db
-        .prepare(`UPDATE patients SET user_id = (SELECT id FROM users WHERE email = 'patient@test.local') WHERE id = ?`)
+        .prepare(`UPDATE patients SET user_id = (SELECT id FROM users WHERE email = 'patient@test.local'), verified_at = datetime('now') WHERE id = ?`)
         .run(patientRecord.id);
 
       const patient = await agentFor('patient', 'patient');

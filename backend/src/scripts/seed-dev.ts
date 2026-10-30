@@ -129,7 +129,8 @@ async function main(): Promise<void> {
         db.prepare(`UPDATE users SET patient_id = ? WHERE id = ?`).run(p2.id, patientUser.id);
         db.prepare(
           `UPDATE patients
-           SET user_id = ?, email = ?, phone = ?, address = ?, updated_at = datetime('now')
+           SET user_id = ?, email = ?, phone = ?, address = ?, verified_at = COALESCE(verified_at, datetime('now')),
+               updated_at = datetime('now')
            WHERE id = ?`,
         ).run(patientUser.id, patientEmail, '0917 555 0101', '123 Maple Street, Lipa City', p2.id);
         // Screening-free history: the self-registration snapshot the portal
