@@ -4,6 +4,8 @@ import type { AuditService } from './auditService.js';
 
 export interface PatientRow {
   id: number;
+  /** Public identity (migration 010): the only patient id used outside this server. */
+  uuid: string;
   patient_code: string | null;
   user_id: number | null;
   full_name: string;

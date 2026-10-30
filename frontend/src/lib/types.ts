@@ -1,5 +1,8 @@
+/** A patient's public identity (UUID). The server's integer key never reaches the client. */
+export type PatientUuid = string;
+
 export interface Patient {
-  id: number;
+  id: PatientUuid;
   patient_code: string | null;
   user_id: number | null;
   full_name: string;
@@ -38,7 +41,7 @@ export interface PatientListResponse {
 export interface Screening {
   id: number;
   screening_code: string;
-  patient_id: number;
+  patient_id: PatientUuid;
   operator_id: number;
   laterality: 'od' | 'os' | 'unspecified';
   // Finished sessions wait in pending_review until staff release the results.
@@ -188,7 +191,7 @@ export interface DashboardScreening {
   laterality: string;
   createdAt: string;
   completedAt: string | null;
-  patientId: number;
+  patientId: PatientUuid;
   patientCode: string | null;
   patientName: string;
 }
@@ -239,7 +242,7 @@ export type AppointmentStatus = 'pending' | 'confirmed' | 'completed' | 'decline
 /** Row of `GET /api/appointments` (docs/architecture.md §4). */
 export interface AppointmentRow {
   id: number;
-  patientId: number;
+  patientId: PatientUuid;
   patientCode: string | null;
   patientName: string;
   scheduledAt: string;

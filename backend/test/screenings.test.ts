@@ -136,7 +136,7 @@ describe('screenings', () => {
     const patientB = created.body.patient as { id: number };
 
     await insertActiveUser(ctx.db, 'patient', 'pt@test.local');
-    ctx.db.prepare(`UPDATE patients SET user_id = (SELECT id FROM users WHERE email='pt@test.local'), verified_at = datetime('now') WHERE id = ?`).run(
+    ctx.db.prepare(`UPDATE patients SET user_id = (SELECT id FROM users WHERE email='pt@test.local'), verified_at = datetime('now') WHERE uuid = ?`).run(
       patientA.id,
     );
     const patient = request.agent(ctx.app);

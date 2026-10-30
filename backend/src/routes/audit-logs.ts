@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import type Database from 'better-sqlite3-multiple-ciphers';
+import { patientUuidOf } from '../lib/publicIds.js';
 import type { AppConfig } from '../config.js';
 import { createAuthMiddleware } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
@@ -72,6 +73,22 @@ const FROM_SQL = `audit_logs a
     WHEN json_valid(a.details) THEN json_extract(a.details, '$.patientId')
   END`;
 
+/** Patient references leave this server as UUIDs only (lib/publicIds). */
+const PATIENT_DETAIL_KEYS = ['patientId', 'retiredRecordId', 'previousPatientId'];
+
+function publicEntityId(db: Database.Database, entityType: string | null, entityId: number | null): number | string | null {
+  return entityType === 'patient' ? patientUuidOf(db, entityId) : entityId;
+}
+
+function publicDetails(db: Database.Database, raw: string | null): Record<string, unknown> | null {
+  if (!raw) return null;
+  const details = JSON.parse(raw) as Record<string, unknown>;
+  for (const key of PATIENT_DETAIL_KEYS) {
+    if (typeof details[key] === 'number') details[key] = patientUuidOf(db, details[key] as number);
+  }
+  return details;
+}
+
 function buildWhere(query: { q?: string; range?: string }): { sql: string; args: unknown[] } {
   const where: string[] = ['1=1'];
   const args: unknown[] = [];
@@ -104,7 +121,7 @@ export function createAuditLogsRouter(
       .prepare(
         `SELECT a.id, a.action, a.entity_type, a.entity_id, a.details, a.created_at,
                 u.full_name AS actor_name, u.role AS actor_role,
-                p.id AS patient_id, p.full_name AS patient_name, p.patient_code
+                p.uuid AS patient_uuid, p.full_name AS patient_name, p.patient_code
          FROM ${FROM_SQL}
          WHERE ${where.sql}
          ORDER BY ${SORT_SQL[query.sort]}
@@ -119,7 +136,7 @@ export function createAuditLogsRouter(
       created_at: string;
       actor_name: string | null;
       actor_role: string | null;
-      patient_id: number | null;
+      patient_uuid: string | null;
       patient_name: string | null;
       patient_code: string | null;
     }[];
@@ -131,10 +148,10 @@ export function createAuditLogsRouter(
         label: ACTION_LABELS[row.action] ?? row.action,
         actor: row.actor_name ?? 'System',
         actorRole: row.actor_role,
-        patient: row.patient_id !== null ? { id: row.patient_id, name: row.patient_name, code: row.patient_code } : null,
+        patient: row.patient_uuid !== null ? { id: row.patient_uuid, name: row.patient_name, code: row.patient_code } : null,
         entityType: row.entity_type,
-        entityId: row.entity_id,
-        details: row.details ? (JSON.parse(row.details) as Record<string, unknown>) : null,
+        entityId: publicEntityId(db, row.entity_type, row.entity_id),
+        details: publicDetails(db, row.details),
         createdAt: row.created_at,
       })),
       total,
@@ -172,8 +189,8 @@ export function createAuditLogsRouter(
           row.action,
           row.actor_name ?? 'System',
           row.entity_type ?? '',
-          String(row.entity_id ?? ''),
-          row.details ?? '',
+          String(publicEntityId(db, row.entity_type, row.entity_id) ?? ''),
+          row.details ? JSON.stringify(publicDetails(db, row.details)) : '',
         ]
           .map((cell) => esc(String(cell)))
           .join(','),

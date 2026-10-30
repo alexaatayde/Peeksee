@@ -174,7 +174,7 @@ describe('patient portal', () => {
 
 describe('appointment cancel rule (mock API)', () => {
   const patient: Patient = {
-    recordId: 42,
+    recordId: '42424242-0000-4000-8000-000000000042',
     id: 'P042',
     fullName: 'Tony Stark',
     dob: '1970-05-29',

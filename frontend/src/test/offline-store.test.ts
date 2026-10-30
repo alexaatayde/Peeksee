@@ -13,9 +13,11 @@ import {
 } from '../lib/offline/store';
 import type { Patient } from '../lib/types';
 
+const P7 = '7a7a7a7a-0000-4000-8000-000000000007';
+
 const PATIENT: Patient = {
-  id: 7,
-  patient_code: 'P007',
+  id: P7,
+  patient_code: 'PK01-P0007',
   user_id: null,
   full_name: 'Cached Patient',
   dob: '1950-01-01',
@@ -60,12 +62,12 @@ describe('offline store', () => {
     await queueWrite({
       clientUuid: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeee0002',
       op: 'patient_update',
-      data: { id: 7, fullName: 'Updated Name' },
+      data: { id: P7, fullName: 'Updated Name' },
       updatedAt: new Date().toISOString(),
       createdAt: Date.now(),
     });
     expect((await pendingCreateWrites()).length).toBe(1);
-    expect((await pendingWritesFor(7)).length).toBe(1);
+    expect((await pendingWritesFor(P7)).length).toBe(1);
     const all = await pendingWrites();
     expect(all.length).toBe(2);
     await removeWrite('aaaaaaaa-bbbb-cccc-dddd-eeeeeeee0001');
@@ -81,14 +83,14 @@ describe('offline store', () => {
     });
     const record = await new Promise<{ encrypted: string }>((resolve, reject) => {
       const tx = db.transaction('recentPatients', 'readonly');
-      const get = tx.objectStore('recentPatients').get(7);
+      const get = tx.objectStore('recentPatients').get(P7);
       get.onsuccess = () => resolve(get.result as { encrypted: string });
       get.onerror = () => reject(get.error);
     });
     db.close();
     expect(JSON.stringify(record)).not.toContain('Cached Patient');
     // The API-level read decrypts it back.
-    expect((await cachedPatient(7))?.full_name).toBe('Cached Patient');
+    expect((await cachedPatient(P7))?.full_name).toBe('Cached Patient');
   });
 
   it('wipes everything on logout — no patient data remains', async () => {
@@ -102,7 +104,7 @@ describe('offline store', () => {
     await cachePatient(PATIENT);
     await wipeOfflineState();
     expect((await pendingWrites()).length).toBe(0);
-    expect(await cachedPatient(7)).toBeNull();
+    expect(await cachedPatient(P7)).toBeNull();
     // Raw IndexedDB check: stores exist but are empty.
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
       const request = indexedDB.open('peeksee-offline');

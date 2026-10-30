@@ -26,9 +26,11 @@ import { assertMayDistributeReport, assertPatientMaySeeResults, ENDED_STATUSES }
 import { emitScreeningEvent, emitUserEvent } from '../socket/events.js';
 import { ApiError, Errors } from '../lib/ApiError.js';
 import { createFileVault, type FileVault } from '../lib/fileVault.js';
+import { patientIdFromPublic, publicPatient, withPatientUuid } from '../lib/publicIds.js';
+import type { PatientRow } from '../services/patientService.js';
 
 const createSchema = z.object({
-  patientId: z.number().int().positive(),
+  patientId: z.string().uuid('patientId must be the patient UUID'),
   laterality: z.enum(['od', 'os', 'unspecified']).default('unspecified'),
   /** Operator time spent on patient-ID entry before starting (ms). */
   patientIdEntryMs: z.number().int().min(0).max(600_000).optional(),
@@ -127,8 +129,10 @@ export function createScreeningsRouter(
   /** Session start: select patient, confirm, choose eye → screenings row + timer. */
   router.post('/', ...write, validate(createSchema), (req, res) => {
     const body = req.body as z.infer<typeof createSchema>;
-    const patient = db.prepare(`SELECT * FROM patients WHERE id = ? AND deleted_at IS NULL`).get(body.patientId) as
-      | { id: number; status: string; full_name: string }
+    const patient = db
+      .prepare(`SELECT * FROM patients WHERE id = ? AND deleted_at IS NULL`)
+      .get(patientIdFromPublic(db, body.patientId)) as
+      | PatientRow
       | undefined;
     if (!patient) throw Errors.notFound('Patient');
     if (patient.status === 'archived') throw Errors.conflict('Archived patients cannot be screened');
@@ -150,8 +154,8 @@ export function createScreeningsRouter(
       entityId: id,
       details: { patientId: patient.id, laterality: body.laterality },
     });
-    emitScreeningEvent(id, 'screening:started', { laterality: body.laterality, patientId: patient.id });
-    res.status(201).json({ screening: getScreening(db, id), patient });
+    emitScreeningEvent(id, 'screening:started', { laterality: body.laterality, patientId: patient.uuid });
+    res.status(201).json({ screening: withPatientUuid(db, getScreening(db, id)), patient: publicPatient(patient) });
   });
 
   /** Patient Reports index: one row per screening (cancelled excluded), with
@@ -192,7 +196,7 @@ export function createScreeningsRouter(
       .prepare(
         `SELECT s.id, s.status, s.laterality, s.classification, s.created_at AS createdAt,
                 s.started_at AS startedAt, s.completed_at AS completedAt,
-                p.id AS patientId, p.patient_code AS patientCode, p.full_name AS patientName
+                p.uuid AS patientId, p.patient_code AS patientCode, p.full_name AS patientName
          ${base}${statusClause}
          ORDER BY ${orderBy} LIMIT ? OFFSET ?`,
       )
@@ -247,7 +251,14 @@ export function createScreeningsRouter(
       .all(screening.id);
     const patient = db.prepare(`SELECT * FROM patients WHERE id = ?`).get(screening.patient_id);
     const reports = listReports(db, screening.id);
-    res.json({ screening, images, aiResults, reports, patient, firstCaptureAt: firstCaptureAt(screening.id) });
+    res.json({
+      screening: withPatientUuid(db, screening),
+      images,
+      aiResults,
+      reports,
+      patient: patient ? publicPatient(patient as PatientRow) : null,
+      firstCaptureAt: firstCaptureAt(screening.id),
+    });
   });
 
   /**
@@ -495,7 +506,7 @@ export function createScreeningsRouter(
     ).run(JSON.stringify(timings), screening.id);
     audit.log({ actorId: req.user!.id, action: 'screening.completed', entityType: 'screening', entityId: screening.id });
     emitScreeningEvent(screening.id, 'screening:completed', { status: 'pending_review' });
-    res.json({ screening: getScreening(db, screening.id) });
+    res.json({ screening: withPatientUuid(db, getScreening(db, screening.id)) });
   });
 
   router.post('/:id/cancel', ...write, (req, res) => {
@@ -511,7 +522,7 @@ export function createScreeningsRouter(
     audit.log({ actorId: req.user!.id, action: 'screening.cancelled', entityType: 'screening', entityId: screening.id });
     // Stale open tabs learn the session ended.
     emitScreeningEvent(screening.id, 'screening:stale', { reason: 'cancelled' });
-    res.json({ screening: getScreening(db, screening.id) });
+    res.json({ screening: withPatientUuid(db, getScreening(db, screening.id)) });
   });
 
   /**
@@ -550,7 +561,7 @@ export function createScreeningsRouter(
       | { user_id: number | null }
       | undefined;
     if (owner?.user_id) emitUserEvent(owner.user_id, 'screening:released', { screeningId: screening.id });
-    res.json({ screening: released });
+    res.json({ screening: withPatientUuid(db, released) });
   });
 
   router.get('/:id/timings', requireAuth, (req, res) => {

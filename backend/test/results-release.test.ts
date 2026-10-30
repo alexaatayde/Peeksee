@@ -27,7 +27,7 @@ describe('results release workflow', () => {
 
     const created = await hw.post('/api/patients').send({ fullName: 'Release Patient', dob: '1950-05-05', gender: 'female' });
     patientId = created.body.patient.id;
-    ctx.db.prepare(`UPDATE patients SET user_id = ?, verified_at = datetime('now') WHERE id = ?`).run(ptUserId, patientId);
+    ctx.db.prepare(`UPDATE patients SET user_id = ?, verified_at = datetime('now') WHERE uuid = ?`).run(ptUserId, patientId);
 
     patient = request.agent(ctx.app);
     const login = await patient.post('/api/auth/patient/login').send({ email: 'pt@test.local', password: 'password-123' });

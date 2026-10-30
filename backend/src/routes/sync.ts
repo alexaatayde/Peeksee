@@ -5,6 +5,8 @@ import type { AppConfig } from '../config.js';
 import { createAuthMiddleware } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
 import type { AuditService } from '../services/auditService.js';
+import { patientUuidOf, publicPatient } from '../lib/publicIds.js';
+import type { PatientRow } from '../services/patientService.js';
 
 /**
  * Offline sync (Increment 4): applies queued client writes idempotently.
@@ -17,7 +19,8 @@ import type { AuditService } from '../services/auditService.js';
  */
 
 const patientDataSchema = z.object({
-  id: z.number().int().positive().optional(),
+  // The patient's public UUID (integers are internal and never accepted).
+  id: z.string().uuid().optional(),
   fullName: z.string().min(2).max(120).optional(),
   dob: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   gender: z.enum(['male', 'female', 'other', 'unspecified']).optional(),
@@ -67,8 +70,8 @@ export function createSyncRouter(
         `SELECT * FROM patients WHERE deleted_at IS NULL
          ORDER BY updated_at DESC, id DESC LIMIT 200`,
       )
-      .all();
-    res.json({ results, patients });
+      .all() as PatientRow[];
+    res.json({ results, patients: patients.map((p) => publicPatient(p)) });
   });
 
   return router;
@@ -83,9 +86,9 @@ function applyPatientCreate(
   // Idempotency: a replayed write returns the existing row unchanged.
   const existing = db
     .prepare(`SELECT * FROM patients WHERE client_uuid = ?`)
-    .get(write.clientUuid) as { id: number } | undefined;
+    .get(write.clientUuid) as { id: number; uuid: string } | undefined;
   if (existing) {
-    return { clientUuid: write.clientUuid, ok: true, patientId: existing.id, replayed: true };
+    return { clientUuid: write.clientUuid, ok: true, patientId: existing.uuid, replayed: true };
   }
 
   const data = write.data;
@@ -124,7 +127,7 @@ function applyPatientCreate(
     entityId: patientId,
     details: { clientUuid: write.clientUuid },
   });
-  return { clientUuid: write.clientUuid, ok: true, patientId };
+  return { clientUuid: write.clientUuid, ok: true, patientId: patientUuidOf(db, patientId) };
 }
 
 function applyPatientUpdate(
@@ -135,11 +138,12 @@ function applyPatientUpdate(
 ): Record<string, unknown> {
   const row = (
     write.data.id
-      ? db.prepare(`SELECT * FROM patients WHERE id = ? AND deleted_at IS NULL`).get(write.data.id)
+      ? db.prepare(`SELECT * FROM patients WHERE uuid = ? AND deleted_at IS NULL`).get(write.data.id)
       : db.prepare(`SELECT * FROM patients WHERE client_uuid = ?`).get(write.clientUuid)
   ) as
     | {
         id: number;
+        uuid: string;
         full_name: string;
         dob: string;
         gender: string;
@@ -160,7 +164,7 @@ function applyPatientUpdate(
   // string comparison so both sides use the same format.
   const serverIso = row.updated_at.includes('T') ? row.updated_at : `${row.updated_at.replace(' ', 'T')}Z`;
   if (serverIso > write.updatedAt) {
-    return { clientUuid: write.clientUuid, ok: false, conflict: true, patientId: row.id };
+    return { clientUuid: write.clientUuid, ok: false, conflict: true, patientId: row.uuid };
   }
 
   const data = write.data;
@@ -187,6 +191,6 @@ function applyPatientUpdate(
     entityId: row.id,
     details: { clientUuid: write.clientUuid },
   });
-  return { clientUuid: write.clientUuid, ok: true, patientId: row.id };
+  return { clientUuid: write.clientUuid, ok: true, patientId: row.uuid };
 }
 

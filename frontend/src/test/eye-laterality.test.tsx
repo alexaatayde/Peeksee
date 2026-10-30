@@ -8,6 +8,8 @@ import { useAuth } from '../stores/auth';
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
+const PID = '7a7a7a7a-0000-4000-8000-000000000007';
+
 describe('eye laterality (OD = right, OS = left)', () => {
   afterEach(() => vi.unstubAllGlobals());
 
@@ -22,9 +24,9 @@ describe('eye laterality (OD = right, OS = left)', () => {
       'fetch',
       vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
-        if (url === '/api/patients/7') {
+        if (url === `/api/patients/${PID}`) {
           return Promise.resolve(
-            json({ patient: { id: 7, full_name: 'Test Patient', dob: '1960-01-01', gender: 'female', patient_code: 'P007' } }),
+            json({ patient: { id: PID, full_name: 'Test Patient', dob: '1960-01-01', gender: 'female', patient_code: 'P007' } }),
           );
         }
         if (url === '/api/screenings' && init?.method === 'POST') {
@@ -44,7 +46,7 @@ describe('eye laterality (OD = right, OS = left)', () => {
       ['Scan Left Eye', 'os'],
     ] as const) {
       const view = render(
-        <MemoryRouter initialEntries={['/screenings/new?patientId=7']}>
+        <MemoryRouter initialEntries={[`/screenings/new?patientId=${PID}`]}>
           <Routes>
             <Route path="/screenings/new" element={<ScreeningNew />} />
             <Route path="/screenings/:id" element={<p>session page</p>} />
@@ -54,7 +56,7 @@ describe('eye laterality (OD = right, OS = left)', () => {
       fireEvent.click(await screen.findByRole('button', { name: new RegExp(label) }));
       fireEvent.click(screen.getByRole('button', { name: /Start Session/ }));
       await waitFor(() => expect(screen.getByText('session page')).toBeTruthy());
-      expect(posts.at(-1)).toEqual({ patientId: 7, laterality: code });
+      expect(posts.at(-1)).toEqual({ patientId: PID, laterality: code });
       view.unmount();
     }
   });

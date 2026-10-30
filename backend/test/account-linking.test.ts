@@ -23,7 +23,7 @@ async function registeredPatient(email: string) {
   });
   const user = ctx.db.prepare(`SELECT id FROM users WHERE email = ?`).get(email) as { id: number };
   ctx.db.prepare(`UPDATE users SET email_verified = 1, status = 'active' WHERE id = ?`).run(user.id);
-  const record = ctx.db.prepare(`SELECT id FROM patients WHERE user_id = ?`).get(user.id) as { id: number };
+  const record = ctx.db.prepare(`SELECT uuid AS id FROM patients WHERE user_id = ?`).get(user.id) as { id: string };
   const agent = request.agent(ctx.app);
   expect((await agent.post('/api/auth/patient/login').send({ email, password: 'password-123' })).status).toBe(200);
   return { userId: user.id, recordId: record.id, agent };
@@ -86,16 +86,18 @@ describe('in-person account linking', () => {
     const link = await hw.post(`/api/patients/${walkIn.id}/link-account`).send({ email: 'walkin.online@test.local' });
     expect(link.status).toBe(200);
 
-    const retired = ctx.db.prepare(`SELECT user_id, deleted_at FROM patients WHERE id = ?`).get(pt.recordId) as {
+    const retired = ctx.db.prepare(`SELECT user_id, deleted_at FROM patients WHERE uuid = ?`).get(pt.recordId) as {
       user_id: number | null;
       deleted_at: string | null;
     };
     expect(retired.user_id).toBeNull();
     expect(retired.deleted_at).toBeTruthy();
-    expect(ctx.db.prepare(`SELECT patient_id FROM users WHERE id = ?`).get(pt.userId)).toEqual({ patient_id: walkIn.id });
+    expect(ctx.db.prepare(`SELECT p.uuid FROM users u JOIN patients p ON p.id = u.patient_id WHERE u.id = ?`).get(pt.userId)).toEqual({ uuid: walkIn.id });
     // The patient now sees the walk-in record's released result.
     expect((await pt.agent.get(`/api/screenings/${screeningId}`)).status).toBe(200);
-    expect(JSON.parse(audit('patient.account_linked')[0].details).retiredRecordId).toBe(pt.recordId);
+    // The internal audit row keeps the integer key; it maps to the retired record's UUID.
+    const retiredId = JSON.parse(audit('patient.account_linked')[0].details).retiredRecordId as number;
+    expect(ctx.db.prepare(`SELECT uuid FROM patients WHERE id = ?`).get(retiredId)).toEqual({ uuid: pt.recordId });
   });
 
   it('refuses unsafe links', async () => {
@@ -138,7 +140,7 @@ describe('email reassignment (staff, after an ID check)', () => {
 
     const user = ctx.db.prepare(`SELECT email, email_verified, status FROM users WHERE id = ?`).get(pt.userId);
     expect(user).toEqual({ email: 'new@test.local', email_verified: 0, status: 'pending' });
-    expect(ctx.db.prepare(`SELECT email FROM patients WHERE id = ?`).get(pt.recordId)).toEqual({ email: 'new@test.local' });
+    expect(ctx.db.prepare(`SELECT email FROM patients WHERE uuid = ?`).get(pt.recordId)).toEqual({ email: 'new@test.local' });
     // Old sessions are gone; the new address must be confirmed before signing in.
     expect((await pt.agent.get('/api/auth/me')).status).toBe(401);
     const login = await request(ctx.app).post('/api/auth/patient/login').send({ email: 'new@test.local', password: 'password-123' });

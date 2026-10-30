@@ -17,7 +17,7 @@ export function portalForRole(role: string): Portal | null {
 
 /** Where a portal's signed-in users land. Patients go to the patient portal
  *  (the record id is no longer part of the URL; kept for call-site compatibility). */
-export function portalHome(portal: Portal, _patientId?: number | null): string {
+export function portalHome(portal: Portal, _patientId?: string | null): string {
   if (portal === 'patient') return '/patient';
   return '/dashboard';
 }
@@ -40,7 +40,7 @@ interface AuthState {
   /** Portal that issued the session (server-side claim, surfaced via /me). */
   portal: Portal | null;
   /** Linked clinical record for patient-role users (patient home redirect). */
-  patientId: number | null;
+  patientId: string | null;
   login: (email: string, password: string, portal: Portal) => Promise<void>;
   logout: () => Promise<void>;
   fetchMe: () => Promise<void>;
@@ -54,7 +54,7 @@ interface AuthState {
  *  ends the session). Cleared on logout. */
 const SESSION_USER_KEY = 'peeksee-session-user';
 
-function persistSessionUser(state: { user: AuthUser | null; portal: Portal | null; patientId: number | null }): void {
+function persistSessionUser(state: { user: AuthUser | null; portal: Portal | null; patientId: string | null }): void {
   if (state.user) {
     try {
       sessionStorage.setItem(
@@ -69,11 +69,11 @@ function persistSessionUser(state: { user: AuthUser | null; portal: Portal | nul
   }
 }
 
-function restoreSessionUser(): { user: AuthUser; portal: Portal | null; patientId: number | null } | null {
+function restoreSessionUser(): { user: AuthUser; portal: Portal | null; patientId: string | null } | null {
   try {
     const raw = sessionStorage.getItem(SESSION_USER_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as { user: AuthUser; portal: Portal | null; patientId: number | null };
+    const parsed = JSON.parse(raw) as { user: AuthUser; portal: Portal | null; patientId: string | null };
     return parsed.user && parsed.user.id ? parsed : null;
   } catch {
     return null;
@@ -90,7 +90,7 @@ export const useAuth = create<AuthState>((set) => ({
   async login(email, password, portal) {
     // Each portal calls only its own endpoint; the portal comes from the
     // ROUTE, never from the request body.
-    const res = await post<{ user: AuthUser; portal?: Portal; patientId?: number | null }>(
+    const res = await post<{ user: AuthUser; portal?: Portal; patientId?: string | null }>(
       `/api/auth/${portal}/login`,
       { email, password },
     );
@@ -123,7 +123,7 @@ export const useAuth = create<AuthState>((set) => ({
 
   async fetchMe() {
     try {
-      const res = await get<{ user: AuthUser; portal?: Portal | null; patientId?: number | null }>('/api/auth/me');
+      const res = await get<{ user: AuthUser; portal?: Portal | null; patientId?: string | null }>('/api/auth/me');
       // A login may have completed while this request was in flight; never
       // clobber a fresh session with a stale probe.
       set((state) => {

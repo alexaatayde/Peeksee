@@ -210,7 +210,7 @@ describe('reports', () => {
     const { ctx, admin, screeningId, patient } = state;
     await insertActiveUser(ctx.db, 'patient', 'rp@test.local');
     ctx.db
-      .prepare(`UPDATE patients SET user_id = (SELECT id FROM users WHERE email = 'rp@test.local'), verified_at = datetime('now') WHERE id = ?`)
+      .prepare(`UPDATE patients SET user_id = (SELECT id FROM users WHERE email = 'rp@test.local'), verified_at = datetime('now') WHERE uuid = ?`)
       .run(patient.id);
     const pt = request.agent(ctx.app);
     await pt.post('/api/auth/login').send({ email: 'rp@test.local', password: 'password-123' });

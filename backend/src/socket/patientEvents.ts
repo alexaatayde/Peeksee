@@ -7,10 +7,12 @@ import { emitScreeningEvent, emitUserEvent } from './events.js';
  */
 export function emitPatientUpdated(db: Database.Database, patientId: number, payload: Record<string, unknown> = {}): void {
   const patient = db
-    .prepare(`SELECT user_id FROM patients WHERE id = ?`)
-    .get(patientId) as { user_id: number | null } | undefined;
+    .prepare(`SELECT user_id, uuid FROM patients WHERE id = ?`)
+    .get(patientId) as { user_id: number | null; uuid: string } | undefined;
+  // Events leave the server: identify the patient by UUID only (lib/publicIds).
+  const publicId = patient?.uuid ?? null;
   if (patient?.user_id) {
-    emitUserEvent(patient.user_id, 'patient:updated', { patientId, ...payload });
+    emitUserEvent(patient.user_id, 'patient:updated', { patientId: publicId, ...payload });
   }
   const active = db
     .prepare(
@@ -18,6 +20,6 @@ export function emitPatientUpdated(db: Database.Database, patientId: number, pay
     )
     .all(patientId) as { id: number }[];
   for (const row of active) {
-    emitScreeningEvent(row.id, 'patient:updated', { patientId, ...payload });
+    emitScreeningEvent(row.id, 'patient:updated', { patientId: publicId, ...payload });
   }
 }

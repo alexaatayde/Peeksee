@@ -276,9 +276,9 @@ export function createAuthRouter(
       });
       const patientId =
         user.role === 'patient'
-          ? ((db.prepare(`SELECT id FROM patients WHERE user_id = ?`).get(user.id) as
-              | { id: number }
-              | undefined)?.id ?? null)
+          ? ((db.prepare(`SELECT uuid FROM patients WHERE user_id = ? AND deleted_at IS NULL`).get(user.id) as
+              | { uuid: string }
+              | undefined)?.uuid ?? null)
           : null;
       res.json({ user: toPublicUserResolved(db, user), portal, patientId });
     }),
@@ -487,9 +487,9 @@ export function createAuthRouter(
       });
       const patientId =
         user.role === 'patient'
-          ? ((db.prepare(`SELECT id FROM patients WHERE user_id = ?`).get(user.id) as
-              | { id: number }
-              | undefined)?.id ?? null)
+          ? ((db.prepare(`SELECT uuid FROM patients WHERE user_id = ? AND deleted_at IS NULL`).get(user.id) as
+              | { uuid: string }
+              | undefined)?.uuid ?? null)
           : null;
       res.json({ user: toPublicUserResolved(db, user), portal, patientId });
     }),
@@ -535,9 +535,9 @@ export function createAuthRouter(
     const user = req.user!;
     const patientId =
       user.role === 'patient'
-        ? ((db.prepare(`SELECT id FROM patients WHERE user_id = ?`).get(user.id) as
-            | { id: number }
-            | undefined)?.id ?? null)
+        ? ((db.prepare(`SELECT uuid FROM patients WHERE user_id = ? AND deleted_at IS NULL`).get(user.id) as
+            | { uuid: string }
+            | undefined)?.uuid ?? null)
         : null;
     res.json({ user: toPublicUserResolved(db, user), portal: req.portal ?? null, patientId });
   });

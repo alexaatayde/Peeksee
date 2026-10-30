@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { IS_MAC } from '../components/SearchSortBar';
 import { ApiError, get } from '../lib/api';
+import { tintFor } from '../lib/avatarTint';
 
 /**
  * Activity Logs (Increment 4) — the append-only audit feed, laid out per the
@@ -19,7 +20,7 @@ interface LogRow {
   label: string;
   actor: string;
   actorRole: string | null;
-  patient: { id: number; name: string | null; code: string | null } | null;
+  patient: { id: string; name: string | null; code: string | null } | null;
   entityType: string | null;
   entityId: number | null;
   details: Record<string, unknown> | null;
@@ -423,7 +424,7 @@ export function ActivityLogs() {
                 const status = statusOf(row.action);
                 const label = row.label === row.action ? humanize(row.action) : row.label;
                 const name = row.patient ? (row.patient.name ?? 'Unknown patient') : row.actor;
-                const tint = row.patient ? AVATAR_TINTS[row.patient.id % AVATAR_TINTS.length] : 'bg-slate-100 text-slate-500';
+                const tint = row.patient ? tintFor(AVATAR_TINTS, row.patient.id) : 'bg-slate-100 text-slate-500';
                 const detail = describe(row);
                 return (
                   <tr key={row.id} className="hover:bg-slate-50/60 transition-colors group">

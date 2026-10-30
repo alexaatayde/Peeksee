@@ -59,7 +59,7 @@ export function PatientProfile() {
     } catch (err) {
       // Offline record viewing: fall back to the encrypted cache.
       if (!navigator.onLine) {
-        const cached = await cachedPatient(Number(id));
+        const cached = await cachedPatient(id ?? '');
         if (cached) {
           setPatient(cached);
           setOfflineCached(true);

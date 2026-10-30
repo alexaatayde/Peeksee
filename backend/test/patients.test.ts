@@ -46,7 +46,7 @@ describe('patients', () => {
       expect(del.status).toBe(200);
       expect((await hw.get('/api/patients')).body.total).toBe(0);
       // Row still exists with deleted_at set (soft delete).
-      const row = ctx.db.prepare(`SELECT deleted_at FROM patients WHERE id = ?`).get(id) as { deleted_at: string | null };
+      const row = ctx.db.prepare(`SELECT deleted_at FROM patients WHERE uuid = ?`).get(id) as { deleted_at: string | null };
       expect(row.deleted_at).not.toBeNull();
     });
 
@@ -89,7 +89,7 @@ describe('patients', () => {
       expect(a.body.patient.status).toBe('active');
       // The audit entry carries the assigned ID.
       const created = ctx.db
-        .prepare(`SELECT details FROM audit_logs WHERE action = 'patient.created' AND entity_id = ?`)
+        .prepare(`SELECT details FROM audit_logs WHERE action = 'patient.created' AND entity_id = (SELECT id FROM patients WHERE uuid = ?)`)
         .get(a.body.patient.id) as { details: string };
       expect(JSON.parse(created.details).patientCode).toBe('PK01-P0001');
     });
@@ -139,7 +139,7 @@ describe('patients', () => {
       const p1 = await admin.post('/api/patients').send(validPatient);
       const p2 = await admin.post('/api/patients').send({ ...validPatient, email: 'other@test.local' });
       await insertActiveUser(ctx.db, 'patient', 'pt@test.local');
-      ctx.db.prepare(`UPDATE patients SET user_id = (SELECT id FROM users WHERE email='pt@test.local'), verified_at = datetime('now') WHERE id = ?`).run(
+      ctx.db.prepare(`UPDATE patients SET user_id = (SELECT id FROM users WHERE email='pt@test.local'), verified_at = datetime('now') WHERE uuid = ?`).run(
         p1.body.patient.id,
       );
       const patient = request.agent(ctx.app);

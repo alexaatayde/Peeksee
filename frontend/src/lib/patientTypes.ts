@@ -59,7 +59,8 @@ export interface Report {
 
 export interface Patient {
   /** Clinical record id (used in API paths). */
-  recordId: number;
+  /** Public patient UUID (used in API URLs). */
+  recordId: string;
   /** Patient ID as printed (e.g. "P001"); null while it is being issued. */
   id: string | null;
   fullName: string;

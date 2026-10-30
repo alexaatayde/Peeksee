@@ -181,7 +181,7 @@ describe('patient email verification (offline-first)', () => {
     await insertActiveUser(ctx.db, 'admin', 'admin@test.local');
     const admin = request.agent(ctx.app);
     await admin.post('/api/auth/admin/login').send({ email: 'admin@test.local', password: 'password-123' });
-    const patientId = (ctx.db.prepare(`SELECT id FROM patients WHERE email = 'verify@test.local'`).get() as { id: number }).id;
+    const patientId = (ctx.db.prepare(`SELECT uuid FROM patients WHERE email = 'verify@test.local'`).get() as { uuid: string }).uuid;
     const res = await admin.post(`/api/patients/${patientId}/verify-email`).send({ reason: 'Confirmed in person, unit offline' });
     expect(res.status).toBe(200);
     expect(res.body.emailVerification.verified).toBe(true);

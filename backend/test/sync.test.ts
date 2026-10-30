@@ -32,8 +32,9 @@ describe('sync', () => {
     const first = await hw.post('/api/sync').send({ writes: [write] });
     expect(first.status).toBe(200);
     expect(first.body.results[0].ok).toBe(true);
-    const patientId = first.body.results[0].patientId as number;
-    expect(patientId).toBeGreaterThan(0);
+    // Sync answers with the patient's UUID (integers stay internal).
+    const patientId = first.body.results[0].patientId as string;
+    expect(patientId).toMatch(/^[0-9a-f-]{36}$/);
 
     // Replay (network retry after a lost response) — same row, flagged.
     const replay = await hw.post('/api/sync').send({ writes: [write] });
@@ -74,7 +75,7 @@ describe('sync', () => {
     });
     expect(conflict.body.results[0].ok).toBe(false);
     expect(conflict.body.results[0].conflict).toBe(true);
-    const row = ctx.db.prepare(`SELECT full_name FROM patients WHERE id = ?`).get(patientId) as { full_name: string };
+    const row = ctx.db.prepare(`SELECT full_name FROM patients WHERE uuid = ?`).get(patientId) as { full_name: string };
     expect(row.full_name).toBe('Offline Patient'); // never overwritten by the stale edit
 
     // A newer client edit wins.
@@ -89,7 +90,7 @@ describe('sync', () => {
       ],
     });
     expect(newer.body.results[0].ok).toBe(true);
-    const updated = ctx.db.prepare(`SELECT full_name FROM patients WHERE id = ?`).get(patientId) as { full_name: string };
+    const updated = ctx.db.prepare(`SELECT full_name FROM patients WHERE uuid = ?`).get(patientId) as { full_name: string };
     expect(updated.full_name).toBe('Newer Offline Edit');
   });
 

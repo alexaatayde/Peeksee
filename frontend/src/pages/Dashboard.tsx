@@ -5,6 +5,7 @@ import type { DashboardScreening, DashboardStats } from '../lib/types';
 import { canAccessRoute } from '../lib/access';
 import { useAuth } from '../stores/auth';
 import { CameraCard } from './CameraCard';
+import { tintFor } from '../lib/avatarTint';
 
 const CAMERA_ROLES = ['superadmin', 'admin', 'healthworker'];
 const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -325,7 +326,7 @@ function ScreeningsTable({ rows }: { rows: DashboardScreening[] | null }) {
                 <td className="py-2.5 px-2 font-mono font-medium text-slate-500 truncate">{row.patientCode ?? '—'}</td>
                 <td className="py-2.5 px-2">
                   <Link to={`/screenings/${row.id}`} className="flex items-center gap-2 min-w-0 group">
-                    <div className={`w-6 h-6 rounded-full font-bold flex items-center justify-center text-[10px] shrink-0 ${AVATAR_TONES[row.patientId % AVATAR_TONES.length]}`}>
+                    <div className={`w-6 h-6 rounded-full font-bold flex items-center justify-center text-[10px] shrink-0 ${tintFor(AVATAR_TONES, row.patientId)}`}>
                       {initialsOf(row.patientName)}
                     </div>
                     <span className="truncate font-medium text-slate-800 group-hover:text-sky-700 transition">{row.patientName}</span>

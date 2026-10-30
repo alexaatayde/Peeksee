@@ -15,11 +15,13 @@ import {
   ageOf,
   patientIdNotIssued,
   PATIENT_ID_PENDING_MESSAGE,
+  type PatientRow,
 } from '../services/patientService.js';
 import { screeningsForViewer } from '../services/resultRelease.js';
 import { emitPatientUpdated } from '../socket/patientEvents.js';
 import { ApiError, Errors } from '../lib/ApiError.js';
 import { findUserById } from '../db/index.js';
+import { patientIdFromPublic, publicPatient, withPatientUuid } from '../lib/publicIds.js';
 import { accountSummary, linkAccount, reassignAccountEmail } from '../services/accountLinking.js';
 import type { EmailService } from '../services/emailService.js';
 import { asyncHandler } from '../middleware/error.js';
@@ -99,7 +101,7 @@ export function createPatientsRouter(
         ownUserId,
       });
       res.json({
-        patients: result.rows,
+        patients: result.rows.map((row) => publicPatient(row)),
         total: result.total,
         page: result.page,
         pageSize: result.pageSize,
@@ -113,11 +115,11 @@ export function createPatientsRouter(
       ? (db.prepare(`SELECT * FROM patients WHERE user_id = ? AND deleted_at IS NULL`).get(req.user!.id) as unknown)
       : null;
     if (!own) throw Errors.notFound('Patient record');
-    res.json({ patient: own });
+    res.json({ patient: publicPatient(own as PatientRow) });
   });
 
   router.get('/:id', requireAuth, (req, res) => {
-    const id = Number(req.params.id);
+    const id = patientIdFromPublic(db, req.params.id);
     const patient = assertCanViewPatient(db, id, req.user!);
     audit.log({
       actorId: req.user!.id,
@@ -138,8 +140,8 @@ export function createPatientsRouter(
           req.user!,
         );
     res.json({
-      patient,
-      screenings,
+      patient: publicPatient(patient),
+      screenings: (screenings as unknown as { patient_id: number }[]).map((s) => withPatientUuid(db, s)),
       emailVerification: emailVerificationFor(db, patient),
       // In-person account link (staff only): is the online account confirmed for this record?
       ...(req.user!.role === 'patient' ? {} : { account: accountSummary(db, patient) }),
@@ -148,7 +150,7 @@ export function createPatientsRouter(
 
   /** Screening history for a patient. */
   router.get('/:id/screenings', requireAuth, (req, res) => {
-    const id = Number(req.params.id);
+    const id = patientIdFromPublic(db, req.params.id);
     assertCanViewPatient(db, id, req.user!);
     // Server-side gate: no screenings until the Patient ID is issued.
     if (patientIdNotIssued(db, req.user!)) {
@@ -161,7 +163,7 @@ export function createPatientsRouter(
       db.prepare(`SELECT * FROM screenings WHERE patient_id = ? ORDER BY created_at DESC`).all(id) as { status: string }[],
       req.user!,
     );
-    res.json({ screenings });
+    res.json({ screenings: (screenings as unknown as { patient_id: number }[]).map((s) => withPatientUuid(db, s)) });
   });
 
   router.post(
@@ -171,7 +173,7 @@ export function createPatientsRouter(
     (req, res) => {
       const body = req.body as z.infer<typeof patientInputSchema>;
       const patient = createPatient(db, audit, body, req.user!.id);
-      res.status(201).json({ patient });
+      res.status(201).json({ patient: publicPatient(patient) });
     },
   );
 
@@ -180,7 +182,7 @@ export function createPatientsRouter(
     ...writeRoles,
     validate(patientInputSchema.partial()),
     (req, res) => {
-      const id = Number(req.params.id);
+      const id = patientIdFromPublic(db, req.params.id);
       assertCanViewPatient(db, id, req.user!);
       const body = req.body as Partial<z.infer<typeof patientInputSchema>>;
       if (Object.keys(body).length === 0) {
@@ -190,12 +192,12 @@ export function createPatientsRouter(
       const patient = updatePatient(db, audit, id, body, req.user!.id);
       // Live fan-out: the patient's phone and any open screening tabs update.
       emitPatientUpdated(db, id, { updatedAt: patient.updated_at });
-      res.json({ patient });
+      res.json({ patient: publicPatient(patient) });
     },
   );
 
   router.delete('/:id', ...deleteRoles, (req, res) => {
-    softDeletePatient(db, audit, Number(req.params.id), req.user!.id);
+    softDeletePatient(db, audit, patientIdFromPublic(db, req.params.id), req.user!.id);
     res.json({ ok: true });
   });
 
@@ -207,7 +209,7 @@ export function createPatientsRouter(
     ...emailVerifyRoles,
     validate(verifyEmailSchema),
     (req, res) => {
-      const patient = assertCanViewPatient(db, Number(req.params.id), req.user!);
+      const patient = assertCanViewPatient(db, patientIdFromPublic(db, req.params.id), req.user!);
       if (patient.user_id == null) {
         throw Errors.conflict('This patient record has no linked account');
       }
@@ -237,7 +239,7 @@ export function createPatientsRouter(
 
   // Age helper surfaced for the profile view (computed server-side).
   router.get('/:id/age', requireAuth, (req, res) => {
-    const patient = assertCanViewPatient(db, Number(req.params.id), req.user!);
+    const patient = assertCanViewPatient(db, patientIdFromPublic(db, req.params.id), req.user!);
     res.json({ age: ageOf(patient.dob) });
   });
 
@@ -248,9 +250,9 @@ export function createPatientsRouter(
    */
   router.post('/:id/link-account', ...writeRoles, validate(accountEmailSchema), (req, res) => {
     const { email } = req.body as z.infer<typeof accountEmailSchema>;
-    const patient = linkAccount(db, audit, Number(req.params.id), email, req.user!.id);
+    const patient = linkAccount(db, audit, patientIdFromPublic(db, req.params.id), email, req.user!.id);
     emitPatientUpdated(db, patient.id, { reason: 'account_linked' });
-    res.json({ patient, account: accountSummary(db, patient) });
+    res.json({ patient: publicPatient(patient), account: accountSummary(db, patient) });
   });
 
   /**
@@ -265,13 +267,13 @@ export function createPatientsRouter(
     validate(accountEmailSchema),
     asyncHandler(async (req, res) => {
       const { email } = req.body as z.infer<typeof accountEmailSchema>;
-      const result = reassignAccountEmail(db, audit, Number(req.params.id), email, req.user!.id);
+      const result = reassignAccountEmail(db, audit, patientIdFromPublic(db, req.params.id), email, req.user!.id);
       let delivery: string | undefined;
       if (emailService) {
         const origin = `${req.protocol}://${req.get('host')}`;
         delivery = (await sendVerificationEmail(db, config, emailService, audit, { id: result.userId, email }, origin)).delivery;
       }
-      res.json({ patient: result.patient, account: accountSummary(db, result.patient), email: { delivery } });
+      res.json({ patient: publicPatient(result.patient), account: accountSummary(db, result.patient), email: { delivery } });
     }),
   );
 

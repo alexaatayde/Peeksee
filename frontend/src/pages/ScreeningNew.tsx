@@ -11,7 +11,7 @@ const CAN_SCREEN = ['superadmin', 'admin', 'healthworker'];
  *  row (Stitch capture-modal left pane visual language). */
 export function ScreeningNew() {
   const [searchParams] = useSearchParams();
-  const patientId = Number(searchParams.get('patientId'));
+  const patientId = searchParams.get('patientId') ?? ''; // the patient's UUID
   const navigate = useNavigate();
   const role = useAuth((s) => s.user?.role);
 
@@ -22,7 +22,7 @@ export function ScreeningNew() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!Number.isFinite(patientId) || patientId <= 0) {
+    if (!/^[0-9a-f-]{36}$/.test(patientId)) {
       setError('No patient selected');
       setLoading(false);
       return;

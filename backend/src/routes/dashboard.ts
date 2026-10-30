@@ -79,7 +79,7 @@ export function createDashboardRouter(db: Database.Database, config: AppConfig):
     const recentScreenings = db
       .prepare(
         `SELECT s.id, s.status, s.laterality, s.created_at AS createdAt, s.completed_at AS completedAt,
-                p.id AS patientId, p.patient_code AS patientCode, p.full_name AS patientName
+                p.uuid AS patientId, p.patient_code AS patientCode, p.full_name AS patientName
          FROM screenings s JOIN patients p ON p.id = s.patient_id
          WHERE p.deleted_at IS NULL
          ORDER BY s.created_at DESC, s.id DESC

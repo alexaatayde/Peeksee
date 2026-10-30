@@ -109,9 +109,10 @@ Mechanics:
 - **Clocks:** the Pi has no network time while offline. Events carry the Pi's timestamp *and* the
   server records its own receipt time. Fit the Pi's RTC battery so its clock (and TLS validation) is
   right when it reconnects.
-- **Several health centers:** `P###` Patient IDs are unique only within one Pi. Online, a patient
-  must be identified globally: either `unit code + Patient ID` (e.g. `RHU-LIPA-01/P012`, using the
-  existing facility codes) or a UUID per record. Decide before the first sync.
+- **Patient identity (decided 2026-10-30):** each record has a **UUID**, unique and immutable. It is
+  the ONLY patient identifier used across systems: sync events, APIs, the online portal and URLs.
+  The integer row key stays inside each Pi. People see the **display ID** `<UNIT_CODE>-P####`
+  (e.g. `PK01-P0001`) on screens, printouts and PDF filenames, which is also unique across units.
 
 ### A.5 Hosting options and rough cost (small scale, ~1–10 units, a few thousand patients)
 
@@ -136,7 +137,7 @@ accountability (see the checklist). A PH-hosted option avoids that question.
 | Pi: sync agent | New `sync_outbox` table + worker (modelled on the email outbox); cursor pull for appointments; device credential config (`SYNC_URL`, cert/key). |
 | Pi: release route | Enqueue `result_released` (summary + patient sheet PDF) on release; regenerate after release → `result_corrected`. |
 | Pi: linking | Link by **portal link code** (store `cloud_account_id` on the record) instead of by email; keep the in-person ID check and audit. |
-| Pi: identity | Global patient key (unit code + Patient ID, or UUID column) included in every sync event. |
+| Pi: identity | ✅ Done: patient UUID (only cross-system id) + display ID `UNIT-P####` (migration 010). |
 | Pi: patient endpoints | `/patient/*` UI, patient sign-up/sign-in and patient email move to the server; the Pi becomes staff-only. Release gates stay as defence in depth. |
 | Pi: appointments | Staff Appointments screen reads synced bookings (fills the "not yet available" state and the right-rail queue). |
 | Email | Patient emails are sent by the server; the Pi's outbox remains for any staff notifications. |

@@ -86,7 +86,7 @@ async function putEncrypted(store: 'pendingWrites' | 'recentPatients', key: Cryp
   if (store === 'pendingWrites') {
     (record as unknown as { clientUuid: string }).clientUuid = (value as PendingWrite).clientUuid;
   } else {
-    (record as unknown as { id: number }).id = (value as { id: number }).id;
+    (record as unknown as { id: string }).id = (value as { id: string }).id;
   }
   await database.put(store, record);
 }
@@ -132,7 +132,7 @@ export async function removeWrite(clientUuid: string): Promise<void> {
 }
 
 /** Pending updates for an existing patient (badge/conflict UI). */
-export async function pendingWritesFor(patientId: number): Promise<PendingWrite[]> {
+export async function pendingWritesFor(patientId: string): Promise<PendingWrite[]> {
   const writes = await pendingWrites();
   return writes.filter((w) => w.op === 'patient_update' && w.data.id === patientId);
 }
@@ -153,14 +153,14 @@ export async function cachePatient(patient: Patient): Promise<void> {
   await putEncrypted('recentPatients', key, patient);
   // Keep the cache small (policy): evict the oldest beyond the limit.
   const database = await db();
-  const all = (await database.getAllKeys('recentPatients')) as number[];
+  const all = (await database.getAllKeys('recentPatients')) as string[];
   if (all.length > RECENT_CACHE_LIMIT) {
     const excess = all.length - RECENT_CACHE_LIMIT;
     for (let i = 0; i < excess; i++) await database.delete('recentPatients', all[i]);
   }
 }
 
-export async function cachedPatient(id: number): Promise<Patient | null> {
+export async function cachedPatient(id: string): Promise<Patient | null> {
   const key = await getSessionKey();
   if (!key) return null;
   return getEncrypted<Patient>('recentPatients', key, id);

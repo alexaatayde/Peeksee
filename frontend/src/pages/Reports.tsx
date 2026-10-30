@@ -4,6 +4,7 @@ import { StatusBadge } from '../components/Badges';
 import { SearchSortBar, type SortOption } from '../components/SearchSortBar';
 import { ApiError, get } from '../lib/api';
 import type { ReportListResponse, ReportListRow } from '../lib/types';
+import { tintFor } from '../lib/avatarTint';
 
 const PAGE_SIZE = 8;
 
@@ -272,7 +273,7 @@ export function Reports() {
                       <div className="flex items-center gap-2.5 min-w-0">
                         <div
                           className={`w-7 h-7 rounded-full font-bold flex items-center justify-center text-[11px] shrink-0 ${
-                            AVATAR_TINTS[r.patientId % AVATAR_TINTS.length]
+                            tintFor(AVATAR_TINTS, r.patientId)
                           }`}
                         >
                           {initialsOf(r.patientName)}

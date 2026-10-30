@@ -4,6 +4,7 @@ import { SearchSortBar, type SortOption } from '../components/SearchSortBar';
 import { ApiError, get } from '../lib/api';
 import type { AppointmentListResponse, AppointmentRow } from '../lib/types';
 import { AVATAR_TINTS, initialsOf, pageItems, parseDbDate } from './Reports';
+import { tintFor } from '../lib/avatarTint';
 
 const PAGE_SIZE = 8;
 
@@ -161,7 +162,7 @@ export function Appointments() {
                       <div className="flex items-center gap-2 min-w-0">
                         <div
                           className={`w-6 h-6 rounded-full font-bold flex items-center justify-center text-[10px] shrink-0 ${
-                            AVATAR_TINTS[r.patientId % AVATAR_TINTS.length]
+                            tintFor(AVATAR_TINTS, r.patientId)
                           }`}
                         >
                           {initialsOf(r.patientName)}
