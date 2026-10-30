@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Peeksee Book Appointment</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#F5F8FC}
+a{color:#0B2545}a:hover{color:#2F6FD0}
+*{box-sizing:border-box}
+button,input{font-family:inherit}
+.app{font-family:'Inter',system-ui,sans-serif;color:#0B2545;background:#F5F8FC;font-size:15px;line-height:1.45;-webkit-font-smoothing:antialiased}
+.wrap{max-width:1440px;margin:0 auto;padding:0 32px 40px}
+.hdr{display:flex;flex-wrap:wrap;align-items:center;gap:16px 24px;padding:24px 0 4px}
+.track{display:flex;gap:2px;padding:4px;border:1px solid #DDE7F4;border-radius:999px;background:#F0F5FB;overflow-x:auto;max-width:100%;margin:0 auto}
+.tb{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:0 20px;border-radius:999px;border:1px solid transparent;background:transparent;color:#2C4A75;text-decoration:none;font-size:15px;font-weight:400;white-space:nowrap;cursor:pointer}
+.tb:hover{color:#0B2545;background:#E3ECF8}
+.tb.on{background:#fff;border-color:#D5E1F1;color:#0B2545;font-weight:600;box-shadow:0 1px 2px rgba(11,37,69,.05)}
+.tools{display:flex;align-items:center;gap:10px}
+.rb{width:48px;height:48px;border-radius:50%;border:1px solid #D9E4F3;background:#fff;color:#0B2545;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;position:relative;flex:none}
+.rb:hover{background:#EAF1FA}
+.rb.sm{width:44px;height:44px}
+.dot{position:absolute;top:6px;right:6px;min-width:18px;height:18px;padding:0 4px;border-radius:9px;background:#F5793B;color:#0B2545;font-size:10px;font-weight:700;display:flex;align-items:center;justify-content:center;border:2px solid #fff}
+.who{display:flex;align-items:center;gap:12px;min-height:52px;padding:4px 12px 4px 4px;border:0;background:transparent;cursor:pointer;border-radius:999px;text-align:left;color:#0B2545}
+.who:hover{background:#E6EEF9}
+.av{width:44px;height:44px;border-radius:50%;background:#DCE7F6;border:1px solid #D3E0F2;display:flex;align-items:center;justify-content:center;font-weight:600;font-size:14px;color:#0B2545;flex:none}
+.who-n{display:block;font-size:15px;font-weight:500;line-height:1.25}
+.who-r{display:block;font-size:13px;color:#4A6488;line-height:1.3}
+.menu{position:absolute;right:0;top:60px;min-width:200px;z-index:30;background:#fff;border:1px solid #DDE7F4;border-radius:18px;box-shadow:0 16px 40px rgba(11,37,69,.10);padding:6px;display:flex;flex-direction:column}
+.mi{display:block;text-align:left;padding:12px 14px;border:0;border-radius:12px;background:transparent;font-size:15px;color:#0B2545;text-decoration:none;cursor:pointer}
+.mi:hover{background:#EAF1FA;color:#0B2545}
+.greet{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:16px;padding:32px 0 28px}
+.h1{margin:0;font-size:34px;font-weight:600;letter-spacing:-0.025em;line-height:1.15}
+.sub{margin:8px 0 0;font-size:16px;color:#4A6488}
+.crumb{margin:0 0 8px;font-size:13px;color:#4A6488}
+.panel{background:#FBFDFF;border:1.5px solid #DEE8F5;border-radius:28px;padding:24px}
+.fill{background:#EAF1FA;border-radius:28px;padding:24px}
+.ph{display:flex;align-items:center;gap:12px;margin-bottom:20px}
+.ph-i{width:44px;height:44px;border-radius:50%;background:#E6EEF9;display:flex;align-items:center;justify-content:center;color:#F06A28;flex:none}
+.pt{margin:0;font-size:17px;font-weight:500;letter-spacing:-0.01em;flex:1}
+.step{display:inline-flex;align-items:center;min-height:32px;padding:0 12px;border-radius:999px;background:#E3ECF8;font-size:13px;font-weight:500}
+.bd{display:inline-flex;align-items:center;gap:6px;min-height:28px;padding:0 11px;border-radius:999px;font-size:12px;font-weight:500;white-space:nowrap}
+.bd::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+.b-conf{background:#123A6B;color:#fff}
+.b-canc{background:#FFE4D4;color:#9E3A0C}
+.ar{display:flex;align-items:center;gap:14px;padding:14px 10px 14px 14px;background:#fff;border:1px solid #DDE7F4;border-radius:20px}
+.ar-t{font-size:15px;font-weight:500;line-height:1.3}
+.ar-s{font-size:13px;color:#4A6488;line-height:1.4}
+.kb{width:44px;height:44px;border-radius:50%;border:0;background:transparent;display:flex;align-items:center;justify-content:center;color:#0B2545;cursor:pointer;flex:none}
+.kb:hover{background:#EAF1FA}
+.wd{font-size:12px;font-weight:500;color:#4A6488;text-align:center;padding:4px 0}
+.cd{height:38px;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:500;color:#0B2545}
+.cd.mute{color:#8AA0BD}
+.cd.rng{background:#FFE4D4;color:#9E3A0C}
+.cd.sel{background:linear-gradient(180deg,#FFA36F,#F5793B);color:#0B2545;border-radius:50%;width:38px;margin:0 auto;font-weight:600}
+.two{display:flex;flex-wrap:wrap;gap:24px;align-items:flex-start}
+.mainc{flex:999 1 640px;min-width:0;display:flex;flex-direction:column;gap:24px}
+.aside{flex:1 1 340px;min-width:0;display:flex;flex-direction:column;gap:24px}
+.pick{display:flex;flex-wrap:wrap;gap:24px}
+.bk{width:44px;height:44px;margin:0 auto;border-radius:50%;border:0;background:transparent;font-size:14px;font-weight:500;color:#0B2545;cursor:pointer;display:flex;align-items:center;justify-content:center}
+.bk:hover{background:#E6EEF9}
+.bk.out{color:#9DB1CB;cursor:default}
+.bk.out:hover{background:transparent}
+.bk.past{color:#8AA0BD;cursor:not-allowed;text-decoration:line-through}
+.bk.past:hover{background:transparent}
+.bk.on{background:linear-gradient(180deg,#FFA36F,#F5793B);color:#0B2545;font-weight:600}
+.slot{min-height:52px;padding:0 18px;border-radius:999px;border:1px solid #D5E1F1;background:#fff;font-weight:500;font-size:14px;color:#0B2545;cursor:pointer}
+.slot:hover{border-color:#9DB4D3}
+.slot.on{border-color:#123A6B;background:#123A6B;color:#fff}
+.slot.na{border-color:#E3ECF8;background:#E6EEF9;color:#50698D;cursor:not-allowed;text-decoration:line-through}
+@media (max-width:760px){.wrap{padding:0 16px 32px}.h1{font-size:28px}}
+</style>
+</helmet>
+<div class="app">
+<div class="wrap">
+  <header class="hdr">
+    <a href="Main.dc.html" style="display:block;flex:none"><img src="../assets/peeksee-logo.png" alt="Peeksee" style="height:28px;width:auto;display:block"></a>
+    <nav class="track" aria-label="Main">
+      <a class="tb" href="Main.dc.html">Dashboard</a>
+      <a class="tb" href="Reports.dc.html">My Reports</a>
+      <a class="tb" href="Appointments.dc.html">My Appointments</a>
+      <a class="tb on" href="Book.dc.html" aria-current="page"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 2a1 1 0 0 1 1 1v1h6V3a1 1 0 1 1 2 0v1h1a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3h1V3a1 1 0 0 1 1-1zm4 9a1 1 0 0 0-1 1v2H9a1 1 0 1 0 0 2h2v2a1 1 0 1 0 2 0v-2h2a1 1 0 1 0 0-2h-2v-2a1 1 0 0 0-1-1z"></path></svg>Book Appointment</a>
+      <a class="tb" href="Settings.dc.html">Settings</a>
+    </nav>
+    <div class="tools">
+      <button class="rb" type="button" aria-label="Notifications, 5 unread"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"></path><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"></path></svg><span class="dot">5</span></button>
+      <button class="rb" type="button" aria-label="How to use Peeksee"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path><path d="M12 17h.01"></path></svg></button>
+      <div style="position:relative">
+        <button class="who" type="button" onClick="{{toggleMenu}}" aria-expanded="{{menuOpen}}"><span class="av">TS</span><span><span class="who-n">Tony Stark</span><span class="who-r">Patient</span></span><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></button>
+        <sc-if value="{{menuOpen}}" hint-placeholder-val="{{false}}">
+          <div class="menu"><a class="mi" href="Settings.dc.html">Profile</a><button class="mi" type="button" onClick="{{toggleMenu}}">Log out</button></div>
+        </sc-if>
+      </div>
+    </div>
+  </header>
+
+  <div class="greet">
+    <div>
+      <p class="crumb">Appointments › Book Appointment</p>
+      <h1 class="h1">Book your appointment now!</h1>
+      <p class="sub">Cataract Eye Fundus Screening · about 1 hour</p>
+    </div>
+  </div>
+
+  <div class="two">
+    <main class="mainc">
+      <div class="pick">
+        <section class="panel" style="flex:1 1 340px" aria-labelledby="pd">
+          <div class="ph">
+            <span class="ph-i"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="3"></rect><path d="M16 2v4M8 2v4M3 10h18"></path></svg></span>
+            <h2 class="pt" id="pd">Pick a date</h2>
+            <span class="step">Step 1</span>
+          </div>
+          <div style="background:#fff;border:1px solid #DDE7F4;border-radius:20px;padding:14px 12px">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px">
+              <button class="rb sm" type="button" aria-label="Previous month" onClick="{{prevMonth}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"></path></svg></button>
+              <span style="font-size:17px;font-weight:500;letter-spacing:-0.01em">{{monthLabel}}</span>
+              <button class="rb sm" type="button" aria-label="Next month" onClick="{{nextMonth}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg></button>
+            </div>
+            <div style="display:grid;grid-template-columns:repeat(7,minmax(0,1fr))"><div class="wd">Su</div><div class="wd">Mo</div><div class="wd">Tu</div><div class="wd">We</div><div class="wd">Th</div><div class="wd">Fr</div><div class="wd">Sa</div></div>
+            <div style="display:grid;grid-template-columns:repeat(7,minmax(0,1fr));row-gap:4px">
+              <sc-for list="{{days}}" as="d" hint-placeholder-count="42">
+                <button type="button" class="{{d.cls}}" disabled="{{d.dis}}" onClick="{{d.pick}}" aria-label="{{d.aria}}" aria-pressed="{{d.on}}">{{d.n}}</button>
+              </sc-for>
+            </div>
+          </div>
+        </section>
+
+        <section class="fill" style="flex:1 1 340px" aria-labelledby="as">
+          <div class="ph">
+            <span class="ph-i" style="background:#fff"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg></span>
+            <h2 class="pt" id="as">Available Schedule</h2>
+            <span class="step" style="background:#fff">Step 2</span>
+          </div>
+          <div class="track" role="group" aria-label="Time of day" style="margin:0 0 20px;background:#fff">
+            <button type="button" class="{{morningCls}}" onClick="{{pickMorning}}" aria-pressed="{{isMorning}}" style="flex:1"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"></path></svg>Morning</button>
+            <button type="button" class="{{afternoonCls}}" onClick="{{pickAfternoon}}" aria-pressed="{{isAfternoon}}" style="flex:1"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v2M4.9 4.9l1.4 1.4M20 12h2M19.1 4.9l-1.4 1.4"></path><path d="M15.9 13A4 4 0 0 0 8.2 10.6"></path><path d="M13 22H7a5 5 0 1 1 4.9-6H13a3 3 0 0 1 0 6Z"></path></svg>Afternoon</button>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px">
+            <sc-for list="{{slots}}" as="s" hint-placeholder-count="3">
+              <button type="button" class="{{s.cls}}" disabled="{{s.dis}}" onClick="{{s.pick}}" aria-pressed="{{s.on}}">{{s.t}}</button>
+            </sc-for>
+          </div>
+          <p style="margin:16px 0 0;font-size:13px;color:#4A6488">Struck-through times are already taken.</p>
+        </section>
+      </div>
+
+      <section class="panel" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:16px" aria-label="Summary">
+        <div>
+          <div style="font-size:13px;color:#4A6488">Your booking</div>
+          <div style="font-size:17px;font-weight:500;letter-spacing:-0.01em;margin-top:2px">{{summary}}</div>
+        </div>
+        <button type="button" onClick="{{book}}" disabled="{{cantBook}}" style="{{bookStyle}}">Book Appointment<span style="width:46px;height:46px;border-radius:50%;background:#fff;display:flex;align-items:center;justify-content:center;color:#0B2545"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"></path></svg></span></button>
+        <sc-if value="{{booked}}" hint-placeholder-val="{{false}}">
+          <div role="status" style="flex-basis:100%;display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;padding:14px 18px;border-radius:18px;background:#E2EDD6;color:#2F4B16;font-weight:500;font-size:14px">Appointment requested — waiting for the health worker to approve it. <a href="Appointments.dc.html" style="color:#0B2545;font-weight:600">View in My Appointments</a></div>
+        </sc-if>
+      </section>
+    </main>
+
+  </div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1040}}'>
+const MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+const SLOTS = {
+  morning: [{ t: '8:30 – 9:30 AM', ok: false }, { t: '10:00 – 11:00 AM', ok: true }, { t: '11:30 AM – 12:30 PM', ok: true }],
+  afternoon: [{ t: '1:00 – 2:00 PM', ok: true }, { t: '2:30 – 3:30 PM', ok: false }, { t: '4:00 – 5:00 PM', ok: true }]
+};
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    const now = new Date();
+    this.state = {
+      menuOpen: false,
+      y: now.getFullYear(),
+      m: now.getMonth(),
+      pick: { y: now.getFullYear(), m: now.getMonth(), d: now.getDate() },
+      period: 'morning',
+      slot: -1,
+      booked: false
+    };
+  }
+  calendar() {
+    const cal = [];
+    [27, 28, 29, 30, 31].forEach((n) => cal.push({ n: n, cls: 'cd mute' }));
+    for (let n = 1; n <= 30; n++) {
+      let c = 'cd';
+      if (n === 12 || n === 16) c = 'cd sel';
+      else if (n > 12 && n < 16) c = 'cd rng';
+      cal.push({ n: n, cls: c });
+    }
+    return cal;
+  }
+  days() {
+    const { y, m, pick } = this.state;
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const first = new Date(y, m, 1).getDay();
+    const out = [];
+    for (let i = 0; i < 42; i++) {
+      const date = new Date(y, m, 1 - first + i);
+      const inMonth = date.getMonth() === m;
+      const past = date < today;
+      const on = inMonth && pick.y === y && pick.m === m && pick.d === date.getDate();
+      let cls = 'bk';
+      if (!inMonth) cls += ' out';
+      else if (past) cls += ' past';
+      if (on) cls += ' on';
+      out.push({
+        n: date.getDate(),
+        cls: cls,
+        dis: past || !inMonth,
+        on: on,
+        aria: MONTHS[date.getMonth()] + ' ' + date.getDate() + (past ? ', unavailable' : ''),
+        pick: () => this.setState({ pick: { y: y, m: m, d: date.getDate() }, booked: false })
+      });
+    }
+    return out;
+  }
+  renderVals() {
+    const st = this.state;
+    const list = SLOTS[st.period].map((s, i) => ({
+      t: s.t,
+      dis: !s.ok,
+      on: st.slot === i,
+      cls: 'slot' + (!s.ok ? ' na' : '') + (st.slot === i ? ' on' : ''),
+      pick: () => this.setState({ slot: i, booked: false })
+    }));
+    const slotText = st.slot >= 0 ? SLOTS[st.period][st.slot].t : '';
+    const dateText = MONTHS[st.pick.m] + ' ' + st.pick.d + ', ' + st.pick.y;
+    const can = st.slot >= 0;
+    return {
+      menuOpen: st.menuOpen,
+      toggleMenu: () => this.setState({ menuOpen: !st.menuOpen }),
+      monthLabel: MONTHS[st.m] + ' ' + st.y,
+      prevMonth: () => this.setState(st.m === 0 ? { m: 11, y: st.y - 1 } : { m: st.m - 1 }),
+      nextMonth: () => this.setState(st.m === 11 ? { m: 0, y: st.y + 1 } : { m: st.m + 1 }),
+      days: this.days(),
+      isMorning: st.period === 'morning',
+      isAfternoon: st.period === 'afternoon',
+      morningCls: 'tb' + (st.period === 'morning' ? ' on' : ''),
+      afternoonCls: 'tb' + (st.period === 'afternoon' ? ' on' : ''),
+      pickMorning: () => this.setState({ period: 'morning', slot: -1, booked: false }),
+      pickAfternoon: () => this.setState({ period: 'afternoon', slot: -1, booked: false }),
+      slots: list,
+      summary: can ? dateText + ' · ' + slotText : 'Pick a date and an available time.',
+      cantBook: !can,
+      bookStyle: 'display:inline-flex;align-items:center;gap:16px;min-height:56px;padding:5px 5px 5px 24px;border-radius:999px;border:0;font-weight:600;font-size:15px;' + (can ? 'background:linear-gradient(90deg,#FFA36F,#F5793B);color:#0B2545;cursor:pointer' : 'background:#DEE8F5;color:#4A6488;cursor:not-allowed'),
+      book: () => this.setState({ booked: true }),
+      booked: st.booked
+    };
+  }
+}
+</script>
+</body>
+</html>

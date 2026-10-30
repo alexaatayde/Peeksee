@@ -15,10 +15,10 @@ export function portalForRole(role: string): Portal | null {
   return null;
 }
 
-/** Where a portal's signed-in users land. Patient home is the interim
- *  own-record page until the patient portal screens arrive (P5). */
-export function portalHome(portal: Portal, patientId: number | null): string {
-  if (portal === 'patient') return patientId ? `/patients/${patientId}` : '/patients';
+/** Where a portal's signed-in users land. Patients go to the patient portal
+ *  (the record id is no longer part of the URL; kept for call-site compatibility). */
+export function portalHome(portal: Portal, _patientId?: number | null): string {
+  if (portal === 'patient') return '/patient';
   return '/dashboard';
 }
 

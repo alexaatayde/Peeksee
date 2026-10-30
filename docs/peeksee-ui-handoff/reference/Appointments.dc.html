@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Peeksee My Appointments</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#F5F8FC}
+a{color:#0B2545}a:hover{color:#2F6FD0}
+*{box-sizing:border-box}
+button,input{font-family:inherit}
+.app{font-family:'Inter',system-ui,sans-serif;color:#0B2545;background:#F5F8FC;font-size:15px;line-height:1.45;-webkit-font-smoothing:antialiased}
+.wrap{max-width:1440px;margin:0 auto;padding:0 32px 40px}
+.hdr{display:flex;flex-wrap:wrap;align-items:center;gap:16px 24px;padding:24px 0 4px}
+.track{display:flex;gap:2px;padding:4px;border:1px solid #DDE7F4;border-radius:999px;background:#F0F5FB;overflow-x:auto;max-width:100%;margin:0 auto}
+.tb{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:0 20px;border-radius:999px;border:1px solid transparent;background:transparent;color:#2C4A75;text-decoration:none;font-size:15px;font-weight:400;white-space:nowrap;cursor:pointer}
+.tb:hover{color:#0B2545;background:#E3ECF8}
+.tb.on{background:#fff;border-color:#D5E1F1;color:#0B2545;font-weight:600;box-shadow:0 1px 2px rgba(11,37,69,.05)}
+.tools{display:flex;align-items:center;gap:10px}
+.rb{width:48px;height:48px;border-radius:50%;border:1px solid #D9E4F3;background:#fff;color:#0B2545;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;position:relative;flex:none}
+.rb:hover{background:#EAF1FA}
+.rb.sm{width:44px;height:44px}
+.dot{position:absolute;top:6px;right:6px;min-width:18px;height:18px;padding:0 4px;border-radius:9px;background:#F5793B;color:#0B2545;font-size:10px;font-weight:700;display:flex;align-items:center;justify-content:center;border:2px solid #fff}
+.who{display:flex;align-items:center;gap:12px;min-height:52px;padding:4px 12px 4px 4px;border:0;background:transparent;cursor:pointer;border-radius:999px;text-align:left;color:#0B2545}
+.who:hover{background:#E6EEF9}
+.av{width:44px;height:44px;border-radius:50%;background:#DCE7F6;border:1px solid #D3E0F2;display:flex;align-items:center;justify-content:center;font-weight:600;font-size:14px;color:#0B2545;flex:none}
+.who-n{display:block;font-size:15px;font-weight:500;line-height:1.25}
+.who-r{display:block;font-size:13px;color:#4A6488;line-height:1.3}
+.menu{position:absolute;right:0;top:60px;min-width:200px;z-index:30;background:#fff;border:1px solid #DDE7F4;border-radius:18px;box-shadow:0 16px 40px rgba(11,37,69,.10);padding:6px;display:flex;flex-direction:column}
+.mi{display:block;text-align:left;padding:12px 14px;border:0;border-radius:12px;background:transparent;font-size:15px;color:#0B2545;text-decoration:none;cursor:pointer}
+.mi:hover{background:#EAF1FA;color:#0B2545}
+.greet{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:16px;padding:32px 0 28px}
+.h1{margin:0;font-size:34px;font-weight:600;letter-spacing:-0.025em;line-height:1.15}
+.sub{margin:8px 0 0;font-size:16px;color:#4A6488}
+.crumb{margin:0 0 8px;font-size:13px;color:#4A6488}
+.cta{display:inline-flex;align-items:center;gap:16px;min-height:56px;padding:5px 5px 5px 24px;border-radius:999px;background:linear-gradient(90deg,#FFA36F,#F5793B);color:#0B2545;font-weight:600;font-size:15px;text-decoration:none;border:0;cursor:pointer}
+.cta:hover{color:#0B2545;filter:brightness(.97)}
+.cta-i{width:46px;height:46px;border-radius:50%;background:#fff;display:flex;align-items:center;justify-content:center;color:#0B2545}
+.panel{background:#FBFDFF;border:1.5px solid #DEE8F5;border-radius:28px;padding:24px}
+.fill{background:#EAF1FA;border-radius:28px;padding:24px}
+.ph{display:flex;align-items:center;gap:12px;margin-bottom:20px}
+.ph-i{width:44px;height:44px;border-radius:50%;background:#E6EEF9;display:flex;align-items:center;justify-content:center;color:#F06A28;flex:none}
+.pt{margin:0;font-size:17px;font-weight:500;letter-spacing:-0.01em;flex:1}
+.chip{display:inline-flex;align-items:center;min-height:32px;padding:0 14px;border-radius:999px;background:#E3ECF8;font-size:13px;font-weight:500;color:#0B2545;white-space:nowrap}
+.chipbtn{display:inline-flex;align-items:center;min-height:44px;border:0;background:transparent;padding:0;cursor:pointer;justify-self:start;font-family:inherit}
+.chipbtn:hover .chip{background:#D3E0F2}
+.bd{display:inline-flex;align-items:center;gap:6px;min-height:28px;padding:0 11px;border-radius:999px;font-size:12px;font-weight:500;white-space:nowrap}
+.bd::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+.b-conf{background:#123A6B;color:#fff}
+.b-pend{background:#DCE7F6;color:#23406A}
+.b-canc{background:#FFE4D4;color:#9E3A0C}
+.b-na{background:#F1EFC8;color:#5E540A}
+.b-done{background:#E2EDD6;color:#3B5E1C}
+.ar{display:flex;align-items:center;gap:14px;padding:14px 10px 14px 14px;background:#fff;border:1px solid #DDE7F4;border-radius:20px}
+.ar-t{font-size:15px;font-weight:500;line-height:1.3}
+.ar-s{font-size:13px;color:#4A6488;line-height:1.4}
+.kb{width:44px;height:44px;border-radius:50%;border:0;background:transparent;display:flex;align-items:center;justify-content:center;color:#0B2545;cursor:pointer;flex:none}
+.kb:hover{background:#EAF1FA}
+.wd{font-size:12px;font-weight:500;color:#4A6488;text-align:center;padding:4px 0}
+.cd{height:38px;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:500;color:#0B2545}
+.cd.mute{color:#8AA0BD}
+.cd.rng{background:#FFE4D4;color:#9E3A0C}
+.cd.sel{background:linear-gradient(180deg,#FFA36F,#F5793B);color:#0B2545;border-radius:50%;width:38px;margin:0 auto;font-weight:600}
+.two{display:flex;flex-wrap:wrap;gap:24px;align-items:flex-start}
+.mainc{flex:999 1 640px;min-width:0}
+.aside{flex:1 1 340px;min-width:0;display:flex;flex-direction:column;gap:24px}
+.g6{display:grid;grid-template-columns:.8fr 1.2fr 1fr 1.4fr 1.1fr 1fr;gap:12px;align-items:center;padding:0 20px}
+.g6.h{min-height:36px;font-size:13px;color:#4A6488}
+.g6.r{min-height:66px;background:#fff;border:1px solid #DDE7F4;border-radius:18px;font-size:15px}
+.g6.r:hover{border-color:#C9D7EB}
+.ov{position:fixed;inset:0;z-index:50;background:rgba(11,37,69,.32);display:flex;align-items:center;justify-content:center;padding:24px}
+.modal{position:relative;width:100%;max-width:480px;max-height:calc(100vh - 48px);overflow:auto;background:#FBFDFF;border-radius:32px;box-shadow:0 30px 70px rgba(11,37,69,.18)}
+.lbl{font-size:13px;color:#4A6488}
+.val{font-size:14px;font-weight:500;margin-top:3px}
+.inner{background:#fff;border:1px solid #DDE7F4;border-radius:20px}
+.mh{margin:0 0 12px;font-size:16px;font-weight:500;display:flex;align-items:center;gap:10px}
+.mh-i{width:36px;height:36px;border-radius:50%;background:#E6EEF9;display:flex;align-items:center;justify-content:center;color:#F06A28;flex:none}
+.dark{min-height:52px;padding:0 26px;border-radius:999px;border:0;background:#123A6B;color:#fff;font-weight:600;font-size:15px;cursor:pointer}
+.dark:hover{background:#0B2545}
+.light{min-height:52px;padding:0 26px;border-radius:999px;border:1px solid #D5E1F1;background:#fff;color:#0B2545;font-weight:600;font-size:15px;cursor:pointer}
+.light:hover{background:#EAF1FA}
+@media (max-width:760px){.wrap{padding:0 16px 32px}.h1{font-size:28px}}
+</style>
+</helmet>
+<div class="app">
+<div class="wrap">
+  <header class="hdr">
+    <a href="Main.dc.html" style="display:block;flex:none"><img src="../assets/peeksee-logo.png" alt="Peeksee" style="height:28px;width:auto;display:block"></a>
+    <nav class="track" aria-label="Main">
+      <a class="tb" href="Main.dc.html">Dashboard</a>
+      <a class="tb" href="Reports.dc.html">My Reports</a>
+      <a class="tb on" href="Appointments.dc.html" aria-current="page"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 2a1 1 0 0 1 1 1v1h6V3a1 1 0 1 1 2 0v1h1a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3h1V3a1 1 0 0 1 1-1zm-3 8v9a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-9H5z"></path></svg>My Appointments</a>
+      <a class="tb" href="Book.dc.html">Book Appointment</a>
+      <a class="tb" href="Settings.dc.html">Settings</a>
+    </nav>
+    <div class="tools">
+      <button class="rb" type="button" aria-label="Notifications, 5 unread"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"></path><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"></path></svg><span class="dot">5</span></button>
+      <button class="rb" type="button" aria-label="How to use Peeksee"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path><path d="M12 17h.01"></path></svg></button>
+      <div style="position:relative">
+        <button class="who" type="button" onClick="{{toggleMenu}}" aria-expanded="{{menuOpen}}"><span class="av">TS</span><span><span class="who-n">Tony Stark</span><span class="who-r">Patient</span></span><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></button>
+        <sc-if value="{{menuOpen}}" hint-placeholder-val="{{false}}">
+          <div class="menu"><a class="mi" href="Settings.dc.html">Profile</a><button class="mi" type="button" onClick="{{toggleMenu}}">Log out</button></div>
+        </sc-if>
+      </div>
+    </div>
+  </header>
+
+  <div class="greet">
+    <div>
+      <p class="crumb">My Appointments</p>
+      <h1 class="h1">Appointments</h1>
+      <p class="sub">Track, view or cancel your screening bookings.</p>
+    </div>
+    <a class="cta" href="Book.dc.html">Book Appointment<span class="cta-i"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg></span></a>
+  </div>
+
+  <div class="two">
+    <main class="mainc panel" aria-labelledby="al">
+      <div class="ph">
+        <span class="ph-i"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="3"></rect><path d="M16 2v4M8 2v4M3 10h18"></path><path d="m9 16 2 2 4-4"></path></svg></span>
+        <h2 class="pt" id="al">All Appointments</h2>
+        <span class="chip">6 bookings</span>
+      </div>
+      <div style="overflow-x:auto">
+        <div style="min-width:720px;display:flex;flex-direction:column;gap:10px">
+          <div class="g6 h" role="presentation"><span>Patient ID</span><span>Patient Name</span><span>Date</span><span>Time</span><span>Status</span><span>Action</span></div>
+          <sc-for list="{{rows}}" as="r" hint-placeholder-count="6">
+            <div class="g6 r"><span style="font-weight:600">P001</span><span>Tony Stark</span><span>{{r.date}}</span><span>10:30 AM – 11:30 AM</span><span><span class="{{r.cls}}">{{r.label}}</span></span><button class="chipbtn" type="button" onClick="{{r.open}}" aria-label="{{r.aria}}"><span class="chip">View details</span></button></div>
+          </sc-for>
+        </div>
+      </div>
+    </main>
+
+    <aside class="aside" aria-label="Upcoming">
+      <section class="fill" aria-label="Calendar">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px">
+          <button class="rb sm" type="button" aria-label="Previous month"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"></path></svg></button>
+          <span style="font-size:17px;font-weight:500;letter-spacing:-0.01em">November 2025</span>
+          <button class="rb sm" type="button" aria-label="Next month"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg></button>
+        </div>
+        <div style="background:#fff;border:1px solid #DDE7F4;border-radius:20px;padding:12px 10px">
+          <div style="display:grid;grid-template-columns:repeat(7,minmax(0,1fr))"><div class="wd">Mon</div><div class="wd">Tue</div><div class="wd">Wed</div><div class="wd">Thu</div><div class="wd">Fri</div><div class="wd">Sat</div><div class="wd">Sun</div></div>
+          <div style="display:grid;grid-template-columns:repeat(7,minmax(0,1fr));row-gap:6px">
+            <sc-for list="{{cal}}" as="d" hint-placeholder-count="35"><div class="{{d.cls}}">{{d.n}}</div></sc-for>
+          </div>
+        </div>
+      </section>
+    </aside>
+  </div>
+</div>
+
+<sc-if value="{{modalOpen}}" hint-placeholder-val="{{false}}">
+  <div class="ov">
+    <div class="modal" role="dialog" aria-modal="true" aria-label="Appointment details">
+      <div style="margin:10px;border-radius:24px;background:linear-gradient(165deg,#E9F0FA,#DAE6F6);padding:22px;display:flex;align-items:center;gap:16px">
+        <span style="width:60px;height:60px;border-radius:50%;background:#fff;border:1px solid #D3E0F2;display:flex;align-items:center;justify-content:center;font-size:18px;font-weight:600;flex:none">TS</span>
+        <div style="flex:1;min-width:0">
+          <div style="font-size:24px;font-weight:400;letter-spacing:-0.02em;line-height:1.15;display:flex;align-items:center;gap:8px">Tony Stark <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#0B2545" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="Male"><circle cx="10" cy="14" r="6"></circle><path d="M14.5 9.5 20 4M15 4h5v5"></path></svg></div>
+          <div style="font-size:14px;color:#4A6488;margin-top:2px">Patient ID: P001</div>
+        </div>
+        <button class="rb sm" type="button" aria-label="Close" onClick="{{closeModal}}"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"></path></svg></button>
+      </div>
+      <div style="padding:12px 22px 24px;display:flex;flex-direction:column;gap:20px">
+        <div>
+          <h3 class="mh"><span class="mh-i"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="4"></circle><path d="M4 21a8 8 0 0 1 16 0"></path></svg></span>Patient Information</h3>
+          <div class="inner" style="padding:16px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 16px">
+            <div><div class="lbl">Full name</div><div class="val">Anthony Edward Stark</div></div>
+            <div><div class="lbl">Date of birth</div><div class="val">May 29, 1970</div></div>
+            <div><div class="lbl">Gender</div><div class="val">Male</div></div>
+            <div><div class="lbl">Contact number</div><div class="val">212-970-4133</div></div>
+            <div><div class="lbl">Age</div><div class="val">56</div></div>
+            <div><div class="lbl">Address</div><div class="val">10880 Malibu Point, Malibu, California 90265</div></div>
+          </div>
+        </div>
+        <div>
+          <h3 class="mh"><span class="mh-i"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path><path d="M3 3v5h5M12 7v5l3 2"></path></svg></span>Appointment</h3>
+          <div class="inner" style="padding:14px 16px;display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;font-size:14px"><strong style="font-weight:600">P001</strong><span style="flex:1">Tony Stark</span><span>{{m.date}}</span><span style="color:#4A6488">10:30–11:30 AM</span><span class="{{m.cls}}">{{m.label}}</span></div>
+          <sc-if value="{{m.pending}}" hint-placeholder-val="{{false}}">
+            <p style="margin:10px 4px 0;font-size:13px;color:#4A6488">Waiting for the health worker admin to approve your booking.</p>
+          </sc-if>
+        </div>
+        <sc-if value="{{m.hasRemarks}}" hint-placeholder-val="{{true}}">
+          <div>
+            <h3 class="mh"><span class="mh-i"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg></span>Remarks</h3>
+            <div class="inner" style="padding:14px 16px;font-size:14px;line-height:1.55;color:#23406A">{{m.remarks}}</div>
+          </div>
+        </sc-if>
+        <sc-if value="{{m.canCancel}}" hint-placeholder-val="{{true}}">
+          <div style="display:flex;justify-content:center;padding-top:4px"><button class="dark" type="button" onClick="{{askCancel}}">Cancel Appointment</button></div>
+        </sc-if>
+        <sc-if value="{{m.canReschedule}}" hint-placeholder-val="{{false}}">
+          <div style="display:flex;justify-content:flex-end"><a class="cta" href="Book.dc.html" style="min-height:52px">Reschedule?<span class="cta-i" style="width:42px;height:42px"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"></path></svg></span></a></div>
+        </sc-if>
+      </div>
+    </div>
+
+    <sc-if value="{{confirmOpen}}" hint-placeholder-val="{{false}}">
+      <div class="ov" style="background:rgba(11,37,69,.2)">
+        <div class="modal" role="alertdialog" aria-modal="true" aria-label="Cancel appointment" style="max-width:400px;padding:32px 28px 28px;text-align:center">
+          <div style="position:absolute;top:14px;right:14px"><button class="rb sm" type="button" aria-label="Close" onClick="{{keepAppt}}"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"></path></svg></button></div>
+          <span style="width:60px;height:60px;border-radius:50%;background:#FFE4D4;color:#C2501A;display:inline-flex;align-items:center;justify-content:center"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path><path d="M12 17h.01"></path></svg></span>
+          <p style="margin:16px 0 24px;font-size:20px;font-weight:500;letter-spacing:-0.01em;line-height:1.3">Do you want to cancel this appointment?</p>
+          <div style="display:flex;justify-content:center;gap:12px">
+            <button class="dark" type="button" onClick="{{doCancel}}" style="min-width:110px">Yes</button>
+            <button class="light" type="button" onClick="{{keepAppt}}" style="min-width:110px">No</button>
+          </div>
+        </div>
+      </div>
+    </sc-if>
+  </div>
+</sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1040}}'>
+const STATUS = {
+  conf: { label: 'Confirmed', cls: 'bd b-conf', remarks: 'Please proceed to the Health Station upon your appointment.', canCancel: true },
+  pend: { label: 'Pending', cls: 'bd b-pend', remarks: '', canCancel: true, pending: true },
+  canc: { label: 'Cancelled', cls: 'bd b-canc', remarks: '', canReschedule: true },
+  na: { label: 'Not Available', cls: 'bd b-na', remarks: 'No available examiner. Your appointment will be automatically rescheduled.' },
+  done: { label: 'Completed', cls: 'bd b-done', remarks: 'The session is completed. Proceed to My Reports to view your results.' }
+};
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = {
+      menuOpen: false,
+      sel: -1,
+      confirmOpen: false,
+      rows: [
+        { date: '10/2/2026', status: 'conf' },
+        { date: '9/2/2026', status: 'pend' },
+        { date: '8/2/2026', status: 'canc' },
+        { date: '10/2/2026', status: 'na' },
+        { date: '9/2/2026', status: 'done' },
+        { date: '8/2/2026', status: 'canc' }
+      ]
+    };
+  }
+  calendar() {
+    const cal = [];
+    [27, 28, 29, 30, 31].forEach((n) => cal.push({ n: n, cls: 'cd mute' }));
+    for (let n = 1; n <= 30; n++) {
+      let c = 'cd';
+      if (n === 12 || n === 16) c = 'cd sel';
+      else if (n > 12 && n < 16) c = 'cd rng';
+      cal.push({ n: n, cls: c });
+    }
+    return cal;
+  }
+  renderVals() {
+    const rows = this.state.rows.map((r, i) => {
+      const s = STATUS[r.status];
+      return { date: r.date, label: s.label, cls: s.cls, aria: 'View details for ' + r.date + ', ' + s.label, open: () => this.setState({ sel: i, confirmOpen: false }) };
+    });
+    const cur = this.state.sel >= 0 ? this.state.rows[this.state.sel] : this.state.rows[0];
+    const s = STATUS[cur.status];
+    return {
+      menuOpen: this.state.menuOpen,
+      toggleMenu: () => this.setState({ menuOpen: !this.state.menuOpen }),
+      cal: this.calendar(),
+      rows: rows,
+      m: {
+        date: cur.date,
+        label: s.label,
+        cls: s.cls,
+        remarks: s.remarks,
+        hasRemarks: !!s.remarks,
+        canCancel: !!s.canCancel,
+        canReschedule: !!s.canReschedule,
+        pending: !!s.pending
+      },
+      modalOpen: this.state.sel >= 0,
+      confirmOpen: this.state.confirmOpen,
+      closeModal: () => this.setState({ sel: -1, confirmOpen: false }),
+      askCancel: () => this.setState({ confirmOpen: true }),
+      keepAppt: () => this.setState({ confirmOpen: false }),
+      doCancel: () => {
+        const next = this.state.rows.map((r, i) => (i === this.state.sel ? { date: r.date, status: 'canc' } : r));
+        this.setState({ rows: next, confirmOpen: false });
+      }
+    };
+  }
+}
+</script>
+</body>
+</html>

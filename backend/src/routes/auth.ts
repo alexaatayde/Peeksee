@@ -12,7 +12,12 @@ import { AUTH_COOKIE, createAuthMiddleware } from '../middleware/auth.js';
 import { asyncHandler } from '../middleware/error.js';
 import { validate } from '../middleware/validate.js';
 import { auditAuth, type AuditService } from '../services/auditService.js';
-import { type EmailDelivery, type EmailService } from '../services/emailService.js';
+import {
+  supersedePendingEmails,
+  type EmailDelivery,
+  type EmailService,
+  type SmtpFailureSummary,
+} from '../services/emailService.js';
 
 const loginSchema = z.object({
   email: z.string().email('Enter a valid email address'),
@@ -143,10 +148,13 @@ async function sendVerificationEmail(
   audit: AuditService,
   user: { id: number; email: string },
   origin: string,
-): Promise<{ delivery: EmailDelivery }> {
+): Promise<{ delivery: EmailDelivery; failure?: SmtpFailureSummary }> {
   const raw = issueVerificationToken(db, config, user.id);
+  // The new token killed every earlier link for this user: stop retrying
+  // their older unsent emails so they never get duplicates with dead links.
+  supersedePendingEmails(db, user.id);
   const link = `${verificationBaseUrl(config, origin)}/verify-email?token=${raw}`;
-  const { delivery } = await emailService.send(
+  const { delivery, failure } = await emailService.send(
     {
       to: user.email,
       subject: 'Verify your PeekSee account',
@@ -163,7 +171,14 @@ async function sendVerificationEmail(
     entityId: user.id,
     details: { delivery },
   });
-  return { delivery };
+  return { delivery, failure };
+}
+
+/** Development only: the failure stage + SMTP codes (never credentials) on
+ *  the signup response, so the cause is visible in the browser. Production
+ *  responses never carry it. */
+function signupEmailDiagnostic(config: AppConfig, failure?: SmtpFailureSummary): { diagnostic?: SmtpFailureSummary } {
+  return config.NODE_ENV !== 'production' && failure ? { diagnostic: failure } : {};
 }
 
 export function createAuthRouter(
@@ -314,11 +329,15 @@ export function createAuthRouter(
       // is the verification channel, not just contact information). The
       // response carries the honest delivery outcome — the UI must never say
       // "email sent" unless delivery === 'sent'.
-      let email: { delivery: EmailDelivery; message: string } | undefined;
+      let email: { delivery: EmailDelivery; message: string; diagnostic?: SmtpFailureSummary } | undefined;
       if (role === 'patient') {
         const origin = `${req.protocol}://${req.get('host')}`;
         const result = await sendVerificationEmail(db, config, emailService, audit, { id: userId, email: body.email }, origin);
-        email = { delivery: result.delivery, message: deliveryMessage(result.delivery) };
+        email = {
+          delivery: result.delivery,
+          message: deliveryMessage(result.delivery),
+          ...signupEmailDiagnostic(config, result.failure),
+        };
       }
       res.status(201).json({ userId, status: 'pending', portal, email });
     }),
@@ -488,11 +507,15 @@ export function createAuthRouter(
       const existing = findUserByEmail(db, body.email);
       if (existing) throw Errors.conflict('An account with this email already exists');
       const { userId } = await createPendingAccount(db, audit, body);
-      let email: { delivery: EmailDelivery; message: string } | undefined;
+      let email: { delivery: EmailDelivery; message: string; diagnostic?: SmtpFailureSummary } | undefined;
       if (body.role === 'patient') {
         const origin = `${req.protocol}://${req.get('host')}`;
         const result = await sendVerificationEmail(db, config, emailService, audit, { id: userId, email: body.email }, origin);
-        email = { delivery: result.delivery, message: deliveryMessage(result.delivery) };
+        email = {
+          delivery: result.delivery,
+          message: deliveryMessage(result.delivery),
+          ...signupEmailDiagnostic(config, result.failure),
+        };
       }
       // SuperAdmin cannot self-register; it is seeded from the environment only.
       res.status(201).json({ userId, status: 'pending', email });
@@ -563,8 +586,8 @@ async function createPendingAccount(
       .run(body.email, passwordHash, body.fullName, body.phone ?? null, body.role, facilityId);
     const userId = Number(result.lastInsertRowid);
     if (body.role === 'patient') {
-      // Demographics snapshot + the pending clinical record the Admin
-      // will verify (verification issues the Patient ID).
+      // Demographics snapshot + the clinical record. The Patient ID is
+      // assigned automatically on insert (migration 008); no Admin step.
       db.prepare(
         `INSERT INTO patient_registrations (user_id, dob, gender, address) VALUES (?, ?, ?, ?)`,
       ).run(userId, body.dob!, body.gender!, body.address ?? null);

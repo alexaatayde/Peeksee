@@ -1,10 +1,9 @@
-import 'dotenv/config';
+import '../loadEnv.js';
 import { loadConfig } from '../config.js';
 import { openDatabase, findUserByEmail } from '../db/index.js';
 import { hashPassword } from '../lib/argon.js';
 import { createAuditService } from '../services/auditService.js';
 import { seedSuperAdmin } from '../seed/superadmin.js';
-import { nextPatientCode } from '../services/patientService.js';
 
 /**
  * DEVELOPMENT-ONLY seed: the single sanctioned place for hard-coded sample
@@ -92,12 +91,11 @@ async function main(): Promise<void> {
   const insertPatient = db.prepare(
     `INSERT INTO patients (full_name, dob, gender, email, status) VALUES (?, ?, ?, ?, 'pending')`,
   );
-  const issueCode = db.prepare(`UPDATE patients SET patient_code = ?, status = 'active', verified_at = datetime('now') WHERE id = ?`);
   let seededPatients = 0;
   for (const p of patients) {
     if (findSample.get(p.fullName, p.dob)) continue;
-    const r = insertPatient.run(p.fullName, p.dob, p.gender, p.email);
-    issueCode.run(nextPatientCode(db), Number(r.lastInsertRowid));
+    // The Patient ID is assigned automatically on insert (migration 008).
+    insertPatient.run(p.fullName, p.dob, p.gender, p.email);
     seededPatients++;
   }
   if (seededPatients > 0) console.log(`seeded ${seededPatients} sample patients`);

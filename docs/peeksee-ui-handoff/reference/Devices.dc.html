@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Peeksee Settings Devices</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#F5F8FC}
+a{color:#0B2545}a:hover{color:#2F6FD0}
+*{box-sizing:border-box}
+button,input{font-family:inherit}
+.app{font-family:'Inter',system-ui,sans-serif;color:#0B2545;background:#F5F8FC;font-size:15px;line-height:1.45;-webkit-font-smoothing:antialiased}
+.wrap{max-width:1440px;margin:0 auto;padding:0 32px 40px}
+.hdr{display:flex;flex-wrap:wrap;align-items:center;gap:16px 24px;padding:24px 0 4px}
+.track{display:flex;gap:2px;padding:4px;border:1px solid #DDE7F4;border-radius:999px;background:#F0F5FB;overflow-x:auto;max-width:100%;margin:0 auto}
+.tb{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:0 20px;border-radius:999px;border:1px solid transparent;background:transparent;color:#2C4A75;text-decoration:none;font-size:15px;font-weight:400;white-space:nowrap;cursor:pointer}
+.tb:hover{color:#0B2545;background:#E3ECF8}
+.tb.on{background:#fff;border-color:#D5E1F1;color:#0B2545;font-weight:600;box-shadow:0 1px 2px rgba(11,37,69,.05)}
+.tools{display:flex;align-items:center;gap:10px}
+.rb{width:48px;height:48px;border-radius:50%;border:1px solid #D9E4F3;background:#fff;color:#0B2545;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;position:relative;flex:none}
+.rb:hover{background:#EAF1FA}
+.dot{position:absolute;top:6px;right:6px;min-width:18px;height:18px;padding:0 4px;border-radius:9px;background:#F5793B;color:#0B2545;font-size:10px;font-weight:700;display:flex;align-items:center;justify-content:center;border:2px solid #fff}
+.who{display:flex;align-items:center;gap:12px;min-height:52px;padding:4px 12px 4px 4px;border:0;background:transparent;cursor:pointer;border-radius:999px;text-align:left;color:#0B2545}
+.who:hover{background:#E6EEF9}
+.av{width:44px;height:44px;border-radius:50%;background:#DCE7F6;border:1px solid #D3E0F2;display:flex;align-items:center;justify-content:center;font-weight:600;font-size:14px;color:#0B2545;flex:none}
+.who-n{display:block;font-size:15px;font-weight:500;line-height:1.25}
+.who-r{display:block;font-size:13px;color:#4A6488;line-height:1.3}
+.menu{position:absolute;right:0;top:60px;min-width:200px;z-index:30;background:#fff;border:1px solid #DDE7F4;border-radius:18px;box-shadow:0 16px 40px rgba(11,37,69,.10);padding:6px;display:flex;flex-direction:column}
+.mi{display:block;text-align:left;padding:12px 14px;border:0;border-radius:12px;background:transparent;font-size:15px;color:#0B2545;text-decoration:none;cursor:pointer}
+.mi:hover{background:#EAF1FA;color:#0B2545}
+.greet{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:16px;padding:32px 0 28px}
+.h1{margin:0;font-size:34px;font-weight:600;letter-spacing:-0.025em;line-height:1.15}
+.crumb{margin:0 0 8px;font-size:13px;color:#4A6488}
+.panel{background:#FBFDFF;border:1.5px solid #DEE8F5;border-radius:28px;padding:24px}
+.ph{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin-bottom:18px}
+.ph-i{width:44px;height:44px;border-radius:50%;background:#E6EEF9;display:flex;align-items:center;justify-content:center;color:#F06A28;flex:none}
+.pt{margin:0;font-size:17px;font-weight:500;letter-spacing:-0.01em}
+.ps{margin:2px 0 0;font-size:14px;color:#4A6488}
+@media (max-width:760px){.wrap{padding:0 16px 32px}.h1{font-size:28px}}
+</style>
+</helmet>
+<div class="app">
+<div class="wrap">
+  <header class="hdr">
+    <a href="Main.dc.html" style="display:block;flex:none"><img src="../assets/peeksee-logo.png" alt="Peeksee" style="height:28px;width:auto;display:block"></a>
+    <nav class="track" aria-label="Main">
+      <a class="tb" href="Main.dc.html">Dashboard</a>
+      <a class="tb" href="Reports.dc.html">My Reports</a>
+      <a class="tb" href="Appointments.dc.html">My Appointments</a>
+      <a class="tb" href="Book.dc.html">Book Appointment</a>
+      <a class="tb on" href="Settings.dc.html" aria-current="page"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"></path><circle cx="16" cy="7" r="2.2"></circle><circle cx="10" cy="17" r="2.2"></circle></svg>Settings</a>
+    </nav>
+    <div class="tools">
+      <button class="rb" type="button" aria-label="Notifications, 5 unread"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"></path><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"></path></svg><span class="dot">5</span></button>
+      <button class="rb" type="button" aria-label="How to use Peeksee"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path><path d="M12 17h.01"></path></svg></button>
+      <div style="position:relative">
+        <button class="who" type="button" onClick="{{toggleMenu}}" aria-expanded="{{menuOpen}}"><span class="av">TS</span><span><span class="who-n">Tony Stark</span><span class="who-r">Patient</span></span><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></button>
+        <sc-if value="{{menuOpen}}" hint-placeholder-val="{{false}}">
+          <div class="menu"><a class="mi" href="Settings.dc.html">Profile</a><button class="mi" type="button" onClick="{{toggleMenu}}">Log out</button></div>
+        </sc-if>
+      </div>
+    </div>
+  </header>
+
+  <div class="greet">
+    <div>
+      <p class="crumb">Settings › Session / Device</p>
+      <h1 class="h1">Settings</h1>
+    </div>
+    <nav class="track" aria-label="Settings sections" style="margin:0">
+      <a class="tb" href="Settings.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="4"></circle><path d="M4 21a8 8 0 0 1 16 0"></path></svg>Account &amp; Profile</a>
+      <a class="tb on" href="Devices.dc.html" aria-current="page"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="11" height="18" rx="2"></rect><path d="M5 6v12M2 8v8"></path></svg>Session / Device</a>
+    </nav>
+  </div>
+
+  <main style="max-width:1100px">
+    <section class="panel" aria-labelledby="md">
+      <div class="ph">
+        <span class="ph-i"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="14" height="10" rx="1.5"></rect><path d="M6 18h6M9 14v4"></path><rect x="16" y="9" width="6" height="11" rx="1.5"></rect></svg></span>
+        <div style="flex:1;min-width:200px">
+          <h2 class="pt" id="md">Manage Devices</h2>
+          <p class="ps">Devices currently signed in to your Peeksee account.</p>
+        </div>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;align-items:center;gap:16px;padding:16px 18px;background:#fff;border:1px solid #DDE7F4;border-radius:20px">
+        <span style="width:52px;height:52px;border-radius:50%;background:#EAF1FA;display:flex;align-items:center;justify-content:center;color:#0B2545;flex:none"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="14" height="10" rx="1.5"></rect><path d="M6 18h6M9 14v4"></path><rect x="16" y="9" width="6" height="11" rx="1.5"></rect></svg></span>
+        <div style="flex:1 1 220px;min-width:0">
+          <div style="font-size:16px;font-weight:500">Current Device</div>
+          <div style="font-size:14px;color:#4A6488;margin-top:2px">Chrome on Android Desktop · Last active now</div>
+        </div>
+        <span style="display:inline-flex;align-items:center;gap:6px;min-height:28px;padding:0 11px;border-radius:999px;font-size:12px;font-weight:500;background:#E2EDD6;color:#3B5E1C"><span style="width:6px;height:6px;border-radius:50%;background:currentColor"></span>This device</span>
+      </div>
+    </section>
+  </main>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":800}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { menuOpen: false };
+  }
+  renderVals() {
+    return {
+      menuOpen: this.state.menuOpen,
+      toggleMenu: () => this.setState({ menuOpen: !this.state.menuOpen })
+    };
+  }
+}
+</script>
+</body>
+</html>

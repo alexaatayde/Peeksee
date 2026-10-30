@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { ApiError, get } from '../lib/api';
 import type { DashboardStats, PatientListResponse, UserListResponse } from '../lib/types';
@@ -30,7 +30,18 @@ interface NotificationGroup {
  * sessions still in progress (operators). An item disappears once the
  * underlying work is done (approved, verified, finished).
  */
-export function NotificationsMenu({ pathname }: { pathname: string }) {
+export function NotificationsMenu({
+  pathname,
+  buttonClassName,
+  badgeClassName,
+  icon,
+}: {
+  pathname: string;
+  /** Optional trigger styling (the patient portal header); defaults to the shell's. */
+  buttonClassName?: string;
+  badgeClassName?: string;
+  icon?: ReactNode;
+}) {
   const role = useAuth((s) => s.user?.role);
   const [groups, setGroups] = useState<NotificationGroup[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -125,13 +136,16 @@ export function NotificationsMenu({ pathname }: { pathname: string }) {
           if (!open) void load();
           setOpen((v) => !v);
         }}
-        className={headerIconButtonClass(open)}
+        className={buttonClassName ?? headerIconButtonClass(open)}
       >
-        <IconBell />
+        {icon ?? <IconBell />}
         {count > 0 && (
           <span
             aria-hidden="true"
-            className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold leading-[18px] text-center ring-2 ring-white"
+            className={
+              badgeClassName ??
+              'absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold leading-[18px] text-center ring-2 ring-white'
+            }
           >
             {count > 99 ? '99+' : count}
           </span>
@@ -158,7 +172,9 @@ export function NotificationsMenu({ pathname }: { pathname: string }) {
               <IconBell className="w-6 h-6 mx-auto text-slate-300" />
               <p className="mt-2 text-sm font-semibold text-slate-700">You're all caught up</p>
               <p className="mt-1 text-xs text-slate-400">
-                Access requests, patient verifications and open sessions will appear here.
+                {role === 'patient'
+                  ? 'Updates about your appointments and reports will appear here.'
+                  : 'Access requests, patient verifications and open sessions will appear here.'}
               </p>
             </div>
           ) : (

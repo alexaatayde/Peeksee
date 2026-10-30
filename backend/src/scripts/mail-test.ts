@@ -1,7 +1,6 @@
-import 'dotenv/config';
-import { createTransport } from 'nodemailer';
+import '../loadEnv.js';
 import { loadConfig } from '../config.js';
-import { resolveSmtpSettings } from '../services/emailService.js';
+import { createSmtpTransport, resolveSmtpSettings, smtpErrorDetails } from '../services/emailService.js';
 
 /**
  * Sends ONE real test email through the configured SMTP relay.
@@ -24,12 +23,7 @@ async function main(): Promise<void> {
   }
 
   const smtp = resolved.settings;
-  const transporter = createTransport({
-    host: smtp.host,
-    port: smtp.port,
-    secure: smtp.secure,
-    auth: smtp.user ? { user: smtp.user, pass: smtp.pass ?? '' } : undefined,
-  });
+  const transporter = createSmtpTransport(smtp);
 
   try {
     await transporter.sendMail({
@@ -40,7 +34,7 @@ async function main(): Promise<void> {
     });
     console.log(`mail:test — OK: message accepted by ${smtp.host}:${smtp.port} for ${to}`);
   } catch (err) {
-    console.error(`mail:test — FAILED: ${err instanceof Error ? err.message : String(err)}`);
+    console.error(`mail:test — FAILED via ${smtp.host}:${smtp.port} (secure: ${smtp.secure})`, smtpErrorDetails(err));
     process.exit(1);
   }
 }

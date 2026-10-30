@@ -46,30 +46,22 @@ const envSchema = z.object({
     .default('false')
     .transform((v) => v === 'true'),
   // --- Patient email verification (real SMTP only — no mock mode) ---
-  // Sending needs SMTP_HOST + a sender (MAIL_FROM, or the legacy alias
-  // SMTP_FROM). When unset, the app still boots and sign-up still works;
-  // the UI says honestly that no email could be sent (outbox rows stay
-  // pending until configured).
-  // EMAIL_MODE is a legacy variable: accepted and IGNORED — every mail goes
-  // through real SMTP (zod would otherwise silently strip it, hiding typos
-  // in pre-rework .env files).
+  // All five SMTP_* variables are required at startup (see
+  // REQUIRED_SMTP_VARS); they are optional here only so tests can build an
+  // unconfigured AppConfig directly. No defaults: a missing value must fail
+  // loudly, never fall back to some other account.
+  // EMAIL_MODE is a legacy variable: accepted and IGNORED.
   EMAIL_MODE: z.string().optional(),
-  SMTP_HOST: z.string().optional(),
-  SMTP_PORT: z.coerce.number().int().positive().default(587),
-  // Unset → derived from the port: 465 = SSL, anything else = STARTTLS.
-  SMTP_SECURE: z
-    .enum(['true', 'false'])
-    .optional()
-    .transform((v) => (v === undefined ? undefined : v === 'true')),
-  SMTP_USER: z.string().optional(),
+  SMTP_HOST: z.string().trim().optional(),
+  SMTP_PORT: z.coerce.number().int().positive().optional(),
+  SMTP_USER: z.string().trim().optional(),
   // Google app passwords are displayed with spaces — strip all whitespace.
   SMTP_PASS: z
     .string()
     .transform((v) => v.replace(/\s+/g, ''))
     .optional(),
-  MAIL_FROM: z.string().optional(),
-  // Legacy alias for MAIL_FROM (pre-2026-10-07 configs use SMTP_FROM).
-  SMTP_FROM: z.string().optional(),
+  // The only sender address. Every outgoing email uses it as "from".
+  SMTP_FROM: z.string().trim().optional(),
   // Base URL for links inside emails (the verification link is built from
   // this). Must be reachable from the patient's phone — set it to the unit's
   // LAN address / hostname in production, never localhost.
@@ -79,7 +71,18 @@ const envSchema = z.object({
 
 export type AppConfig = z.infer<typeof envSchema>;
 
+const REQUIRED_SMTP_VARS = ['SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASS', 'SMTP_FROM'] as const;
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
+  // MAIL_FROM used to take priority over SMTP_FROM, so a stale value left in
+  // the shell or an old env file silently changed the sender. Refuse it.
+  if (env.MAIL_FROM !== undefined) {
+    throw new Error('MAIL_FROM is no longer supported — remove it (shell, .env, or EnvironmentFile) and set SMTP_FROM instead');
+  }
+  const missingSmtp = REQUIRED_SMTP_VARS.filter((key) => !env[key]?.trim());
+  if (missingSmtp.length > 0) {
+    throw new Error(`Missing required SMTP setting(s): ${missingSmtp.join(', ')} — set them in backend/.env`);
+  }
   const result = envSchema.safeParse(env);
   if (!result.success) {
     const issues = result.error.issues
@@ -121,11 +124,9 @@ export const DEFAULT_TEST_CONFIG: AppConfig = {
   MOCK_PRINTER_FAIL: false,
   EMAIL_MODE: undefined,
   SMTP_HOST: undefined,
-  SMTP_PORT: 587,
-  SMTP_SECURE: undefined,
+  SMTP_PORT: undefined,
   SMTP_USER: undefined,
   SMTP_PASS: undefined,
-  MAIL_FROM: undefined,
   SMTP_FROM: undefined,
   APP_BASE_URL: undefined,
   EMAIL_VERIFICATION_TTL_MINUTES: 24 * 60,

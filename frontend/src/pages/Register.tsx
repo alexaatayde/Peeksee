@@ -26,7 +26,7 @@ interface Facility {
 
 /** Stitch sign-up page. One route, three role variants — each portal submits
  *  ONLY to its own sign-up endpoint; the role is assigned by the server.
- *  - patient: self-registration → pending until an Admin issues the Patient ID
+ *  - patient: self-registration → Patient ID assigned automatically; sign-in after email verification
  *  - healthworker: registration → pending until a SuperAdmin approves
  *  - admin: access request → pending, cannot sign in until SuperAdmin approval
  */
@@ -63,6 +63,9 @@ export function Register() {
   // "email sent" — it repeats exactly what the server reported.
   const [emailDelivery, setEmailDelivery] = useState<EmailDelivery | null>(null);
   const [emailNote, setEmailNote] = useState<string | null>(null);
+  // Development builds of the backend explain a failed send (stage + SMTP
+  // code, never credentials). Production never sends it.
+  const [emailDiagnostic, setEmailDiagnostic] = useState<{ stage: string; code?: string; responseCode?: number; hint: string } | null>(null);
   const [resending, setResending] = useState(false);
   const [resendError, setResendError] = useState<string | null>(null);
   const [resendCooldown, setResendCooldown] = useState(0);
@@ -94,8 +97,10 @@ export function Register() {
       if (!res.ok) {
         throw new ApiError(res.status, 'ERROR', body.error?.message ?? 'Unable to resend the email');
       }
-      setEmailDelivery(body.delivery ?? 'sent');
-      setEmailNote(body.message ?? 'Verification email sent.');
+      // Never assume "sent" when the server did not say so.
+      setEmailDelivery(body.delivery ?? 'unavailable');
+      setEmailNote(body.message ?? null);
+      if (body.delivery === 'sent') setEmailDiagnostic(null);
       setResendCooldown(RESEND_COOLDOWN_SECONDS);
     } catch (err) {
       setResendError(err instanceof ApiError ? err.message : 'Unable to resend the email. Try again.');
@@ -167,7 +172,11 @@ export function Register() {
         }),
       });
       const body = (await res.json()) as {
-        email?: { delivery?: EmailDelivery; message?: string };
+        email?: {
+          delivery?: EmailDelivery;
+          message?: string;
+          diagnostic?: { stage: string; code?: string; responseCode?: number; hint: string };
+        };
         error?: { message?: string; code?: string };
       };
       if (!res.ok) {
@@ -176,6 +185,7 @@ export function Register() {
       if (role === 'patient' && body.email) {
         setEmailDelivery(body.email.delivery ?? 'unavailable');
         setEmailNote(body.email.message ?? null);
+        setEmailDiagnostic(body.email.diagnostic ?? null);
       }
       setSubmitted(true);
     } catch (err) {
@@ -276,6 +286,13 @@ export function Register() {
                   <p className="text-[11px] leading-relaxed text-slate-600">
                     {emailNote ?? 'Please check your email to verify your PeekSee account.'}
                   </p>
+                  {emailDelivery !== 'sent' && emailDiagnostic && (
+                    <p className="text-[11px] leading-relaxed text-amber-800 font-mono break-words">
+                      Dev diagnostic — stage: {emailDiagnostic.stage}
+                      {emailDiagnostic.code ? `, code: ${emailDiagnostic.code}` : ''}
+                      {emailDiagnostic.responseCode ? `, SMTP ${emailDiagnostic.responseCode}` : ''}. {emailDiagnostic.hint}
+                    </p>
+                  )}
                   <p className="text-[11px] leading-relaxed text-slate-600">
                     You can sign in as soon as your email is verified. Your Patient ID is issued at the health
                     center — visit the staff to verify your identity.

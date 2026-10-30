@@ -1,4 +1,4 @@
-import 'dotenv/config';
+import './loadEnv.js';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -6,14 +6,14 @@ import { pino } from 'pino';
 import { pinoHttp } from 'pino-http';
 import { loadConfig } from './config.js';
 import { createApp } from './app.js';
-import { openDatabase } from './db/index.js';
+import { findUserByEmail, openDatabase } from './db/index.js';
 import { createAuditService } from './services/auditService.js';
 import { createCameraService } from './services/camera/index.js';
 import { createGpioService } from './services/gpio/index.js';
 import { createImageProcessingService } from './services/imageProcessingService.js';
 import { createInferenceService } from './services/inferenceService.js';
 import { createPrinterService } from './services/printerService.js';
-import { createEmailService, startOutboxWorker } from './services/emailService.js';
+import { createEmailService, requeueUndelivered, startOutboxWorker } from './services/emailService.js';
 import { seedSuperAdmin } from './seed/superadmin.js';
 import { attachSocket } from './socket.js';
 
@@ -44,29 +44,56 @@ async function main(): Promise<void> {
   const db = openDatabase(config);
   const audit = createAuditService(db);
   await seedSuperAdmin(db, config, audit);
+  // Startup only creates the SuperAdmin. If .env names dev test accounts that
+  // are not in the database, every sign-in with them fails with
+  // INVALID_CREDENTIALS — say so once, naming only the env variable.
+  if (config.NODE_ENV !== 'production') {
+    const missing = ['SEED_ADMIN_EMAIL', 'SEED_HEALTHWORKER_EMAIL', 'SEED_PATIENT_EMAIL'].filter((key) => {
+      const value = process.env[key];
+      return value && !findUserByEmail(db, value);
+    });
+    if (missing.length > 0) {
+      logger.warn({ missing }, 'dev test accounts from .env are not in the database — run `npm run seed:dev` to create them');
+    }
+  }
   // MOCK_CAMERA_FAIL only shapes the mock provider; the real provider never sees it.
   const camera = createCameraService(config, config.HARDWARE_MODE === 'mock' ? { fail: config.MOCK_CAMERA_FAIL } : {});
   const gpio = createGpioService(config);
   const imageProcessing = createImageProcessingService(config);
   const inference = createInferenceService(config);
   const printer = createPrinterService(config);
-  const email = createEmailService(db, config, audit);
+  // Send/retry failures log the full SMTP error (code, responseCode,
+  // response, command, message) through pino.
+  const email = createEmailService(db, config, audit, (level, msg, extra) => logger[level](extra, msg));
 
-  // SMTP startup check: log whether the relay is reachable. Missing settings
-  // or an unreachable relay are warnings only — the app keeps running and
-  // sign-up answers honestly that the email could not be sent. No SMTP
-  // credentials are logged, only the host.
+  // Show which SMTP account is in use. Never logs the password itself, only
+  // whether it is set.
+  logger.info(
+    {
+      SMTP_HOST: config.SMTP_HOST,
+      SMTP_PORT: config.SMTP_PORT,
+      SMTP_SECURE: config.SMTP_PORT === 465,
+      SMTP_USER: config.SMTP_USER,
+      SMTP_FROM: config.SMTP_FROM,
+      SMTP_PASS: { set: Boolean(config.SMTP_PASS) },
+    },
+    'SMTP settings in use',
+  );
+  // transporter.verify(): connects, upgrades with STARTTLS (587) or TLS
+  // (465), and logs in. A failure is logged but not fatal — mail queues and
+  // retries.
   const smtpCheck = await email.check();
   if (smtpCheck.ok) {
-    logger.info({ smtpHost: config.SMTP_HOST }, 'SMTP reachable — verification emails can be sent');
-  } else if (email.configured) {
-    logger.warn({ smtpHost: config.SMTP_HOST, reason: smtpCheck.reason }, 'SMTP check failed — verification emails will queue and retry in the background');
+    logger.info('SMTP verify OK — logged in to the relay');
   } else {
-    // One clear warning naming exactly which variables are missing (the
-    // reason is built by resolveSmtpSettings; never any values). The app
-    // keeps running — sign-up answers honestly that no email was sent.
-    logger.warn({ reason: smtpCheck.reason }, 'SMTP not configured — verification emails cannot be sent');
+    logger.error(
+      { reason: smtpCheck.reason, ...smtpCheck.error, stage: smtpCheck.failure?.stage, hint: smtpCheck.failure?.hint },
+      'SMTP verify FAILED — emails will queue and retry in the background',
+    );
   }
+  // Emails that failed under an older config retry now with this one.
+  const requeued = requeueUndelivered(db, config.EMAIL_VERIFICATION_TTL_MINUTES);
+  if (requeued > 0) logger.info({ requeued }, 'undelivered emails re-queued for retry with current SMTP settings');
   // Background retry for queued outbox rows (offline units catch up later).
   const outboxWorker = startOutboxWorker(email, (msg, extra) => logger.info(extra, msg));
 
