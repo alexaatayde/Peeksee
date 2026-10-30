@@ -85,10 +85,10 @@ export const VERIFICATION_SENT_MESSAGE =
   'Verification email sent. Please check your email to verify your PeekSee account.';
 
 export const VERIFICATION_QUEUED_MESSAGE =
-  "We couldn't reach the email server right now. Your verification email is queued and will be sent automatically — you can also try resending here in a moment. You can already sign in.";
+  "We couldn't reach the email server right now. Your verification email is queued and will be sent automatically — you can also try resending here in a moment.";
 
 export const VERIFICATION_UNAVAILABLE_MESSAGE =
-  'No email server is available on this device right now, so the verification email is queued and will be sent when the device is online. You can already sign in.';
+  'No email server is available right now, so your verification email is queued and will be sent automatically. Sign in after confirming your email — staff at the health center can also confirm it in person.';
 
 export const VERIFICATION_REQUIRED_MESSAGE = 'Please verify your email first';
 
@@ -158,7 +158,7 @@ async function sendVerificationEmail(
     {
       to: user.email,
       subject: 'Verify your PeekSee account',
-      text: `Welcome to PeekSee.\n\nPlease confirm your email address (you can already sign in):\n${link}\n\nThis link expires after ${Math.round(config.EMAIL_VERIFICATION_TTL_MINUTES / 60)} hours and can be used once.`,
+      text: `Welcome to PeekSee.\n\nPlease verify your email address to activate your account:\n${link}\n\nThis link expires after ${Math.round(config.EMAIL_VERIFICATION_TTL_MINUTES / 60)} hours and can be used once.`,
     },
     user.id,
   );
@@ -232,10 +232,17 @@ export function createAuthRouter(
         auditAuth.loginFailed(audit, email, 'invalid_credentials');
         throw Errors.invalidCredentials();
       }
-      // Patients can sign in without a verified email: an offline unit may
-      // have no way to deliver the link (decision 2026-10-30). Their account
-      // is active from registration; email verification only confirms the
-      // contact address. Admin/HealthWorker pending rules unchanged.
+      // Patient accounts must complete email verification before they can
+      // reach any protected feature (checked before the approval status —
+      // the message tells them exactly what to do, and the client offers a
+      // resend option on this code).
+      if (user.role === 'patient' && !user.email_verified) {
+        audit.log({ actorId: null, action: 'auth.unverified_email', details: { email } });
+        throw new ApiError(403, 'EMAIL_UNVERIFIED', VERIFICATION_REQUIRED_MESSAGE);
+      }
+      // Patients no longer wait for Admin approval: email verification
+      // activates the account (the Admin only issues the Patient ID, which
+      // never blocks sign-in). Admin/HealthWorker pending rules unchanged.
       if (user.status === 'pending' && user.role !== 'patient') {
         auditAuth.loginFailed(audit, email, 'pending_approval');
         throw Errors.pendingApproval();
@@ -318,8 +325,9 @@ export function createAuthRouter(
         role,
         facilityCode: body.facilityCode,
       });
-      // Patients get a verification email to confirm their address (it does
-      // not gate sign-in; offline it waits in the outbox). The response carries the honest delivery outcome — the UI must never say
+      // Patient accounts require email verification (the Email Address field
+      // is the verification channel, not just contact information). The
+      // response carries the honest delivery outcome — the UI must never say
       // "email sent" unless delivery === 'sent'.
       let email: { delivery: EmailDelivery; message: string; diagnostic?: SmtpFailureSummary } | undefined;
       if (role === 'patient') {
@@ -331,7 +339,7 @@ export function createAuthRouter(
           ...signupEmailDiagnostic(config, result.failure),
         };
       }
-      res.status(201).json({ userId, status: role === 'patient' ? 'active' : 'pending', portal, email });
+      res.status(201).json({ userId, status: 'pending', portal, email });
     }),
   );
 
@@ -450,7 +458,11 @@ export function createAuthRouter(
         auditAuth.loginFailed(audit, email, 'invalid_credentials');
         throw Errors.invalidCredentials();
       }
-      // Same rules as the portal login above (no email gate for patients).
+      if (user.role === 'patient' && !user.email_verified) {
+        audit.log({ actorId: null, action: 'auth.unverified_email', details: { email } });
+        throw new ApiError(403, 'EMAIL_UNVERIFIED', VERIFICATION_REQUIRED_MESSAGE);
+      }
+      // Same activation rule as the portal login above.
       if (user.status === 'pending' && user.role !== 'patient') {
         auditAuth.loginFailed(audit, email, 'pending_approval');
         throw Errors.pendingApproval();
@@ -506,7 +518,7 @@ export function createAuthRouter(
         };
       }
       // SuperAdmin cannot self-register; it is seeded from the environment only.
-      res.status(201).json({ userId, status: body.role === 'patient' ? 'active' : 'pending', email });
+      res.status(201).json({ userId, status: 'pending', email });
     }),
   );
 
@@ -569,11 +581,9 @@ async function createPendingAccount(
     const result = db
       .prepare(
         `INSERT INTO users (email, password_hash, full_name, phone, role, status, facility_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, 'pending', ?)`,
       )
-      // Patients are active at once (no approval, no email gate — the unit may
-      // be offline). Admin / Health Worker requests wait for SuperAdmin approval.
-      .run(body.email, passwordHash, body.fullName, body.phone ?? null, body.role, body.role === 'patient' ? 'active' : 'pending', facilityId);
+      .run(body.email, passwordHash, body.fullName, body.phone ?? null, body.role, facilityId);
     const userId = Number(result.lastInsertRowid);
     if (body.role === 'patient') {
       // Demographics snapshot + the clinical record. The Patient ID is

@@ -9,8 +9,10 @@ import { createTestContext, insertActiveUser, type TestContext } from './helpers
  * Patient email verification (migrations 006/007, offline-first since
  * 2026-10-30). Tokens are random, stored hashed (email_tokens), single-use
  * and expiring; the link travels only inside the email (email_outbox).
- * Email does NOT gate sign-in: an offline Pi may have no way to send it.
- * The test context has no SMTP configured, i.e. an offline unit.
+ * Patient accounts sign in only after confirming their email (the online
+ * Patient portal, decision 2026-10-30). The outbox is offline-safe: with no
+ * relay the email waits and is sent later. The test context has no SMTP
+ * configured, i.e. the email is queued.
  */
 
 async function registerPatient(email = 'verify@test.local') {
@@ -44,10 +46,10 @@ describe('patient email verification (offline-first)', () => {
   });
   afterEach(() => ctx.cleanup());
 
-  it('registration works with no email server: active account, link queued, token stored hashed', async () => {
+  it('registration works with no email server: pending account, link queued, token stored hashed', async () => {
     const res = await registerPatient();
     expect(res.status).toBe(201);
-    expect(res.body.status).toBe('active');
+    expect(res.body.status).toBe('pending');
     expect(res.body.email).toMatchObject({ delivery: 'unavailable', message: VERIFICATION_UNAVAILABLE_MESSAGE });
 
     const user = ctx.db.prepare(`SELECT id, status, email_verified FROM users WHERE email = 'verify@test.local'`).get() as {
@@ -55,7 +57,7 @@ describe('patient email verification (offline-first)', () => {
       status: string;
       email_verified: number;
     };
-    expect(user).toMatchObject({ status: 'active', email_verified: 0 });
+    expect(user).toMatchObject({ status: 'pending', email_verified: 0 });
 
     // The email waits in the outbox until SMTP is configured and reachable.
     const mail = latestOutbox('verify@test.local')!;
@@ -73,9 +75,17 @@ describe('patient email verification (offline-first)', () => {
     expect(actions()).toEqual(expect.arrayContaining(['email.verification_sent', 'email.send_unavailable']));
   });
 
-  it('a patient can sign in before verifying their email (offline unit)', async () => {
+  it('sign-in waits for email confirmation; the link activates the account', async () => {
     await registerPatient();
     const agent = request.agent(ctx.app);
+    const before = await agent.post('/api/auth/patient/login').send({ email: 'verify@test.local', password: 'password-123' });
+    expect(before.status).toBe(403);
+    expect(before.body.error.code).toBe('EMAIL_UNVERIFIED');
+    expect(before.headers['set-cookie']).toBeUndefined();
+    expect(actions()).toContain('auth.unverified_email');
+
+    const token = tokenFromBody(latestOutbox('verify@test.local')!.body);
+    expect((await request(ctx.app).post('/api/auth/patient/verify-email').send({ token })).status).toBe(200);
     const login = await agent.post('/api/auth/patient/login').send({ email: 'verify@test.local', password: 'password-123' });
     expect(login.status).toBe(200);
     expect((await agent.get('/api/auth/me')).body.user.email).toBe('verify@test.local');

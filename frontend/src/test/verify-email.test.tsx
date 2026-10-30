@@ -26,7 +26,7 @@ describe('patient email verification UI', () => {
             json(
               {
                 userId: 9,
-                status: 'active',
+                status: 'pending',
                 portal: 'patient',
                 email: { delivery: 'sent', message: 'Verification email sent. Please check your email to verify your PeekSee account.' },
               },
