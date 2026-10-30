@@ -129,7 +129,8 @@ export async function loginCookie(app: Express, email: string, password: string)
   return setCookie[0].split(';')[0];
 }
 
-/** Directly inserts an ACTIVE, email-verified user with a fast test hash,
+/** Directly inserts an ACTIVE, email-verified user (email_verified = 1, as
+ *  patient sign-in requires) with a fast test hash,
  *  bypassing the register flow (test bootstrap = a fully usable account). */
 export async function insertActiveUser(
   db: Database.Database,
@@ -140,8 +141,8 @@ export async function insertActiveUser(
   const passwordHash = await hashPassword(password, TEST_HASH_OPTIONS);
   const result = db
     .prepare(
-      `INSERT INTO users (email, password_hash, full_name, role, status, email_verified_at)
-       VALUES (?, ?, ?, ?, 'active', datetime('now'))`,
+      `INSERT INTO users (email, password_hash, full_name, role, status, email_verified, email_verified_at)
+       VALUES (?, ?, ?, ?, 'active', 1, datetime('now'))`,
     )
     .run(email, passwordHash, `Test ${role}`, role);
   return Number(result.lastInsertRowid);
