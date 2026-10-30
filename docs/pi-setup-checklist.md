@@ -44,7 +44,7 @@ document doesn't mention.
 | `SIDECAR_URL` | `http://unix:/run/peeksee/sidecar.sock:` | |
 | `PWM_CHIP`, `PWM_PERIOD_NS` | confirm on device | Default `pwmchip2` / 1 kHz is **unverified**, see `docs/hardware.md`. |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | relay, or none | Optional (all five or none). Offline or unset: emails are queued and sent when reachable. Patient sign-in waits for email confirmation. |
-| `APP_BASE_URL` | `https://peeksee.lan` | Used in verification-email links; must be reachable from patient phones. |
+| `APP_BASE_URL` | `https://portal.peeksee.ph` | Email links go to the online Patient portal (patients don't connect to the Pi). |
 | `COOKIE_SECURE` | `true` | Target is HTTPS (`docs/pi-https.md`). `false` only for HTTP bench testing. |
 | `MOCK_CAMERA_FAIL`, `MOCK_PRINTER_FAIL` | unset | Dev only. |
 
@@ -112,6 +112,7 @@ Do this with the clinical lead before any patient screening. Use a staff volunte
 
 ## Open items to settle before go-live
 
-- Choose the HTTPS option per site (local CA, public DNS-01 certificate, or both): see `pi-https.md`.
+- HTTPS is decided (`pi-https.md`): local PeekSee CA on staff devices for the Pi; public domain +
+  Let's Encrypt for the online portal. Fit the Pi 5 RTC battery so TLS to the portal works after offline periods.
 - How post-release corrections (`_v1 → _v2`) work; see the comments on the release and regenerate routes in
   `backend/src/routes/screenings.ts`.
