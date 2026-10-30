@@ -145,6 +145,9 @@ describe('reports', () => {
 
   it('serves the PDF inline for preview and as attachment for download, audit-logged', async () => {
     const { ctx, hw, screeningId } = state;
+    // Download (export) of a result-bearing report needs released results.
+    await hw.post(`/api/screenings/${screeningId}/finish`);
+    await hw.post(`/api/screenings/${screeningId}/release`);
     await hw.post(`/api/screenings/${screeningId}/reports/provider_chart/generate`);
 
     const preview = await hw.get(`/api/screenings/${screeningId}/reports/provider_chart/pdf`);
@@ -170,6 +173,8 @@ describe('reports', () => {
     await hw.post(`/api/screenings/${sibling.body.screening.id}/capture`).send({ eye: 'os' });
     await hw.post(`/api/screenings/${sibling.body.screening.id}/analyze`).send({ eye: 'os' });
     await hw.post(`/api/screenings/${sibling.body.screening.id}/finish`);
+    // Only a released sibling fills the other eye column.
+    await hw.post(`/api/screenings/${sibling.body.screening.id}/release`);
 
     const gen = await hw.post(`/api/screenings/${screeningId}/reports/provider_chart/generate`);
     expect(gen.status).toBe(201);

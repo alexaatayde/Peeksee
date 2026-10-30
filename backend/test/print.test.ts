@@ -26,6 +26,9 @@ async function screeningWithReport(hw: ReturnType<typeof request.agent>, ctx: Te
   const id = session.body.screening.id as number;
   await hw.post(`/api/screenings/${id}/capture`).send({ eye: 'os' });
   await hw.post(`/api/screenings/${id}/analyze`).send({ eye: 'os' });
+  // Printing a report that shows the AI result needs released results.
+  await hw.post(`/api/screenings/${id}/finish`);
+  await hw.post(`/api/screenings/${id}/release`);
   return { screeningId: id };
 }
 

@@ -311,13 +311,14 @@ export function buildReportContext(
   }
 
   // Sibling-eye screening: when the other eye was screened in a separate
-  // session for the same patient within this visit window, its column in the
-  // two-column report layout is filled from that sibling (Stitch layout).
+  // session for the same patient, its column in the two-column report layout
+  // is filled from that sibling (Stitch layout) — but only once the sibling's
+  // results are RELEASED, so a released PDF never carries an unreleased result.
   const sibling = db
     .prepare(
       `SELECT id, laterality FROM screenings
        WHERE patient_id = ? AND id != ? AND laterality IN ('od','os')
-         AND status IN ('analyzed','pending_review','released')
+         AND status = 'released'
        ORDER BY started_at DESC LIMIT 1`,
     )
     .get(screening.patient_id, screeningId) as { id: number; laterality: 'od' | 'os' } | undefined;

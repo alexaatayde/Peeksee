@@ -111,6 +111,11 @@ test.describe('happy path: full screening workflow (3100)', () => {
     await expect(page.getByText(/real-hardware numbers are unmeasured/i)).toBeVisible();
     await expect(page.getByText('Overall screening recommendation')).toBeVisible();
 
+    // Printing and downloading wait for the results to be released (review step).
+    const screeningId = Number(new URL(page.url()).pathname.split('/').pop());
+    expect((await context.request.post(`${base}/api/screenings/${screeningId}/release`)).status()).toBe(200);
+    await page.reload();
+
     /* ---- 6. Reports: generate both PDFs, download, regenerate, print ---- */
     const chartCard = page.getByTestId('report-card-provider_chart');
     await chartCard.getByRole('button', { name: /Generate PDF/i }).click();
@@ -192,6 +197,7 @@ test.describe('forced failure: printer error (3102)', () => {
     await request.post(`${base}/api/screenings/${screening.id}/capture`, { data: { eye: 'od' } });
     await request.post(`${base}/api/screenings/${screening.id}/analyze`, { data: { eye: 'od' } });
     await request.post(`${base}/api/screenings/${screening.id}/finish`);
+    await request.post(`${base}/api/screenings/${screening.id}/release`);
     await request.post(`${base}/api/screenings/${screening.id}/reports/provider_chart/generate`);
 
     await loginViaUi(page, base);

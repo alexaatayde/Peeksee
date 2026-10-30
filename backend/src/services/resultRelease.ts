@@ -55,3 +55,19 @@ export function screeningsForViewer<T extends { status: string }>(rows: T[], vie
       : { ...row, classification: null, confidence: null, findings_json: null, remarks: null, report_pdf_path: null },
   );
 }
+
+export const RELEASE_BEFORE_DISTRIBUTING_MESSAGE =
+  'Release the results before printing or downloading this report — it shows the AI result.';
+
+/**
+ * Printing or downloading (exporting) a report hands the AI result out of
+ * the review step, so it is refused until the screening is released —
+ * unless the report carries no AI result (no ai_results for the screening;
+ * other-eye results come only from released siblings, see reportService).
+ * Staff can still PREVIEW the PDF in the browser to review it.
+ */
+export function assertMayDistributeReport(db: Database.Database, screening: { id: number; status: string }): void {
+  if (screening.status === 'released') return;
+  const hasResult = db.prepare(`SELECT 1 FROM ai_results WHERE screening_id = ? LIMIT 1`).get(screening.id);
+  if (hasResult) throw new ApiError(409, 'RESULTS_NOT_RELEASED', RELEASE_BEFORE_DISTRIBUTING_MESSAGE);
+}

@@ -22,7 +22,7 @@ import {
   REPORT_TYPE_TITLES,
   type ReportType,
 } from '../services/reportService.js';
-import { assertPatientMaySeeResults, ENDED_STATUSES } from '../services/resultRelease.js';
+import { assertMayDistributeReport, assertPatientMaySeeResults, ENDED_STATUSES } from '../services/resultRelease.js';
 import { emitScreeningEvent, emitUserEvent } from '../socket/events.js';
 import { ApiError, Errors } from '../lib/ApiError.js';
 
@@ -594,6 +594,8 @@ export function createScreeningsRouter(
     if (!report || !fs.existsSync(report.pdf_path)) throw Errors.notFound('Report');
     const download = req.query.download === '1';
     if (download) {
+      // Downloading is exporting: blocked until release when it shows a result.
+      assertMayDistributeReport(db, screening);
       audit.log({
         actorId: req.user!.id,
         action: 'report.exported',
@@ -609,6 +611,7 @@ export function createScreeningsRouter(
 
   router.post('/:id/reports/:type/print', ...write, asyncHandler(async (req, res) => {
     const screening = getScreening(db, Number(req.params.id));
+    assertMayDistributeReport(db, screening);
     const type = parseReportType(req.params.type);
     let report = getReport(db, screening.id, type);
     if (!report) {
