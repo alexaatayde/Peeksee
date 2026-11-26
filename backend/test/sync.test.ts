@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import { createTestContext, insertActiveUser, type TestContext } from './helpers.js';
+import { createTestContext, insertActiveUser, type TestContext, loginPath } from './helpers.js';
 
 /**
  * Offline sync (Increment 4): idempotent writes by client UUID, LWW patient
@@ -15,7 +15,7 @@ describe('sync', () => {
     ctx = await createTestContext();
     await insertActiveUser(ctx.db, 'healthworker', 'hw@test.local');
     hw = request.agent(ctx.app);
-    await hw.post('/api/auth/login').send({ email: 'hw@test.local', password: 'password-123' });
+    await hw.post(loginPath('hw@test.local')).send({ email: 'hw@test.local', password: 'password-123' });
   });
   afterEach(() => ctx.cleanup());
 
@@ -52,44 +52,49 @@ describe('sync', () => {
     expect(first.body.patients.length).toBeGreaterThanOrEqual(1); // refreshed list for badges
   });
 
-  it('patient_update is last-write-wins with a conflict flag when the server copy is newer', async () => {
-    const staleIso = new Date(Date.now() - 3_600_000).toISOString();
+  it('patient_update is version-checked: a stale or unversioned edit is never applied, a current one is', async () => {
     const created = await hw.post('/api/sync').send({
-      writes: [{ clientUuid: 'client-uuid-0002', op: 'patient_create', data: patientData, updatedAt: staleIso }],
+      writes: [{ clientUuid: 'client-uuid-0002', op: 'patient_create', data: patientData, updatedAt: new Date().toISOString() }],
     });
-    const patientId = created.body.results[0].patientId as number;
+    const patientId = created.body.results[0].patientId as string;
+    const versionOf = () => (ctx.db.prepare(`SELECT version FROM patients WHERE uuid = ?`).get(patientId) as { version: number }).version;
+    const baseVersion = versionOf();
 
-    // Server changes the patient AFTER the offline edit was made.
+    // Server changes the patient AFTER the offline edit was based on baseVersion.
     const serverPatch = await hw.patch(`/api/patients/${patientId}`).send({ phone: '+63 900 999 9999' });
     expect(serverPatch.status).toBe(200);
+    expect(versionOf()).toBe(baseVersion + 1);
 
     const conflict = await hw.post('/api/sync').send({
       writes: [
         {
-          clientUuid: 'client-uuid-0002',
+          clientUuid: 'client-uuid-0003',
           op: 'patient_update',
           data: { id: patientId, fullName: 'Offline Edit', phone: '+63 900 111 0000' },
-          updatedAt: staleIso, // older than the server edit
+          updatedAt: new Date(Date.now() + 3_600_000).toISOString(), // a clock ahead no longer wins
+          baseVersion,
         },
       ],
     });
-    expect(conflict.body.results[0].ok).toBe(false);
-    expect(conflict.body.results[0].conflict).toBe(true);
+    expect(conflict.body.results[0]).toMatchObject({ ok: false, conflict: true, code: 'CONFLICT', serverVersion: baseVersion + 1 });
     const row = ctx.db.prepare(`SELECT full_name FROM patients WHERE uuid = ?`).get(patientId) as { full_name: string };
     expect(row.full_name).toBe('Offline Patient'); // never overwritten by the stale edit
 
-    // A newer client edit wins.
-    const newer = await hw.post('/api/sync').send({
+    // No version at all (queued before M3.1): refused for review, even with a future clock.
+    const unversioned = await hw.post('/api/sync').send({
       writes: [
-        {
-          clientUuid: 'client-uuid-0003',
-          op: 'patient_update',
-          data: { id: patientId, fullName: 'Newer Offline Edit' },
-          updatedAt: new Date(Date.now() + 3_600_000).toISOString(),
-        },
+        { clientUuid: 'client-uuid-0004', op: 'patient_update', data: { id: patientId, fullName: 'Blind' }, updatedAt: new Date(Date.now() + 3_600_000).toISOString() },
       ],
     });
-    expect(newer.body.results[0].ok).toBe(true);
+    expect(unversioned.body.results[0]).toMatchObject({ ok: false, conflict: true, code: 'VERSION_UNKNOWN' });
+
+    // Based on the current version: applied.
+    const current = await hw.post('/api/sync').send({
+      writes: [
+        { clientUuid: 'client-uuid-0005', op: 'patient_update', data: { id: patientId, fullName: 'Newer Offline Edit' }, updatedAt: new Date().toISOString(), baseVersion: baseVersion + 1 },
+      ],
+    });
+    expect(current.body.results[0].ok).toBe(true);
     const updated = ctx.db.prepare(`SELECT full_name FROM patients WHERE uuid = ?`).get(patientId) as { full_name: string };
     expect(updated.full_name).toBe('Newer Offline Edit');
   });

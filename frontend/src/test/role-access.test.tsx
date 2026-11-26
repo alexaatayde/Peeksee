@@ -63,7 +63,7 @@ describe('sidebar by role', () => {
     ['healthworker', false, false],
   ] as const)('%s: Activity Logs=%s, Users=%s', (role, logs, users) => {
     signIn(role);
-    renderAt('/dashboard');
+    renderAt('/reports'); // open to every operator role
     expect(nav().textContent?.includes('Activity Logs')).toBe(logs);
     expect(nav().textContent?.includes('Users')).toBe(users);
     expect(nav().textContent).toContain('Patient Reports');

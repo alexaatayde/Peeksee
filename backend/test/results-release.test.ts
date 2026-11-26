@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import { createTestContext, insertActiveUser, type TestContext } from './helpers.js';
+import { createTestContext, insertActiveUser, type TestContext, loginPath } from './helpers.js';
 
 /**
  * pending_review → released: patients see results and PDFs only after a
@@ -23,7 +23,7 @@ describe('results release workflow', () => {
     ctx.db.prepare(`UPDATE users SET email_verified = 1 WHERE id = ?`).run(ptUserId);
 
     hw = request.agent(ctx.app);
-    await hw.post('/api/auth/login').send({ email: 'hw@test.local', password: 'password-123' });
+    await hw.post(loginPath('hw@test.local')).send({ email: 'hw@test.local', password: 'password-123' });
 
     const created = await hw.post('/api/patients').send({ fullName: 'Release Patient', dob: '1950-05-05', gender: 'female' });
     patientId = created.body.patient.id;
@@ -95,7 +95,7 @@ describe('results release workflow', () => {
     const logs = await (async () => {
       const admin = request.agent(ctx.app);
       await insertActiveUser(ctx.db, 'admin', 'admin@test.local');
-      await admin.post('/api/auth/login').send({ email: 'admin@test.local', password: 'password-123' });
+      await admin.post(loginPath('admin@test.local')).send({ email: 'admin@test.local', password: 'password-123' });
       return (await admin.get('/api/audit-logs?range=today')).body.logs as { action: string; label: string }[];
     })();
     expect(logs.find((l) => l.action === 'screening.released')?.label).toBe('Results Released');

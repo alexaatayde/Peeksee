@@ -18,6 +18,7 @@ import {
 } from '../../components/patient/ui';
 import { PageTitle } from '../../components/patient/PageHeading';
 import { ApiError } from '../../lib/api';
+import { subscribeAppointmentUpdates } from '../../lib/liveUpdates';
 import { listAppointments, listReports } from '../../lib/patientApi';
 import {
   firstNameOf,
@@ -27,6 +28,7 @@ import {
   formatWeekday,
 } from '../../lib/patientFormat';
 import type { Appointment, ReportSummary } from '../../lib/patientTypes';
+import { clinicWallClock, useClinicTimeZone } from '../../lib/clinicTime';
 import { useAuth } from '../../stores/auth';
 
 /** Up to two: the next upcoming first, then the most recent past ones. */
@@ -37,14 +39,16 @@ function pickAppointments(list: Appointment[], now = new Date()): Appointment[] 
 }
 
 function AppointmentRow({ appt }: { appt: Appointment }) {
-  const start = new Date(appt.start);
+  // Displayed in clinic time (audit B2); pickAppointments compares the real instants.
+  const tz = useClinicTimeZone();
+  const start = clinicWallClock(appt.start, tz);
   return (
     <div className="flex items-center gap-3.5 py-3.5 border-t border-pk-tint first:border-t-0 first:pt-1">
       <DateTile month={formatMonthShort(start)} day={start.getDate()} />
       <div className="flex-1 min-w-0">
         <div className="text-[15px] font-medium leading-[1.3]">{appt.type}</div>
         <div className="text-[13px] text-pk-muted leading-[1.45]">
-          {formatWeekday(start)} · {formatTimeRange(start, new Date(appt.end))}
+          {formatWeekday(start)} · {formatTimeRange(start, clinicWallClock(appt.end, tz))}
         </div>
         {appt.healthWorker && (
           <div className="text-[13px] text-pk-muted leading-[1.45]">
@@ -124,6 +128,10 @@ export function PatientDashboard() {
   }, [patient]);
 
   useEffect(loadAppointments, [loadAppointments]);
+  useEffect(
+    () => (patient ? subscribeAppointmentUpdates(() => loadAppointments()) : undefined),
+    [patient, loadAppointments],
+  );
   useEffect(loadReports, [loadReports]);
 
   const idPending = patient !== null && !patient.id;

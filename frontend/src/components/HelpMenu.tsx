@@ -38,7 +38,7 @@ const SECTIONS: { title: string; body: string; roles?: string[] }[] = [
   },
   {
     title: 'Screening sessions',
-    body: 'A session walks through Preparation, Alignment, Capture, Processing and Result. Reports can be generated and printed from the result screen.',
+    body: 'A session walks through Preparation, Alignment, Capture, Processing and Result. The Screening Report can be generated and downloaded from the result screen.',
     roles: OPERATOR_ROLES,
   },
   {
@@ -110,7 +110,7 @@ export function HelpMenu({
             <button
               type="button"
               onClick={close}
-              className="px-4 py-2 rounded-full bg-[#185699] text-white text-xs font-semibold hover:opacity-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#185699]/50"
+              className="px-4 py-2 rounded-full bg-[#123A6B] text-white text-xs font-semibold hover:opacity-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#123A6B]/50"
             >
               Got it
             </button>

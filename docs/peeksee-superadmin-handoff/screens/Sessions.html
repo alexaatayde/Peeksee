@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>PeekSee Sessions</title>
+
+<link rel="stylesheet" href="../assets/peeksee-admin.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#F5F8FC}
+a{color:#0B2545}a:hover{color:#2F6FD0}
+</style>
+</helmet>
+<div class="app">
+<div class="wrap">
+  <header class="hdr">
+    <a href="Main.html" style="display:block;flex:none"><img src="../assets/peeksee-logo.png" alt="Peeksee" style="height:28px;width:auto;display:block"></a>
+    <span class="chip">SuperAdmin</span>
+    <span class="sp"></span>
+    <label class="srch"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg><input type="search" placeholder="Search users, facilities, logs" aria-label="Search"></label>
+    <div class="tools">
+      <button class="rb" type="button" aria-label="Notifications, 3 unread"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"></path><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"></path></svg><span class="dot">3</span></button>
+      <button class="who" type="button"><span class="av">SA</span><span><span class="who-n">System Admin</span><span class="who-r">SuperAdmin</span></span></button>
+    </div>
+  </header>
+
+  <div class="row">
+    <nav class="side" aria-label="SuperAdmin">
+      <p class="ng">Overview</p>
+      <a class="ni" href="Main.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"></path></svg>Dashboard</a>
+      <p class="ng">People</p>
+      <a class="ni" href="Users.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"></circle><path d="M2.5 20c.8-3.5 3.4-5.5 6.5-5.5s5.7 2 6.5 5.5"></path><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14.8c1.9.7 3.1 2.5 3.5 5.2"></path></svg>Users</a>
+      <a class="ni" href="Facilities.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 21V5a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v16M15 9h4a1 1 0 0 1 1 1v11M2 21h20M8 8h3M8 12h3M8 16h3"></path></svg>Facilities</a>
+      <a class="ni on" href="Sessions.html" aria-current="page"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="4" width="19" height="13" rx="2"></rect><path d="M8 21h8M12 17v4"></path></svg>Sessions</a>
+      <p class="ng">Audit</p>
+      <a class="ni" href="ActivityLogs.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"></path></svg>Activity Logs</a>
+      <p class="ng">System</p>
+      <a class="ni" href="AIModel.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"></rect><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"></path></svg>AI Model</a>
+      <a class="ni" href="Device.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8a2 2 0 0 1 2-2h2l2-2h6l2 2h2a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><circle cx="12" cy="13" r="3.5"></circle></svg>Device &amp; Hardware</a>
+      <a class="ni" href="Consent.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 6v6c0 4.5 3.4 8 8 9 4.6-1 8-4.5 8-9V6z"></path><path d="m9 12 2 2 4-4"></path></svg>Consent Notice</a>
+      <a class="ni" href="Email.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"></rect><path d="m3.5 6.5 8.5 6.5 8.5-6.5"></path></svg>Email / SMTP</a>
+      <a class="ni" href="Backup.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5.5" rx="8" ry="3"></ellipse><path d="M4 5.5v13c0 1.7 3.6 3 8 3s8-1.3 8-3v-13M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"></path></svg>Backup &amp; Restore</a>
+      <a class="ni" href="Settings.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"></path></svg>Settings</a>
+    </nav>
+
+    <main class="content">
+      <div class="top">
+        <div>
+          <p class="crumb">People / Sessions</p>
+          <h1 class="h1">Active Sessions</h1>
+          <p class="sub">Who is signed in right now, on which portal and device.</p>
+        </div>
+        <button class="btn2 danger" type="button" onClick="{{endAll}}">End all except mine</button>
+      </div>
+
+      <section class="panel" aria-labelledby="h-ses">
+        <div class="ph"><span class="ph-i"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="4" width="19" height="13" rx="2"></rect><path d="M8 21h8M12 17v4"></path></svg></span><h2 class="pt" id="h-ses">Signed-in users</h2><span class="chip">{{count}} active</span></div>
+        <div class="tw"><div class="tbl" style="min-width:900px">
+          <div class="tr h" style="grid-template-columns:1.5fr 1fr 1.6fr .9fr .9fr 130px" role="presentation"><span>User</span><span>Portal</span><span>Device</span><span>Signed in</span><span>Last seen</span><span></span></div>
+          <sc-for list="{{rows}}" as="s" hint-placeholder-count="5">
+            <div class="tr r" style="grid-template-columns:1.5fr 1fr 1.6fr .9fr .9fr 130px">
+              <span class="cell2"><span class="av sm">{{s.ini}}</span><span style="min-width:0"><span class="t1" style="display:block">{{s.name}}</span><span class="t2" style="display:block">{{s.role}}</span></span></span>
+              <span><span class="bd b-neu">{{s.portal}}</span></span>
+              <span style="min-width:0"><span style="display:block">{{s.device}}</span><span class="t2 mono" style="display:block">{{s.ip}}</span></span>
+              <span class="t2">{{s.since}}</span>
+              <span class="t2">{{s.seen}}</span>
+              <span style="display:flex;justify-content:flex-end">
+                <sc-if value="{{s.mine}}" hint-placeholder-val="{{false}}"><span class="chip">This session</span></sc-if>
+                <sc-if value="{{s.other}}" hint-placeholder-val="{{true}}"><button class="btn2 danger" type="button" onClick="{{s.end}}" aria-label="End session for {{s.name}}">End</button></sc-if>
+              </span>
+            </div>
+          </sc-for>
+        </div></div>
+      </section>
+
+      <div class="note blue"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="flex:none;margin-top:1px"><circle cx="12" cy="12" r="9"></circle><path d="M12 11v6M12 7.5h.01"></path></svg><span>Device and last-seen need user-agent and last_seen columns on the sessions table.</span></div>
+    </main>
+  </div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1100}}'>
+class Component extends DCLogic {
+  constructor(props) { super(props); this.state = { ended: [] }; }
+  renderVals() {
+    const all = [
+      { id: 1, ini: 'SA', name: 'System Admin', role: 'SuperAdmin', portal: 'Admin', device: 'Chrome · Windows', ip: '192.168.1.20', since: '1:02 PM', seen: 'Now', mine: true },
+      { id: 2, ini: 'MC', name: 'Mark Cruz', role: 'Admin', portal: 'Admin', device: 'Edge · Windows', ip: '192.168.1.24', since: '8:05 AM', seen: '2 min ago' },
+      { id: 3, ini: 'JR', name: 'Joy Reyes', role: 'Health Worker', portal: 'Health Worker', device: 'PeekSee kiosk · Raspberry Pi', ip: '192.168.1.50', since: '7:58 AM', seen: '1 min ago' },
+      { id: 4, ini: 'AD', name: 'Ana Dela Cruz', role: 'Health Worker', portal: 'Health Worker', device: 'Chrome · Android', ip: '192.168.1.61', since: 'Yesterday', seen: '3 hr ago' },
+      { id: 5, ini: 'P0', name: 'Patient P012', role: 'Patient', portal: 'Patient', device: 'Safari · iPhone', ip: '112.198.x.x', since: '11:15 AM', seen: '40 min ago' }
+    ];
+    const ended = this.state.ended;
+    const rows = all.filter((s) => ended.indexOf(s.id) < 0).map((s) => Object.assign({}, s, { mine: !!s.mine, other: !s.mine, end: () => this.setState({ ended: ended.concat([s.id]) }) }));
+    return { rows: rows, count: rows.length, endAll: () => this.setState({ ended: [2, 3, 4, 5] }) };
+  }
+}
+</script>
+</body>
+</html>

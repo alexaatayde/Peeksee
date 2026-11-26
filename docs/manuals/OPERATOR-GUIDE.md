@@ -26,7 +26,11 @@ the full workflow in under 150 seconds per patient.
    Inconclusive), confidence, images, and the recommendation. The result is
    **preliminary — not a diagnosis**. It must be reviewed by an
    ophthalmologist.
-7. **Screen other eye** or **Finish & view reports**.
+7. **Screen the other eye** in the same session — use the **Screen Left Eye (OS)** /
+   **Screen Right Eye (OD)** button on the result (it reads *Continue* or
+   *Review* once that eye is started), or the eye tabs at the top — then
+   **Finish Screening**. Both eyes stay in one screening and one report. If
+   a captured eye has no AI result yet, Finish asks you to confirm first.
 
 ## Timings
 

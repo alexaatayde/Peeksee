@@ -287,7 +287,7 @@ no stack traces, no secrets, no patient data.
 | `POST /auth/:portal/signup` | public, **rate-limited** | role assigned by the route (any role/portal/status fields in the body are ignored). Same-portal duplicate email → 409; email belonging to another portal → 403 `PORTAL_MISMATCH`. Patient sign-up also sends a verification email and returns the honest delivery outcome (`{email: {delivery: sent\|queued\|unavailable, message}}`); Admin/HealthWorker approval flows unchanged |
 | `POST /auth/patient/verify-email` | public | one-time token in body **or** query (`?token=` from the emailed link); hashed, expiring, single-use. Distinct codes: `INVALID_TOKEN` / `TOKEN_USED` / `TOKEN_EXPIRED`. Success sets `users.email_verified = 1` AND activates the account (`status = 'active'`) — email verification alone unlocks sign-in |
 | `POST /auth/patient/resend-verification` | public, **rate-limited** per address | invalidates earlier tokens and issues a new one; identical generic response whether or not the email exists (its delivery field mirrors what a real send would produce — no account enumeration) |
-| `POST /auth/login` · `POST /auth/register` | public | **legacy compatibility shims** (existing tests/seed flows; the frontend does not call them). Login derives the portal from the account's role; register keeps the old role-in-body contract and only ever creates pending accounts |
+| `POST /auth/register` | public | **legacy compatibility shim** (existing tests/seed flows; the frontend does not call it). Keeps the old role-in-body contract and only ever creates pending accounts. The legacy `POST /auth/login` was **retired** (audit H6): it answers 404; sign in through `POST /auth/:portal/login` |
 | `POST /auth/logout` | any | revokes session, clears cookie |
 | `GET  /auth/me` | any | current user + facility + `portal` claim + `patientId` (patient role) |
 | `POST /auth/forgot-password` | public | **Decided flow:** records a reset request (admin queue in user management); response is the "ask your administrator for a temporary password" notice. SuperAdmin/Admin fulfills via `POST /users/:id/reset-password` |
@@ -309,7 +309,7 @@ no stack traces, no secrets, no patient data.
 | `POST /screenings/:id/print` | hw | CUPS via printService |
 | `POST /screenings/:id/pairing` | hw | mint pairing token; QR payload for report |
 | `GET  /screenings/:id/timings` | hw,admin | stage durations + total vs 150 s |
-| `GET  /appointments` · `POST /appointments` | hw,admin | list (date range) / create (book or walk-in) |
+| `GET  /appointments` · `POST /appointments` | hw,admin | list (`date=today` resolved in CLINIC_TIMEZONE, or `YYYY-MM-DD`; `status`, `q`, `sort`, `page`) / create (book or walk-in) |
 | `PATCH /appointments/:id` | hw | confirm/decline/reschedule/notes |
 | `GET  /appointments/slots?date=` | hw | availability for calendar modal (computed) |
 | `GET  /audit-logs` | admin | filterable log feed (read-only) |

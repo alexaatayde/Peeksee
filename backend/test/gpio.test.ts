@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import { createTestContext, insertActiveUser, type TestContext } from './helpers.js';
+import { createTestContext, insertActiveUser, type TestContext, loginPath } from './helpers.js';
 import { createMockGpioProvider } from '../src/services/gpio/mock.js';
 import { createRaspberryPiGpioProvider } from '../src/services/gpio/raspberrypi.js';
 
@@ -89,7 +89,7 @@ describe('gpio HTTP endpoints', () => {
     ctx = await createTestContext();
     await insertActiveUser(ctx.db, 'healthworker', 'hw@test.local');
     hw = request.agent(ctx.app);
-    await hw.post('/api/auth/login').send({ email: 'hw@test.local', password: 'password-123' });
+    await hw.post(loginPath('hw@test.local')).send({ email: 'hw@test.local', password: 'password-123' });
   });
   afterEach(() => ctx.cleanup());
 
@@ -125,7 +125,7 @@ describe('gpio HTTP endpoints', () => {
       logger: false,
     });
     const agent = request.agent(app);
-    await agent.post('/api/auth/login').send({ email: 'hw@test.local', password: 'password-123' });
+    await agent.post(loginPath('hw@test.local')).send({ email: 'hw@test.local', password: 'password-123' });
 
     const res = await agent.post('/api/gpio/mode').send({ mode: 'white' });
     expect(res.status).toBe(503);

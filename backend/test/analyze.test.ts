@@ -3,7 +3,7 @@ import { io as ioc, type Socket } from 'socket.io-client';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import { attachSocket } from '../src/socket.js';
-import { createTestContext, insertActiveUser, loginCookie, type TestContext } from './helpers.js';
+import { createTestContext, insertActiveUser, loginCookie, type TestContext, loginPath } from './helpers.js';
 
 /**
  * Analyze flow (Increment 3): capture → preprocess → infer → ai_results →
@@ -93,10 +93,10 @@ async function setup(overrides: Parameters<typeof createTestContext>[0] = {}) {
   await insertActiveUser(ctx.db, 'healthworker', 'hw@test.local');
   attachSocket(ctx.server, ctx.db, ctx.config);
   const admin = request.agent(ctx.app);
-  await admin.post('/api/auth/login').send({ email: 'admin@test.local', password: 'password-123' });
+  await admin.post(loginPath('admin@test.local')).send({ email: 'admin@test.local', password: 'password-123' });
   const patient = await admin.post('/api/patients').send({ fullName: 'Analyze Patient', dob: '1960-05-05', gender: 'male' });
   const hw = request.agent(ctx.app);
-  await hw.post('/api/auth/login').send({ email: 'hw@test.local', password: 'password-123' });
+  await hw.post(loginPath('hw@test.local')).send({ email: 'hw@test.local', password: 'password-123' });
   return { ctx, admin, hw, patient: patient.body.patient as { id: number; patient_code: string } };
 }
 

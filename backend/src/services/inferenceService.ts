@@ -5,7 +5,7 @@ import { createFileVault } from '../lib/fileVault.js';
 import { ApiError } from '../lib/ApiError.js';
 import { encodePng } from './camera/mockFrames.js';
 import { generateMockProcessedImage } from './imageProcessingService.js';
-import { sidecarPost, SidecarError } from './sidecarClient.js';
+import { sidecarGet, sidecarPost } from './sidecarClient.js';
 
 /**
  * Inference provider pair (INFERENCE_MODE selects):
@@ -30,6 +30,46 @@ export const inferenceResultSchema = z.object({
   modelVersion: z.string().min(1),
   preprocessTimeMs: z.number().nonnegative(),
 });
+
+const imagePayloadSchema = z.object({
+  b64: z.string().min(1),
+  mime: z.literal('image/png'),
+  width: z.number().int().positive(),
+  height: z.number().int().positive(),
+});
+
+/** What the real sidecar must return from /infer (processed image required). */
+const sidecarInferSchema = inferenceResultSchema.extend({
+  processedImage: imagePayloadSchema,
+  gradCam: imagePayloadSchema.optional(),
+});
+
+/** One key per capture group, shared by /preprocess and /infer (never mutates the input). */
+export function captureCacheKey(imagePaths: string[]): string {
+  return createHash('sha256').update([...imagePaths].sort().join('|')).digest('hex');
+}
+
+/**
+ * Sidecar + model readiness for INFERENCE_MODE=onnx. The sidecar answers
+ * GET /health with the model state; a missing or incompatible model is
+ * reported as MODEL_UNAVAILABLE so the UI can say so before a screening.
+ */
+export async function sidecarModelHealth(
+  config: Pick<AppConfig, 'SIDECAR_URL' | 'SIDECAR_TIMEOUT_MS'>,
+): Promise<'ok' | { error: string; code?: string; modelVersion?: string }> {
+  try {
+    const body = await sidecarGet<{ model?: { loaded?: boolean; version?: string; error?: string } }>(
+      config.SIDECAR_URL,
+      '/health',
+      Math.min(config.SIDECAR_TIMEOUT_MS, 5000),
+    );
+    if (body?.model?.loaded) return 'ok';
+    return { error: 'AI model unavailable — the trained model is not installed or cannot be loaded', code: 'MODEL_UNAVAILABLE' };
+  } catch (err) {
+    const code = (err as { code?: string }).code;
+    return { error: err instanceof Error ? err.message : 'sidecar unreachable', code: code ?? 'SIDECAR_UNAVAILABLE' };
+  }
+}
 
 export interface InferenceResult {
   classification: Classification;
@@ -57,7 +97,7 @@ export interface InferOptions {
 export interface InferenceProvider {
   readonly mode: 'mock' | 'onnx';
   infer(opts: InferOptions): Promise<InferenceResult>;
-  health(): Promise<'ok' | { error: string }>;
+  health(): Promise<'ok' | { error: string; code?: string }>;
 }
 
 /* ---------------------------------------------------------------- mock --- */
@@ -109,8 +149,7 @@ export function encodeMockGradCamPng(seed: string): Buffer {
 }
 
 function mockInfer(opts: InferOptions): InferenceResult {
-  const seed =
-    opts.seed ?? createHash('sha256').update(opts.imagePaths.sort().join('|')).digest('hex');
+  const seed = opts.seed ?? captureCacheKey(opts.imagePaths);
   const rand = seededRandom(seed);
   const roll = rand();
   const classification: Classification =
@@ -133,67 +172,71 @@ function mockInfer(opts: InferOptions): InferenceResult {
 
 /* ---------------------------------------------------------------- onnx --- */
 
+/**
+ * The provider follows `config.INFERENCE_MODE` on every call, so the
+ * SuperAdmin AI Model screen can switch modes without a restart
+ * (services/inferenceMode.ts). Each result records the provider that made it.
+ */
 export function createInferenceService(
   config: Pick<AppConfig, 'INFERENCE_MODE' | 'SIDECAR_URL' | 'SIDECAR_TIMEOUT_MS' | 'GRADCAM_BUDGET_MS' | 'DB_KEY' | 'NODE_ENV'>,
 ): InferenceProvider {
-  if (config.INFERENCE_MODE === 'onnx') {
-    // Encrypted captures: decrypted in memory and sent as bytes (see imageProcessingService).
-    const vault = createFileVault(config);
-    return {
-      mode: 'onnx',
-      async infer(opts) {
-        const seed = createHash('sha256').update(opts.imagePaths.sort().join('|')).digest('hex');
-        const raw = await sidecarPost<unknown>(
-          config.SIDECAR_URL,
-          '/infer',
-          {
-            imagesB64: opts.imagePaths.map((p) => vault.read(p).toString('base64')),
-            gradCam: opts.gradCam !== false,
-            budgetMs: opts.budgetMs ?? config.GRADCAM_BUDGET_MS,
-            seed,
-          },
-          config.SIDECAR_TIMEOUT_MS,
-        );
-        const parsed = inferenceResultSchema.safeParse(raw);
-        if (!parsed.success) {
-          throw new ApiError(502, 'SIDECAR_BAD_RESPONSE', 'Vision sidecar returned an unexpected response');
-        }
-        const body = raw as {
-          classification: Classification;
-          confidence: number;
-          inferenceTimeMs: number;
-          modelVersion: string;
-          preprocessTimeMs: number;
-          gradCam?: { b64: string; mime: string; width: number; height: number };
-          processedImage?: { b64: string; mime: string; width: number; height: number };
-        };
-        return {
-          ...parsed.data,
-          provider: 'onnx',
-          gradCam: body.gradCam,
-          processedImage: body.processedImage ?? {
-            b64: generateMockProcessedImage(seed).toString('base64'),
-            mime: 'image/png',
-            width: 224,
-            height: 224,
-          },
-          seed,
-        };
-      },
-      async health() {
-        try {
-          await sidecarPost(config.SIDECAR_URL, '/health', {}, config.SIDECAR_TIMEOUT_MS);
-          return 'ok' as const;
-        } catch (err) {
-          if (err instanceof SidecarError && err.code === 'MODEL_UNAVAILABLE') {
-            return { error: 'model unavailable' };
-          }
-          return { error: err instanceof Error ? err.message : 'sidecar unreachable' };
-        }
-      },
-    };
-  }
+  let onnx: InferenceProvider | null = null;
+  const mock = createMockInference();
+  const active = (): InferenceProvider => {
+    if (config.INFERENCE_MODE !== 'onnx') return mock;
+    onnx ??= createOnnxInference(config);
+    return onnx;
+  };
+  return {
+    get mode() {
+      return active().mode;
+    },
+    infer: (opts) => active().infer(opts),
+    health: () => active().health(),
+  };
+}
 
+/** Sidecar /infer contract (also used by the AI Model test run). */
+export { sidecarInferSchema };
+
+function createOnnxInference(
+  config: Pick<AppConfig, 'SIDECAR_URL' | 'SIDECAR_TIMEOUT_MS' | 'GRADCAM_BUDGET_MS' | 'DB_KEY' | 'NODE_ENV'>,
+): InferenceProvider {
+  // Encrypted captures: decrypted in memory and sent as bytes (see imageProcessingService).
+  const vault = createFileVault(config);
+  return {
+    mode: 'onnx',
+    async infer(opts) {
+      // Same key as the preceding /preprocess call, so the sidecar reuses
+      // that pipeline run instead of repeating it.
+      const cacheKey = captureCacheKey(opts.imagePaths);
+      const raw = await sidecarPost<unknown>(
+        config.SIDECAR_URL,
+        '/infer',
+        {
+          imagesB64: opts.imagePaths.map((p) => vault.read(p).toString('base64')),
+          gradCam: opts.gradCam !== false,
+          budgetMs: opts.budgetMs ?? config.GRADCAM_BUDGET_MS,
+          cacheKey,
+        },
+        config.SIDECAR_TIMEOUT_MS,
+      );
+      // Real mode never fills gaps: a response without the real processed
+      // image (or with a malformed heatmap) is an error, not a result.
+      const parsed = sidecarInferSchema.safeParse(raw);
+      if (!parsed.success) {
+        throw new ApiError(502, 'SIDECAR_BAD_RESPONSE', 'Vision sidecar returned an unexpected response');
+      }
+      const { gradCam, processedImage, ...contract } = parsed.data;
+      return { ...contract, provider: 'onnx', gradCam, processedImage, seed: cacheKey };
+    },
+    async health() {
+      return sidecarModelHealth(config);
+    },
+  };
+}
+
+function createMockInference(): InferenceProvider {
   return {
     mode: 'mock',
     async infer(opts) {

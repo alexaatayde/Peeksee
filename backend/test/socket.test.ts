@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import { attachSocket } from '../src/socket.js';
 import { emitPatientUpdated } from '../src/socket/patientEvents.js';
-import { createTestContext, insertActiveUser, loginCookie, type TestContext } from './helpers.js';
+import { createTestContext, insertActiveUser, loginCookie, type TestContext, loginPath } from './helpers.js';
 
 /**
  * Socket.IO (Increment 3): cookie auth, room authorization, event IDs,
@@ -32,10 +32,10 @@ async function setup() {
   await insertActiveUser(ctx.db, 'healthworker', 'hw@test.local');
   attachSocket(ctx.server, ctx.db, ctx.config);
   const admin = request.agent(ctx.app);
-  await admin.post('/api/auth/login').send({ email: 'admin@test.local', password: 'password-123' });
+  await admin.post(loginPath('admin@test.local')).send({ email: 'admin@test.local', password: 'password-123' });
   const created = await admin.post('/api/patients').send({ fullName: 'Socket Patient', dob: '1960-01-01', gender: 'female' });
   const hw = request.agent(ctx.app);
-  await hw.post('/api/auth/login').send({ email: 'hw@test.local', password: 'password-123' });
+  await hw.post(loginPath('hw@test.local')).send({ email: 'hw@test.local', password: 'password-123' });
   const session = await hw.post('/api/screenings').send({ patientId: created.body.patient.id, laterality: 'od' });
   return {
     ctx,
@@ -73,6 +73,9 @@ describe('socket.io rooms and authorization', () => {
     const ptCookie = await loginCookie(ctx.app, 'pt@test.local', 'password-123');
     const ptSocket = await connect(ctx.port, ptCookie);
     expect(await join(ptSocket, state.screeningId)).toMatchObject({ ok: false, reason: 'not_released' });
+    // Release needs a current AI result for the screened eye (audit CR2).
+    await state.hw.post(`/api/screenings/${state.screeningId}/capture`).send({ eye: 'od' });
+    await state.hw.post(`/api/screenings/${state.screeningId}/analyze`).send({ eye: 'od' });
     await state.hw.post(`/api/screenings/${state.screeningId}/finish`);
     await state.hw.post(`/api/screenings/${state.screeningId}/release`);
     expect(await join(ptSocket, state.screeningId)).toMatchObject({ ok: true });

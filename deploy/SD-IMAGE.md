@@ -159,7 +159,6 @@ Read by `backend/src/config.ts` from `/etc/peeksee/peeksee.env` (systemd
 | `GRADCAM_BUDGET_MS` | Optional | `500` | |
 | `SIDECAR_TIMEOUT_MS` | Optional | `15000` | |
 | `PRINTER_NAME` | Optional | `''` | CUPS queue; empty = default printer. |
-| `PAIRING_TOKEN_TTL_MINUTES` | Optional | `15` | |
 | `REGISTER_RATE_LIMIT_MAX` / `_WINDOW_MS` | Optional | `10` / 15 min | |
 | `LOGIN_RATE_LIMIT_MAX` / `_WINDOW_MS` | Optional | `60` / 15 min | Shared kiosk: keep generous. |
 | `MOCK_CAMERA_FAIL`, `MOCK_PRINTER_FAIL` | Dev only | `false` | Never set on a Pi. |

@@ -2,7 +2,8 @@ import { expect, test } from '@playwright/test';
 
 /** Logo verification: the shared Logo component must render the official
  *  wordmark SVG (docs/assets/peeksee_logo (2).svg, 2359×501) at the right
- *  sizes in the landing header, portal header, and sidebar. */
+ *  sizes in the landing and sign-in headers; the signed-in clinic portal
+ *  uses the SuperAdmin portal's header logo. */
 const NATURAL_W = 2359;
 const NATURAL_H = 501;
 
@@ -27,17 +28,15 @@ test('logo renders everywhere at proper size', async ({ page }) => {
   expect(Math.round(authBox!.height)).toBe(36);
   expect(Math.round(authBox!.x)).toBe(Math.round(landingBox!.x));
 
-  // Sidebar logo (h-9 → 36px) after signing in.
+  // Clinic portal header logo after signing in: the same logo and size as
+  // the SuperAdmin portal header (28px tall).
   await page.getByLabel(/Email address/).fill('hw@peeksee.local');
   await page.getByLabel(/^Password/).fill('dev-hw-password');
   await page.getByRole('button', { name: /Sign In/i }).click();
   await page.waitForURL(/dashboard/);
   await page.goto('/dashboard');
-  const sidebarLogo = page.locator('aside img[alt="Peeksee Logo"]').first();
-  await expect(sidebarLogo).toBeVisible();
-  await expect(sidebarLogo).toHaveJSProperty('naturalWidth', NATURAL_W);
-  const sideBox = await sidebarLogo.boundingBox();
-  expect(Math.round(sideBox!.height)).toBe(36);
-  // Aligned with the sidebar's left padding (px-4 = 16px).
-  expect(Math.round(sideBox!.x)).toBe(16);
+  const shellLogo = page.locator('header img[alt="Peeksee"]').first();
+  await expect(shellLogo).toBeVisible();
+  const shellBox = await shellLogo.boundingBox();
+  expect(Math.round(shellBox!.height)).toBe(28);
 });

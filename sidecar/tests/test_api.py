@@ -15,12 +15,9 @@ from app import config
 @pytest.fixture
 def capture_files(triple_exposure) -> list[str]:
     """The exposures as base64 PNG bytes, the way Express sends them (in memory)."""
-    out = []
-    for frame in triple_exposure:
-        ok, encoded = cv2.imencode(".png", frame)
-        assert ok
-        out.append(base64.b64encode(encoded.tobytes()).decode("ascii"))
-    return out
+    from app.preprocess.pipeline import encode_png_rgb
+
+    return [base64.b64encode(encode_png_rgb(frame)).decode("ascii") for frame in triple_exposure]
 
 
 @pytest.fixture

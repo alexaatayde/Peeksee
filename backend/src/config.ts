@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DEFAULT_CLINIC_TIMEZONE, isValidTimeZone } from './lib/clinicTime.js';
 
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -28,7 +29,11 @@ const envSchema = z.object({
     .trim()
     .regex(/^[A-Z0-9]{2,8}$/, 'UNIT_CODE must be 2–8 uppercase letters or digits (e.g. PK01)')
     .optional(),
-  HARDWARE_MODE: z.enum(['mock', 'raspberrypi']).default('mock'),
+  // mock            synthetic frames (development/tests)
+  // raspberrypi     the IMX219 fundus camera with its LED illumination (GPIO_MODE=raspberrypi) — the clinical unit
+  // pi-camera-only  the real IMX219 camera WITHOUT illumination hardware: development only, every
+  //                 capture is "Development / Not for clinical use" and can never be released.
+  HARDWARE_MODE: z.enum(['mock', 'raspberrypi', 'pi-camera-only']).default('mock'),
   INFERENCE_MODE: z.enum(['mock', 'onnx']).default('mock'),
   PRINTER_MODE: z.enum(['mock', 'cups']).default('mock'),
   GPIO_MODE: z.enum(['mock', 'raspberrypi']).default('mock'),
@@ -48,8 +53,6 @@ const envSchema = z.object({
   CAPTURE_SHOTS: z.coerce.number().int().min(1).max(5).default(3),
   // --- Printing ---
   PRINTER_NAME: z.string().default(''),
-  // --- Pairing tokens on the patient report ---
-  PAIRING_TOKEN_TTL_MINUTES: z.coerce.number().int().positive().default(15),
   // --- Mock provider failure injection (mock providers only; production paths unaffected) ---
   MOCK_CAMERA_FAIL: z
     .enum(['true', 'false'])
@@ -81,6 +84,16 @@ const envSchema = z.object({
   // LAN address / hostname in production, never localhost.
   APP_BASE_URL: z.string().optional(),
   EMAIL_VERIFICATION_TTL_MINUTES: z.coerce.number().int().positive().default(24 * 60),
+  // Patient password recovery (audit H4): how long a reset link works, and
+  // how many recovery requests one address (IP) may make per 15 minutes.
+  PASSWORD_RESET_TTL_MINUTES: z.coerce.number().int().positive().max(24 * 60).default(30),
+  PASSWORD_RESET_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(30),
+  /** IANA zone of the clinic's calendar: "today", per-day and per-month counts (audit M4). */
+  CLINIC_TIMEZONE: z
+    .string()
+    .trim()
+    .default(DEFAULT_CLINIC_TIMEZONE)
+    .refine(isValidTimeZone, 'CLINIC_TIMEZONE must be an IANA time zone such as Asia/Manila'),
 });
 
 export type AppConfig = z.infer<typeof envSchema>;
@@ -105,6 +118,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     throw new Error('UNIT_CODE is required in production (e.g. UNIT_CODE=PK01): it prefixes every Patient ID this unit issues');
   }
   const result = envSchema.safeParse(env);
+  if (result.success) assertHardwareModes(result.data);
   if (!result.success) {
     const issues = result.error.issues
       .map((i) => `${i.path.join('.')}: ${i.message}`)
@@ -117,6 +131,27 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     UNIT_CODE: result.data.UNIT_CODE ?? DEV_UNIT_CODE,
     CONSENT_REQUIRED: result.data.CONSENT_REQUIRED ?? result.data.NODE_ENV === 'production',
   };
+}
+
+/**
+ * Camera-only development mode is separated from the clinical hardware
+ * configuration explicitly (never inferred):
+ *  - HARDWARE_MODE=pi-camera-only never drives GPIO/LEDs, so GPIO_MODE must stay mock;
+ *  - HARDWARE_MODE=raspberrypi is the clinical unit and needs its LEDs
+ *    (GPIO_MODE=raspberrypi). A Pi camera without illumination must be
+ *    configured as pi-camera-only, so its captures are marked non-clinical.
+ */
+export function assertHardwareModes(config: Pick<AppConfig, 'HARDWARE_MODE' | 'GPIO_MODE'>): void {
+  if (config.HARDWARE_MODE === 'pi-camera-only' && config.GPIO_MODE !== 'mock') {
+    throw new Error(
+      'HARDWARE_MODE=pi-camera-only never uses the LEDs: set GPIO_MODE=mock (or use HARDWARE_MODE=raspberrypi with the illumination hardware installed)',
+    );
+  }
+  if (config.HARDWARE_MODE === 'raspberrypi' && config.GPIO_MODE !== 'raspberrypi') {
+    throw new Error(
+      'HARDWARE_MODE=raspberrypi is the clinical configuration and needs the LED illumination (GPIO_MODE=raspberrypi). For the Pi camera without LEDs set HARDWARE_MODE=pi-camera-only (development, not for clinical use).',
+    );
+  }
 }
 
 export const DEV_UNIT_CODE = 'PK01';
@@ -134,6 +169,7 @@ export const DEFAULT_TEST_CONFIG: AppConfig = {
   DATA_DIR: ':tmp:',
   SUPERADMIN_EMAIL: 'superadmin@test.local',
   SUPERADMIN_PASSWORD: 'superadmin-test-pw',
+  CLINIC_TIMEZONE: DEFAULT_CLINIC_TIMEZONE,
   HARDWARE_MODE: 'mock',
   INFERENCE_MODE: 'mock',
   PRINTER_MODE: 'mock',
@@ -149,7 +185,6 @@ export const DEFAULT_TEST_CONFIG: AppConfig = {
   GRADCAM_BUDGET_MS: 500,
   CAPTURE_SHOTS: 3,
   PRINTER_NAME: '',
-  PAIRING_TOKEN_TTL_MINUTES: 15,
   MOCK_CAMERA_FAIL: false,
   MOCK_PRINTER_FAIL: false,
   EMAIL_MODE: undefined,
@@ -160,4 +195,6 @@ export const DEFAULT_TEST_CONFIG: AppConfig = {
   SMTP_FROM: undefined,
   APP_BASE_URL: undefined,
   EMAIL_VERIFICATION_TTL_MINUTES: 24 * 60,
+  PASSWORD_RESET_TTL_MINUTES: 30,
+  PASSWORD_RESET_RATE_LIMIT_MAX: 1000,
 };

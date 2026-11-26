@@ -55,6 +55,11 @@ export interface PrinterProvider {
   readonly mode: 'mock' | 'cups';
   print(req: PrintRequest): Promise<{ jobId: string; printer: string }>;
   health(): Promise<PrinterHealth>;
+  /** Print destinations known to CUPS (`lpstat -e`); the mock lists its one fake printer. */
+  listPrinters(): Promise<string[]>;
+  /** The destination used when a job names none ('' = the CUPS system default). */
+  getDefaultPrinter(): string;
+  setDefaultPrinter(name: string): void;
 }
 
 
@@ -64,7 +69,7 @@ export function createCupsPrinterProvider(
   options: { exec?: ExecFn; defaultPrinter?: string } = {},
 ): PrinterProvider {
   const exec = options.exec ?? execWithInput;
-  const defaultPrinter = options.defaultPrinter ?? '';
+  let defaultPrinter = options.defaultPrinter ?? '';
 
   const run = async (cmd: string, args: string[], input?: Buffer): Promise<string> => {
     try {
@@ -106,6 +111,17 @@ export function createCupsPrinterProvider(
         };
       }
     },
+
+    async listPrinters() {
+      // One destination name per line; an empty list is a real answer (no printer added yet).
+      const out = await run('lpstat', ['-e']);
+      return out ? out.split('\n').map((line) => line.trim()).filter(Boolean) : [];
+    },
+
+    getDefaultPrinter: () => defaultPrinter,
+    setDefaultPrinter(name) {
+      defaultPrinter = name;
+    },
   };
 }
 
@@ -127,6 +143,14 @@ export function createMockPrinterProvider(options: { fail?: boolean } = {}): Pri
       return fail
         ? { mode: 'mock', available: false, details: 'Mock printer configured to fail', jobsQueued: 0 }
         : { mode: 'mock', available: true, jobsQueued: 0 };
+    },
+
+    async listPrinters() {
+      return ['mock-printer'];
+    },
+    getDefaultPrinter: () => 'mock-printer',
+    setDefaultPrinter() {
+      /* the mock has a single fake printer */
     },
   };
 }

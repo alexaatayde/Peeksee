@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import { createTestContext, insertActiveUser, type TestContext } from './helpers.js';
+import { createTestContext, insertActiveUser, type TestContext, loginPath } from './helpers.js';
 
 /** Activity Logs (Increment 4): filtered audit feed + CSV export, admin-only. */
 
@@ -19,7 +19,7 @@ describe('audit logs', () => {
 
   async function adminAgent() {
     const agent = request.agent(ctx.app);
-    await agent.post('/api/auth/login').send({ email: 'admin@test.local', password: 'password-123' });
+    await agent.post(loginPath('admin@test.local')).send({ email: 'admin@test.local', password: 'password-123' });
     return agent;
   }
 
@@ -86,7 +86,7 @@ describe('audit logs', () => {
 
   it('healthworkers and patients are refused; anonymous gets 401', async () => {
     const hw = request.agent(ctx.app);
-    await hw.post('/api/auth/login').send({ email: 'hw@test.local', password: 'password-123' });
+    await hw.post(loginPath('hw@test.local')).send({ email: 'hw@test.local', password: 'password-123' });
     expect((await hw.get('/api/audit-logs')).status).toBe(403);
     expect((await request(ctx.app).get('/api/audit-logs')).status).toBe(401);
   });

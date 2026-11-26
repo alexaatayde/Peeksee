@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import { createTestContext, insertActiveUser, type TestContext } from './helpers.js';
+import { createTestContext, insertActiveUser, type TestContext, loginPath } from './helpers.js';
 
 /** The patient UUID is the only patient identifier outside the server. */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -14,7 +14,7 @@ beforeEach(async () => {
   ctx = await createTestContext();
   await insertActiveUser(ctx.db, 'admin', 'admin@test.local');
   admin = request.agent(ctx.app);
-  await admin.post('/api/auth/login').send({ email: 'admin@test.local', password: 'password-123' });
+  await admin.post(loginPath('admin@test.local')).send({ email: 'admin@test.local', password: 'password-123' });
   patient = (await admin.post('/api/patients').send({ fullName: 'Public Id', dob: '1950-01-01', gender: 'male' })).body.patient;
   internalId = (ctx.db.prepare(`SELECT id FROM patients WHERE uuid = ?`).get(patient.id) as { id: number }).id;
 });

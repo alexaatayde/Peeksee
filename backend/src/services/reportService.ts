@@ -1,9 +1,9 @@
-import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import PDFDocument from 'pdfkit';
-import QRCode from 'qrcode';
+import { getBranding, type Branding } from './portalSettings.js';
 import type Database from 'better-sqlite3-multiple-ciphers';
+import { currentEyeResults } from './currentResults.js';
 import type { AppConfig } from '../config.js';
 import { Errors } from '../lib/ApiError.js';
 import { createFileVault, type FileVault } from '../lib/fileVault.js';
@@ -18,7 +18,9 @@ import type { Classification } from './inferenceService.js';
  *    photograph, Grad-CAM, findings I–V, interpretation, classification
  *    badge, confidence, physician footer.
  *  - patient_sheet: "PATIENT INFORMATION SHEET" — plain-language summary,
- *    referral recommendation, pairing QR code, disclaimer.
+ *    referral recommendation, disclaimer. (Audit M5: the sheet used to carry
+ *    a "follow your screening live" pairing QR for a patient app that does
+ *    not exist and a token nothing could redeem; it was removed.)
  * Both carry the patient ID and the report reference number. Both carry the
  * screening-vs-diagnosis disclaimer (a preliminary screening result is not a
  * diagnosis and requires ophthalmologist confirmation).
@@ -68,6 +70,8 @@ export interface ScreeningImageRow {
   image_path: string;
   shot_index: number;
   capture_group: string | null;
+  /** migration 013; null on images captured before it existed. */
+  capture_source?: string | null;
   captured_at: string;
 }
 
@@ -179,8 +183,21 @@ export function makeReportReference(screeningId: number, type: ReportType): stri
 
 /* ------------------------------------------------------- shared layout --- */
 
-function drawHeader(doc: PDFKit.PDFDocument, subtitle: string, title: string): void {
+function drawHeader(doc: PDFKit.PDFDocument, subtitle: string, title: string, branding?: Branding): void {
   doc.rect(0, 0, 612, 70).fill(BRAND);
+  // Clinic branding (System Settings → Report branding), right side of the band.
+  if (branding?.logo) {
+    try {
+      doc.image(Buffer.from(branding.logo.b64, 'base64'), 470, 12, { fit: [110, 30], align: 'right' });
+    } catch {
+      /* unreadable logo: skip it rather than fail the report */
+    }
+  }
+  if (branding?.name || branding?.address) {
+    const top = branding.logo ? 44 : 20;
+    if (branding.name) doc.font('Helvetica-Bold').fontSize(8.5).fill('#ffffff').text(branding.name, 330, top, { width: 250, align: 'right' });
+    if (branding.address) doc.font('Helvetica').fontSize(6.5).fill('#cce5ff').text(branding.address, 330, top + 11, { width: 250, align: 'right' });
+  }
   // Eye mark: outer almond + pupil, in white.
   doc.save().translate(48, 35);
   doc.path('M -13 0 Q 0 -11 13 0 Q 0 11 -13 0 Z').fill('#ffffff');
@@ -192,6 +209,35 @@ function drawHeader(doc: PDFKit.PDFDocument, subtitle: string, title: string): v
     width: 500,
     characterSpacing: 1.2,
   });
+}
+
+/** Header flags so a non-clinical report can never pass for a real one:
+ *  simulated (mock AI) results, camera-only captures (IMX219 without
+ *  illumination) and development captures (mock camera, webcam, test image
+ *  — not IMX219 fundus images). */
+export function simulationFlags(ctx: Pick<ReportContext, 'eyes'>): string[] {
+  const eyes = (['od', 'os'] as const).map((eye) => ctx.eyes[eye]);
+  const flags: string[] = [];
+  if (eyes.some((e) => e.result && e.result.provider !== 'onnx')) flags.push('SIMULATED RESULT - MOCK AI, NOT A REAL PREDICTION');
+  if (eyes.some((e) => e.captured && e.captureSource === 'pi-camera-only')) {
+    flags.push('DEVELOPMENT / NOT FOR CLINICAL USE - CAMERA-ONLY');
+  }
+  if (eyes.some((e) => e.captured && e.captureSource && e.captureSource !== 'raspberrypi' && e.captureSource !== 'pi-camera-only')) {
+    flags.push('DEVELOPMENT CAPTURE - NOT A CLINICAL FUNDUS IMAGE');
+  }
+  return flags;
+}
+
+function drawSimulatedFlag(doc: PDFKit.PDFDocument, ctx: ReportContext): void {
+  const flags = simulationFlags(ctx);
+  if (flags.length === 0) return;
+  doc.save();
+  flags.forEach((text, i) => {
+    const y = 8 + i * 19;
+    doc.roundedRect(372, y, 200, 16, 4).fill('#fef3c7');
+    doc.font('Helvetica-Bold').fontSize(6.5).fill('#92400e').text(text, 376, y + 5, { width: 192, align: 'center' });
+  });
+  doc.restore();
 }
 
 /** Draws a rounded classification badge + confidence row. */
@@ -247,15 +293,18 @@ export interface ReportContext {
     {
       captured: boolean;
       imagePath: string | null;
+      /** screening_images.capture_source of the shown capture (null = not recorded). */
+      captureSource?: string | null;
       result: AiResultRow | null;
     }
   >;
-  pairing?: { token: string; expiresAt: string };
+  /** Clinic name / address / logo for the header (System Settings). */
+  branding?: Branding;
 }
 
 export function buildReportContext(
   db: Database.Database,
-  config: Pick<AppConfig, 'PAIRING_TOKEN_TTL_MINUTES'>,
+  _config: unknown,
   screeningId: number,
   reportType: ReportType,
 ): ReportContext {
@@ -285,9 +334,9 @@ export function buildReportContext(
     | undefined;
   if (!screening) throw Errors.notFound('Screening');
 
-  const aiResults = db
-    .prepare(`SELECT * FROM ai_results WHERE screening_id = ? ORDER BY created_at, id`)
-    .all(screeningId) as AiResultRow[];
+  // The current result per eye (services/currentResults.ts) — the same pick
+  // the staff screens and the patient portal use; superseded runs never print.
+  const current = currentEyeResults(db, screeningId);
   const images = db
     .prepare(`SELECT * FROM screening_images WHERE screening_id = ? ORDER BY captured_at, id`)
     .all(screeningId) as ScreeningImageRow[];
@@ -296,11 +345,13 @@ export function buildReportContext(
     od: {
       captured: false,
       imagePath: null as string | null,
+      captureSource: null as string | null,
       result: null as AiResultRow | null,
     },
     os: {
       captured: false,
       imagePath: null as string | null,
+      captureSource: null as string | null,
       result: null as AiResultRow | null,
     },
   };
@@ -309,41 +360,19 @@ export function buildReportContext(
     if (first) {
       eyes[eye].captured = true;
       eyes[eye].imagePath = first.image_path;
+      eyes[eye].captureSource = first.capture_source ?? null;
     }
-    // Latest result per eye wins.
-    const results = aiResults.filter((r) => r.eye === eye);
-    eyes[eye].result = results[results.length - 1] ?? null;
+    eyes[eye].result = (current[eye] as unknown as AiResultRow | null) ?? null;
   }
 
-  // Sibling-eye screening: when the other eye was screened in a separate
-  // session for the same patient, its column in the two-column report layout
-  // is filled from that sibling (Stitch layout) — but only once the sibling's
-  // results are RELEASED, so a released PDF never carries an unreleased result.
-  const sibling = db
-    .prepare(
-      `SELECT id, laterality FROM screenings
-       WHERE patient_id = ? AND id != ? AND laterality IN ('od','os')
-         AND status = 'released'
-       ORDER BY started_at DESC LIMIT 1`,
-    )
-    .get(screening.patient_id, screeningId) as { id: number; laterality: 'od' | 'os' } | undefined;
-  if (sibling) {
-    const siblingEye = sibling.laterality;
-    if (!eyes[siblingEye].result) {
-      const siblingImages = db
-        .prepare(`SELECT * FROM screening_images WHERE screening_id = ? ORDER BY captured_at, id`)
-        .all(sibling.id) as ScreeningImageRow[];
-      const firstShot = siblingImages.filter((i) => i.eye === siblingEye).sort((a, b) => a.shot_index - b.shot_index)[0];
-      if (firstShot) {
-        eyes[siblingEye].captured = true;
-        eyes[siblingEye].imagePath = firstShot.image_path;
-      }
-      const siblingResults = db
-        .prepare(`SELECT * FROM ai_results WHERE screening_id = ? AND eye = ? ORDER BY created_at, id`)
-        .all(sibling.id, siblingEye) as AiResultRow[];
-      eyes[siblingEye].result = siblingResults[siblingResults.length - 1] ?? null;
-    }
-  }
+  // Report integrity (B1 follow-up): a report shows ONLY this screening's
+  // captures and current results. An eye this session did not screen stays
+  // empty ("not screened in this session"). Screenings carry no visit-level
+  // link, so another screening of the same patient — however close in time —
+  // is never assumed to be the same visit and never fills the other column.
+  // (Before B1 the second eye was a separate session and this column was
+  // filled from the patient's latest released single-eye screening, which
+  // could be an unrelated, older visit.) Existing PDFs are not rewritten.
 
   const operatorName = screening.operator_name ?? 'PeekSee Operator';
   const operatorInitials = operatorName
@@ -351,11 +380,6 @@ export function buildReportContext(
     .split(/\s+/)
     .map((s) => s[0]?.toUpperCase() ?? '')
     .join('');
-
-  let pairing: ReportContext['pairing'];
-  if (reportType === 'patient_sheet') {
-    pairing = mintPairingToken(db, config, screeningId);
-  }
 
   return {
     screeningId,
@@ -377,25 +401,7 @@ export function buildReportContext(
     operatorName,
     operatorInitials,
     eyes,
-    pairing,
   };
-}
-
-/** Mints a one-time pairing token (stored SHA-256-hashed; the raw value only
- *  ever appears on the printed patient sheet). */
-export function mintPairingToken(
-  db: Database.Database,
-  config: Pick<AppConfig, 'PAIRING_TOKEN_TTL_MINUTES'>,
-  screeningId: number,
-): { token: string; expiresAt: string } {
-  const token = randomBytes(16).toString('base64url');
-  const expiresAt = new Date(Date.now() + config.PAIRING_TOKEN_TTL_MINUTES * 60_000).toISOString();
-  db.prepare(`INSERT INTO pairing_tokens (screening_id, token_hash, expires_at) VALUES (?, ?, ?)`).run(
-    screeningId,
-    createHash('sha256').update(token).digest('hex'),
-    expiresAt,
-  );
-  return { token, expiresAt };
 }
 
 /* --------------------------------------------------------- rendering --- */
@@ -482,7 +488,9 @@ function renderEyeColumn(d: PDFKit.PDFDocument, ctx: ReportContext, eye: 'od' | 
     cy += 36;
   } else {
     d.font('Helvetica').fontSize(7).fill(MUTED).text(
-      `No AI screening result was recorded for the ${EYE_TITLE[eye].toLowerCase()} in this session.`,
+      state.captured
+        ? `No AI screening result was recorded for the ${EYE_TITLE[eye].toLowerCase()} in this session.`
+        : `The ${EYE_TITLE[eye].toLowerCase()} was not screened in this session.`,
       x + 3,
       cy,
       { width: colW - 12, lineGap: 1 },
@@ -501,7 +509,8 @@ export async function renderProviderChartPdf(ctx: ReportContext, outPath: string
     stream.on('finish', resolve);
     stream.on('error', reject);
 
-    drawHeader(doc, 'AI-Assisted Preliminary Cataract Screening System', 'PRELIMINARY CATARACT SCREENING REPORT');
+    drawHeader(doc, 'AI-Assisted Preliminary Cataract Screening System', 'PRELIMINARY CATARACT SCREENING REPORT', ctx.branding);
+    drawSimulatedFlag(doc, ctx);
 
     // Patient block.
     let y = 84;
@@ -560,21 +569,12 @@ export async function renderPatientSheetPdf(ctx: ReportContext, outPath: string)
   const stream = sink.stream;
   doc.pipe(stream);
 
-  // Pairing QR (async PNG render — done before drawing so the Promise
-  // executor below stays synchronous).
-  let qr: Buffer | null = null;
-  if (ctx.pairing) {
-    qr = await QRCode.toBuffer(
-      JSON.stringify({ type: 'peeksee-pairing', screeningId: ctx.screeningId, token: ctx.pairing.token }),
-      { type: 'png', width: 132, margin: 1 },
-    );
-  }
-
   await new Promise<void>((resolve, reject) => {
     stream.on('finish', resolve);
     stream.on('error', reject);
 
-    drawHeader(doc, 'Peeksee Eye AI Cataract Screening Diagnostics', 'PATIENT INFORMATION SHEET');
+    drawHeader(doc, 'Peeksee Eye AI Cataract Screening Diagnostics', 'PATIENT INFORMATION SHEET', ctx.branding);
+    drawSimulatedFlag(doc, ctx);
     const p = ctx.patient;
 
     let y = 84;
@@ -605,26 +605,16 @@ export async function renderPatientSheetPdf(ctx: ReportContext, outPath: string)
         );
         y += 16 + doc.heightOfString(referralRecommendation(r.classification), { width: 532 }) + 8;
       } else {
-        doc.font('Helvetica').fontSize(8).fill(MUTED).text('Not screened in this session.', 110, y, { width: 300 });
+        doc.font('Helvetica').fontSize(8).fill(MUTED).text(
+          state.captured ? 'No result recorded in this session.' : 'Not screened in this session.',
+          110,
+          y,
+          { width: 300 },
+        );
         y += 14;
       }
     }
     y += 4;
-
-    // Pairing QR.
-    if (qr && ctx.pairing) {
-      doc.roundedRect(40, y, 532, 150, 6).stroke(HAIRLINE);
-      doc.image(qr, 56, y + 8, { width: 132, height: 132 });
-      doc.font('Helvetica-Bold').fontSize(9).fill(INK).text('Follow your screening live', 210, y + 16, { width: 340 });
-      doc.font('Helvetica').fontSize(8).fill(MUTED).text(
-        'Scan this code with the PeekSee patient app on your phone to receive real-time screening updates. ' +
-          `The code expires ${fmtDateTime(ctx.pairing.expiresAt)} and works once.`,
-        210,
-        y + 32,
-        { width: 340, lineGap: 1.5 },
-      );
-      y += 162;
-    }
 
     y = drawDisclaimer(doc, y + 2, 532) + 10;
     drawFooter(doc, ctx, y, 532);
@@ -639,7 +629,7 @@ export async function renderPatientSheetPdf(ctx: ReportContext, outPath: string)
  *  upserts the reports row, returns it. Caller audit-logs. */
 export async function generateReport(
   db: Database.Database,
-  config: Pick<AppConfig, 'DATA_DIR' | 'PAIRING_TOKEN_TTL_MINUTES' | 'DB_KEY' | 'NODE_ENV'>,
+  config: Pick<AppConfig, 'DATA_DIR' | 'DB_KEY' | 'NODE_ENV'>,
   screeningId: number,
   reportType: ReportType,
   actorId: number,
@@ -654,6 +644,7 @@ export async function generateReport(
   const ctx = buildReportContext(db, config, screeningId, reportType);
   ctx.version = (existing?.version ?? 0) + 1;
   ctx.vault = createFileVault(config); // images decrypted in memory; the PDF is written encrypted
+  ctx.branding = getBranding(db);
   const filename = `${ctx.screeningCode}_${reportType === 'provider_chart' ? 'ScreeningResult' : 'PatientInfo'}_v${ctx.version}.pdf`;
   const pdfPath = path.join(reportsDir, filename);
   if (reportType === 'provider_chart') {

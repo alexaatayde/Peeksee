@@ -8,11 +8,74 @@ import type { AuditService } from './auditService.js';
  *  - care:     screening and care — REQUIRED (online sign-up; before screening);
  *  - research: use of images for AI research/training — OPTIONAL, withdrawable.
  * Append-only history; the latest row per (patient/account, type) is current.
- * The privacy notice version is set here; the notice text lives with the UI.
+ * Notice versions and their text live in consent_notices (migration 018); the
+ * SuperAdmin publishes new ones from the Consent Notice screen. New consents
+ * must be given to the CURRENT (latest) version; past consents keep theirs.
  */
 
-/** Bump when the privacy notice text changes (new consents record the new version). */
+/** The first notice version (before notices were stored in the database). */
 export const PRIVACY_NOTICE_VERSION = '2026-10-30';
+
+export interface ConsentNotice {
+  seq: number;
+  version: string;
+  care: { title: string | null; body: string | null };
+  research: { title: string | null; body: string | null };
+  publishedAt: string;
+  publishedBy: number | null;
+}
+
+interface NoticeRow {
+  seq: number;
+  version: string;
+  care_title: string | null;
+  care_body: string | null;
+  research_title: string | null;
+  research_body: string | null;
+  published_at: string;
+  published_by: number | null;
+}
+
+function toNotice(row: NoticeRow): ConsentNotice {
+  return {
+    seq: row.seq,
+    version: row.version,
+    care: { title: row.care_title, body: row.care_body },
+    research: { title: row.research_title, body: row.research_body },
+    publishedAt: row.published_at,
+    publishedBy: row.published_by,
+  };
+}
+
+/** The notice new consents must be given to (the latest published version). */
+export function currentNotice(db: Database.Database): ConsentNotice {
+  const row = db.prepare(`SELECT * FROM consent_notices ORDER BY seq DESC LIMIT 1`).get() as NoticeRow | undefined;
+  // Migration 018 always seeds v1; the fallback only guards a hand-edited database.
+  return row
+    ? toNotice(row)
+    : { seq: 1, version: PRIVACY_NOTICE_VERSION, care: { title: null, body: null }, research: { title: null, body: null }, publishedAt: '', publishedBy: null };
+}
+
+export function allNotices(db: Database.Database): ConsentNotice[] {
+  return (db.prepare(`SELECT * FROM consent_notices ORDER BY seq DESC`).all() as NoticeRow[]).map(toNotice);
+}
+
+export interface NoticeText {
+  care: { title: string; body: string };
+  research: { title: string; body: string };
+}
+
+/** Appends the next version (v2, v3 …). Returns the new notice. */
+export function publishNotice(db: Database.Database, text: NoticeText, publishedBy: number): ConsentNotice {
+  return db.transaction(() => {
+    const seq = currentNotice(db).seq + 1;
+    db.prepare(
+      `INSERT INTO consent_notices (seq, version, care_title, care_body, research_title, research_body, published_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    ).run(seq, `v${seq}`, text.care.title, text.care.body, text.research.title, text.research.body, publishedBy);
+    return currentNotice(db);
+  })();
+}
 
 export type ConsentType = 'care' | 'research';
 export type ConsentDecision = 'granted' | 'declined' | 'withdrawn';
@@ -39,9 +102,10 @@ export function parseSignaturePng(value: string): Buffer {
   return bytes;
 }
 
-export function assertCurrentNotice(version: string): void {
-  if (version !== PRIVACY_NOTICE_VERSION) {
-    throw new ApiError(409, 'NOTICE_OUTDATED', `Consent must be given to the current privacy notice (${PRIVACY_NOTICE_VERSION}).`);
+export function assertCurrentNotice(db: Database.Database, version: string): void {
+  const current = currentNotice(db).version;
+  if (version !== current) {
+    throw new ApiError(409, 'NOTICE_OUTDATED', `Consent must be given to the current privacy notice (${current}).`);
   }
 }
 
@@ -91,18 +155,20 @@ export interface RecordConsentInput {
   signerRelationship?: string | null;
   recordedBy?: number | null;
   actorId: number | null;
+  /** Staff form submission id (migration 020): one per submission, shared by its rows. */
+  requestId?: string | null;
 }
 
 export function recordConsent(db: Database.Database, audit: AuditService, input: RecordConsentInput): string {
-  assertCurrentNotice(input.noticeVersion);
+  assertCurrentNotice(db, input.noticeVersion);
   assertDecisionAllowed(input.type, input.decision);
   if (input.method === 'staff_assisted' && (!input.signaturePng || !input.recordedBy)) {
     throw new ApiError(400, 'VALIDATION', "Staff-assisted consent needs the patient's signature");
   }
   const uuid = randomUUID();
   db.prepare(
-    `INSERT INTO consents (uuid, patient_id, user_id, consent_type, decision, notice_version, method, signature_png, signed_by, signer_relationship, recorded_by)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO consents (uuid, patient_id, user_id, consent_type, decision, notice_version, method, signature_png, signed_by, signer_relationship, recorded_by, request_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     uuid,
     input.patientId,
@@ -115,6 +181,7 @@ export function recordConsent(db: Database.Database, audit: AuditService, input:
     input.signedBy ?? null,
     input.signerRelationship ?? null,
     input.recordedBy ?? null,
+    input.requestId ?? null,
   );
   audit.log({
     actorId: input.actorId,

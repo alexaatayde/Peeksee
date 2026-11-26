@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from 'react';
-import { Field, SelectField, SubmitButton } from '../components/form';
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { ErrorBanner, LightButton } from '../components/patient/ui';
 import { ApiError } from '../lib/api';
 import type { Patient } from '../lib/types';
 
@@ -12,17 +12,25 @@ export interface PatientFormValues {
   address: string;
 }
 
-/** The Stitch patient-registration form, reused for walk-in creation and editing. */
+/** Patient registration form, reused for walk-in creation and editing
+ *  (Patient Record page and the report modal's Edit Info panel). */
 export function PatientForm({
   initial,
   submitLabel,
   onSubmit,
   onCancel,
+  onDirtyChange,
+  layout = 'card',
 }: {
   initial?: Patient;
   submitLabel: string;
   onSubmit: (values: PatientFormValues) => Promise<void>;
   onCancel?: () => void;
+  /** Reports whether any field differs from `initial` (unsaved changes). */
+  onDirtyChange?: (dirty: boolean) => void;
+  /** `card`: standalone page card with heading. `plain`: fields only, for a
+   *  modal that supplies its own frame and title. */
+  layout?: 'card' | 'plain';
 }) {
   const [fullName, setFullName] = useState(initial?.full_name ?? '');
   const [dob, setDob] = useState(initial?.dob ?? '');
@@ -35,6 +43,15 @@ export function PatientForm({
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
+  const dirty =
+    fullName !== (initial?.full_name ?? '') ||
+    dob !== (initial?.dob ?? '') ||
+    gender !== (initial?.gender ?? '') ||
+    phone !== (initial?.phone ?? '') ||
+    email !== (initial?.email ?? '') ||
+    address !== (initial?.address ?? '');
+  useEffect(() => onDirtyChange?.(dirty), [dirty, onDirtyChange]);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -69,108 +86,162 @@ export function PatientForm({
     }
   }
 
+  const plain = layout === 'plain';
   return (
-    <div className="bg-white shadow-soft-card border border-slate-200/80 rounded-2xl p-6">
-      <div className="pb-4 border-b border-slate-100 mb-5">
-        <h2 className="text-base font-bold tracking-tight text-slate-900">{initial ? 'Edit Patient' : 'New Patient'}</h2>
-        <p className="text-xs text-slate-500 mt-0.5">A Patient ID is assigned automatically when the record is saved</p>
-      </div>
-
-      {error && (
-        <p
-          role="alert"
-          className="mb-4 text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2.5"
-        >
-          {error}
-        </p>
+    <div className={plain ? undefined : 'bg-pk-surface border-[1.5px] border-pk-border-panel rounded-pk-panel px-[26px] py-6'}>
+      {!plain && (
+        <div className="mb-5">
+          <h2 className="text-[17px] font-medium tracking-[-0.01em] text-pk-ink">{initial ? 'Edit patient' : 'Patient details'}</h2>
+          <p className="text-sm text-pk-muted mt-1">A Patient ID is assigned automatically when the record is saved.</p>
+        </div>
       )}
 
-      <form className="space-y-3.5 max-w-lg" onSubmit={(e) => void submit(e)} noValidate>
-        <Field
-          id="fullName"
-          label="Full Name"
-          autoComplete="name"
-          placeholder="e.g. Anthony Edward Stark"
-          value={fullName}
-          onChange={(e) => setFullName(e.target.value)}
-          error={fieldErrors.fullName}
-          disabled={loading}
-        />
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <Field
+      {error && <ErrorBanner className="mb-4 px-4 py-3 rounded-pk-row">{error}</ErrorBanner>}
+
+      <form className={`grid grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-[18px] ${plain ? 'w-full' : 'max-w-3xl'}`} onSubmit={(e) => void submit(e)} noValidate>
+        <FormField id="fullName" label="Full Name" required error={fieldErrors.fullName} full>
+          <input
+            id="fullName"
+            className={INPUT}
+            autoComplete="name"
+            placeholder="e.g. Juan Dela Cruz"
+            value={fullName}
+            onChange={(e) => setFullName(e.target.value)}
+            disabled={loading}
+            aria-invalid={fieldErrors.fullName ? true : undefined}
+            aria-describedby={fieldErrors.fullName ? 'fullName-error' : undefined}
+          />
+        </FormField>
+        <FormField id="dob" label="Date of Birth" required error={fieldErrors.dob}>
+          <input
             id="dob"
-            label="Date of Birth"
+            className={INPUT}
             type="date"
             autoComplete="bday"
             value={dob}
             onChange={(e) => setDob(e.target.value)}
-            error={fieldErrors.dob}
             disabled={loading}
+            aria-invalid={fieldErrors.dob ? true : undefined}
+            aria-describedby={fieldErrors.dob ? 'dob-error' : undefined}
           />
-          <SelectField
+        </FormField>
+        <FormField id="gender" label="Gender" required error={fieldErrors.gender}>
+          <select
             id="gender"
-            label="Gender"
+            className={`${INPUT} appearance-none pr-10 bg-no-repeat bg-[right_14px_center] cursor-pointer`}
+            style={{ backgroundImage: CHEVRON }}
             value={gender}
             onChange={(e) => setGender(e.target.value)}
-            error={fieldErrors.gender}
             disabled={loading}
+            aria-invalid={fieldErrors.gender ? true : undefined}
+            aria-describedby={fieldErrors.gender ? 'gender-error' : undefined}
           >
             <option value="" disabled>
-              Select Gender
+              Select gender
             </option>
             <option value="male">Male</option>
             <option value="female">Female</option>
             <option value="other">Other / Prefer not to say</option>
-          </SelectField>
-        </div>
-        <Field
-          id="phone"
-          label="Phone Number"
-          type="tel"
-          autoComplete="tel"
-          placeholder="e.g. +63 912 345 6789"
-          value={phone}
-          onChange={(e) => setPhone(e.target.value)}
-          error={fieldErrors.phone}
-          disabled={loading}
-        />
-        <Field
-          id="email"
-          label="Email Address"
-          type="email"
-          autoComplete="email"
-          placeholder="e.g. anthony.stark@example.com"
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
-          error={fieldErrors.email}
-          disabled={loading}
-        />
-        <Field
-          id="address"
-          label="Address"
-          type="text"
-          autoComplete="street-address"
-          placeholder="e.g. 10880 Malibu Point, Malibu"
-          value={address}
-          onChange={(e) => setAddress(e.target.value)}
-          error={fieldErrors.address}
-          disabled={loading}
-        />
-        <div className="flex items-center gap-3 pt-2">
-          <SubmitButton loading={loading} disabled={submitting && !loading} type="submit">
-            {submitLabel}
-          </SubmitButton>
+          </select>
+        </FormField>
+        <FormField id="phone" label="Phone Number" error={fieldErrors.phone}>
+          <input
+            id="phone"
+            className={INPUT}
+            type="tel"
+            autoComplete="tel"
+            placeholder="e.g. +63 912 345 6789"
+            value={phone}
+            onChange={(e) => setPhone(e.target.value)}
+            disabled={loading}
+          />
+        </FormField>
+        <FormField id="email" label="Email Address" error={fieldErrors.email}>
+          <input
+            id="email"
+            className={INPUT}
+            type="email"
+            autoComplete="email"
+            placeholder="e.g. juan@example.com"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            disabled={loading}
+            aria-invalid={fieldErrors.email ? true : undefined}
+            aria-describedby={fieldErrors.email ? 'email-error' : undefined}
+          />
+        </FormField>
+        <FormField id="address" label="Address" error={fieldErrors.address} full>
+          <input
+            id="address"
+            className={INPUT}
+            type="text"
+            autoComplete="street-address"
+            placeholder="e.g. 12 Rizal St, Manila"
+            value={address}
+            onChange={(e) => setAddress(e.target.value)}
+            disabled={loading}
+          />
+        </FormField>
+        <div className="sm:col-span-2 flex flex-wrap items-center justify-end gap-3 pt-2">
           {onCancel && (
-            <button
-              type="button"
-              onClick={onCancel}
-              className="px-4 py-2.5 mt-3 rounded-full border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 transition leading-none shadow-xs min-h-[44px]"
-            >
+            <LightButton onClick={onCancel} className="min-h-[48px]">
               Cancel
-            </button>
+            </LightButton>
           )}
+          <button
+            type="submit"
+            disabled={loading || submitting}
+            aria-busy={loading || undefined}
+            className="inline-flex items-center justify-center gap-2.5 min-h-[48px] px-[22px] rounded-full border-0 bg-gradient-to-r from-pk-accent-from to-pk-accent text-pk-ink font-semibold text-[15px] shadow-pk-cta hover:brightness-[.97] disabled:opacity-60 disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pk-link"
+          >
+            {loading && <span aria-hidden className="inline-block h-4 w-4 rounded-full border-2 border-pk-ink/30 border-t-pk-ink animate-spin" />}
+            {submitLabel}
+          </button>
         </div>
       </form>
+    </div>
+  );
+}
+
+/** Same field metrics as the SuperAdmin forms (.fld / .inp), in Tailwind so the
+ *  form also works inside modals rendered outside the portal root. */
+const INPUT =
+  'w-full min-h-[48px] px-4 border border-pk-border-input rounded-pk-input text-[15px] text-pk-ink bg-white placeholder:text-pk-muted-large focus:outline focus:outline-2 focus:outline-offset-1 focus:outline-pk-link aria-[invalid=true]:border-[#E8A487] disabled:bg-pk-track disabled:text-pk-muted';
+
+const CHEVRON =
+  "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%234A6488' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E\")";
+
+function FormField({
+  id,
+  label,
+  required,
+  error,
+  full,
+  children,
+}: {
+  id: string;
+  label: string;
+  required?: boolean;
+  error?: string;
+  full?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <div className={`flex flex-col gap-2 ${full ? 'sm:col-span-2' : ''}`}>
+      <label htmlFor={id} className="text-sm font-medium text-pk-ink">
+        {label}
+        {required && (
+          <span className="text-[#B42318] ml-0.5" aria-hidden="true">
+            *
+          </span>
+        )}
+      </label>
+      {children}
+      {error && (
+        <p id={`${id}-error`} role="alert" className="text-[13px] text-[#9E3A0C]">
+          {error}
+        </p>
+      )}
     </div>
   );
 }

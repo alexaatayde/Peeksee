@@ -77,6 +77,8 @@ test.describe('Phase 2 viewport pass', () => {
     // 2. Open the record as admin. Portal isolation means a
     //    signed-in healthworker cannot use the admin portal's sign-in form —
     //    sign out first, then sign in as the admin.
+    // Log out lives in the header user menu (same as the SuperAdmin portal).
+    await page.locator('button.who').click();
     await page.getByRole('button', { name: 'Log out' }).click();
     await expect(page).toHaveURL(/\/login/);
     await page.goto('/login/admin');
@@ -92,6 +94,8 @@ test.describe('Phase 2 viewport pass', () => {
 
     // 3. Start a screening session as the healthworker (portal isolation:
     //    the admin must sign out before the healthworker portal's sign-in).
+    // Log out lives in the header user menu (same as the SuperAdmin portal).
+    await page.locator('button.who').click();
     await page.getByRole('button', { name: 'Log out' }).click();
     await expect(page).toHaveURL(/\/login/);
     await login(page);
@@ -116,7 +120,7 @@ test.describe('Phase 2 viewport pass', () => {
     await expect(page.getByAltText('OD capture shot 1')).toBeVisible();
 
     // 5. Finish the session → results page (reports + timings).
-    await page.getByRole('button', { name: /Finish Session/i }).click();
+    await page.getByRole('button', { name: /Finish Screening/i }).click();
     await page.getByRole('button', { name: 'Finish', exact: true }).click();
     await expect(page.getByText('Workflow timing')).toBeVisible({ timeout: 20_000 });
     await page.screenshot({ path: path.join(SHOTS_DIR, 'workflow-finished.png'), fullPage: true });

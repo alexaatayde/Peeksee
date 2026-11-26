@@ -20,8 +20,10 @@ import {
   BADGE_STYLES,
 } from '../../components/patient/ui';
 import { ApiError } from '../../lib/api';
+import { subscribeAppointmentUpdates } from '../../lib/liveUpdates';
 import { cancelAppointment, listAppointments } from '../../lib/patientApi';
 import { formatNumericDate, formatTimeRangeFull } from '../../lib/patientFormat';
+import { clinicWallClock, useClinicTimeZone } from '../../lib/clinicTime';
 import type { Appointment } from '../../lib/patientTypes';
 import { useAuth } from '../../stores/auth';
 
@@ -29,6 +31,7 @@ const G6 = 'grid grid-cols-[.8fr_1.2fr_1fr_1.4fr_1.1fr_1fr] gap-3 items-center p
 
 export function MyAppointments() {
   const user = useAuth((s) => s.user);
+  const tz = useClinicTimeZone();
   const { patient, error: patientError, reload: reloadPatient } = usePatient();
   const [appointments, setAppointments] = useState<Appointment[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -43,6 +46,8 @@ export function MyAppointments() {
   }, [patient]);
 
   useEffect(load, [load]);
+  // Staff confirm/decline/reschedule → refresh without a reload.
+  useEffect(() => (patient ? subscribeAppointmentUpdates(() => load()) : undefined), [patient, load]);
 
   const idPending = patient !== null && !patient.id;
   const open = appointments?.find((a) => a.id === openId) ?? null;
@@ -118,7 +123,8 @@ export function MyAppointments() {
                   <span>Action</span>
                 </div>
                 {appointments.map((a) => {
-                  const start = new Date(a.start);
+                  // Clinic time (audit B2), the same as the staff Appointments page.
+                  const start = clinicWallClock(a.start, tz);
                   const date = formatNumericDate(start);
                   return (
                     <div
@@ -130,7 +136,7 @@ export function MyAppointments() {
                       </span>
                       <span>{a.patientName}</span>
                       <span>{date}</span>
-                      <span>{formatTimeRangeFull(start, new Date(a.end))}</span>
+                      <span>{formatTimeRangeFull(start, clinicWallClock(a.end, tz))}</span>
                       <span>
                         <StatusBadge variant={a.status} />
                       </span>

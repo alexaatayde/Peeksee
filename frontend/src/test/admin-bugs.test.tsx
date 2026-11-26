@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { PatientProfile } from '../pages/PatientProfile';
 import { ScreeningSession } from '../pages/ScreeningSession';
@@ -100,7 +100,7 @@ describe('patient delete checks the server response', () => {
       <MemoryRouter initialEntries={['/patients/1']}>
         <Routes>
           <Route path="/patients/:id" element={<PatientProfile />} />
-          <Route path="/appointments" element={<p>appointments page</p>} />
+          <Route path="/patients" element={<p>patients page</p>} />
         </Routes>
       </MemoryRouter>,
     );
@@ -122,7 +122,7 @@ describe('patient delete checks the server response', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Delete Record' }));
     expect(await screen.findByText('Not allowed')).toBeInTheDocument();
     expect(screen.getByText('Delete patient record?')).toBeInTheDocument();
-    expect(screen.queryByText('appointments page')).not.toBeInTheDocument();
+    expect(screen.queryByText('patients page')).not.toBeInTheDocument();
   });
 
   it('navigates away only after a successful delete', async () => {
@@ -130,7 +130,8 @@ describe('patient delete checks the server response', () => {
     renderProfile();
     fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
     fireEvent.click(screen.getByRole('button', { name: 'Delete Record' }));
-    expect(await screen.findByText('appointments page')).toBeInTheDocument();
+    // A deleted record returns to the Patient List (audit H3).
+    expect(await screen.findByText('patients page')).toBeInTheDocument();
   });
 });
 
@@ -163,7 +164,8 @@ describe('results page labels both timing measures', () => {
     );
     const total = (await screen.findByText('From Patient ID entry')).closest('div')!;
     expect(total).toHaveTextContent('Total workflow');
-    expect(await screen.findByText('03:00', { selector: 'span.font-bold' })).toBeInTheDocument();
+    // The Total workflow row shows the server's total (03:00), not the badge alone.
+    await waitFor(() => expect(total).toHaveTextContent('03:00'));
     const capture = screen.getByText('From first capture (live timer)').closest('div')!;
     expect(capture).toHaveTextContent('Capture time');
     expect(capture).toHaveTextContent('01:00');

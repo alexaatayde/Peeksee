@@ -1,11 +1,14 @@
 import { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import type { BookingReturn } from '../components/hw/BookAppointmentDialog';
 import { ApiError, post } from '../lib/api';
 import { queueWrite } from '../lib/offline/store';
 import { syncNow } from '../lib/offline/sync';
 import type { Patient } from '../lib/types';
 import { useAuth } from '../stores/auth';
 import { useConnectivity } from '../stores/connectivity';
+import { Note, Panel } from '../components/admin/ui';
+import { EmptyState, PageHead } from '../components/hw/ui';
 import { PatientForm, type PatientFormValues } from './PatientForm';
 
 const CAN_WRITE = ['superadmin', 'admin', 'healthworker'];
@@ -15,45 +18,48 @@ const CAN_WRITE = ['superadmin', 'admin', 'healthworker'];
  *  queued (encrypted) and syncs automatically once the connection returns. */
 export function PatientNew() {
   const navigate = useNavigate();
+  // Opened from the Appointments booking dialog (M7a): go back to it afterwards.
+  const bookingReturn = (useLocation().state as { bookingReturn?: BookingReturn } | null)?.bookingReturn;
   const role = useAuth((s) => s.user?.role);
   const online = useConnectivity((s) => s.online);
   const [savedOffline, setSavedOffline] = useState(false);
 
   if (role && !CAN_WRITE.includes(role)) {
     return (
-      <div className="mx-auto w-full max-w-3xl">
-        <div className="bg-white shadow-soft-card border border-slate-200/80 rounded-2xl p-10 text-center space-y-3">
-          <p className="text-sm font-semibold text-slate-700">Patients self-register from the Patient Portal.</p>
-          <Link to="/appointments" className="text-xs font-semibold text-[#185699] hover:underline inline-block">
-            Back to appointments
-          </Link>
-        </div>
+      <div className="hw-page">
+        <PageHead title="New patient" />
+        <Panel>
+          <EmptyState
+            title="Patients self-register from the Patient Portal."
+            hint={
+              <Link to="/appointments" className="more">
+                Back to appointments
+              </Link>
+            }
+          />
+        </Panel>
       </div>
     );
   }
 
   return (
-    <div className="mx-auto w-full max-w-3xl space-y-3.5">
+    <div className="hw-page">
+      <PageHead
+        title="Register patient"
+        sub="Walk-in registration. Required fields are marked *. You can start a screening from the patient record once it is saved."
+      />
       {savedOffline && (
-        <div className="bg-white shadow-soft-card border border-sky-200 rounded-2xl p-5 space-y-2" role="status">
-          <div className="flex items-center gap-2">
-            <span className="material-symbols-outlined text-[20px] text-sky-700" aria-hidden>
-              cloud_upload
-            </span>
-            <p className="text-sm font-semibold text-sky-900">Registration saved on this device</p>
-          </div>
-          <p className="text-xs text-slate-600 leading-relaxed">
-            PeekSee is offline. The registration is queued (encrypted) and will sync automatically — the patient
-            receives a Patient ID as soon as it reaches PeekSee.
-          </p>
-          <Link to="/appointments" className="text-xs font-semibold text-[#185699] hover:underline inline-block">
-            Back to appointments
+        <Note tone="blue" role="status">
+          <b>Registration saved on this device.</b> PeekSee is offline. The registration is queued (encrypted) and will
+          sync automatically — the patient receives a Patient ID as soon as it reaches PeekSee.{' '}
+          <Link to="/patients" className="more" style={{ minHeight: 0 }}>
+            Back to patients
           </Link>
-        </div>
+        </Note>
       )}
       <PatientForm
         submitLabel="Create Patient"
-        onCancel={() => navigate('/appointments')}
+        onCancel={() => (bookingReturn ? navigate('/appointments', { state: { book: bookingReturn } }) : navigate('/patients'))}
         onSubmit={async (values: PatientFormValues) => {
           const payload = {
             fullName: values.fullName,
@@ -77,6 +83,12 @@ export function PatientNew() {
           }
           try {
             const res = await post<{ patient: Patient }>('/api/patients', payload);
+            if (bookingReturn) {
+              // Back to the booking dialog with the new record selected.
+              const { id, full_name, patient_code, dob } = res.patient;
+              navigate('/appointments', { state: { book: { ...bookingReturn, patient: { id, full_name, patient_code, dob } } } });
+              return;
+            }
             navigate(`/patients/${res.patient.id}`);
           } catch (err) {
             if (err instanceof ApiError && !navigator.onLine) {

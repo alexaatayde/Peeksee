@@ -1,14 +1,27 @@
-import { useCallback, useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { IcBan, IcCalendar, IcPlus, IcSearch } from '../components/admin/icons';
+import { BookAppointmentDialog, longDay, slotLabel, type BookingReturn } from '../components/hw/BookAppointmentDialog';
+import { RESCHEDULABLE, RescheduleAppointmentDialog } from '../components/hw/RescheduleAppointmentDialog';
+import { Modal, Note, Panel, PanelHeader } from '../components/admin/ui';
+import { Avatar, EmptyState, PageHead, Pagination } from '../components/hw/ui';
 import { SearchSortBar, type SortOption } from '../components/SearchSortBar';
-import { ApiError, get } from '../lib/api';
-import type { AppointmentListResponse, AppointmentRow } from '../lib/types';
-import { AVATAR_TINTS, initialsOf, pageItems, parseDbDate } from './Reports';
-import { tintFor } from '../lib/avatarTint';
+import { ApiError, get, patch } from '../lib/api';
+import { subscribeAppointmentUpdates } from '../lib/liveUpdates';
+import type { AppointmentListResponse, AppointmentRow, AppointmentStatus } from '../lib/types';
+import { clinicToday, clinicWallClock, useClinicTimeZone } from '../lib/clinicTime';
+import {
+  APPOINTMENT_STATUS_STYLE,
+  canStartScreening,
+  linkedScreeningLabel,
+  patientRecordReturn,
+  startScreeningPath,
+} from '../lib/appointmentScreening';
 
 const PAGE_SIZE = 8;
 
 type SortKey = 'date' | 'name' | 'code';
+type StatusKey = '' | AppointmentStatus;
 
 const SORT_OPTIONS: SortOption<SortKey>[] = [
   {
@@ -31,253 +44,624 @@ const SORT_OPTIONS: SortOption<SortKey>[] = [
   },
 ];
 
-const CALENDAR_PATH = 'M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z';
-const EDIT_PATH =
-  'M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z';
+const STATUS_STYLE = APPOINTMENT_STATUS_STYLE;
 
-/** "10:30AM" — the compact form the Stitch table uses. */
-function formatTime(value: string): string {
-  return parseDbDate(value).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }).replace(' ', '');
+const STATUS_KEYS: StatusKey[] = ['', 'pending', 'confirmed', 'completed', 'declined', 'cancelled'];
+
+type Action = 'confirm' | 'decline' | 'complete' | 'cancel';
+
+const ACTIONS: Record<Action, { label: string; busy: string; to: AppointmentStatus; danger: boolean }> = {
+  confirm: { label: 'Confirm', busy: 'Confirming…', to: 'confirmed', danger: false },
+  decline: { label: 'Decline', busy: 'Declining…', to: 'declined', danger: true },
+  complete: { label: 'Mark Completed', busy: 'Saving…', to: 'completed', danger: false },
+  cancel: { label: 'Cancel', busy: 'Cancelling…', to: 'cancelled', danger: true },
+};
+
+/** The actions offered per status. The server's rules (appointmentService
+ *  TRANSITIONS) decide what is allowed; final statuses offer none. */
+const ACTIONS_FOR: Record<AppointmentStatus, Action[]> = {
+  pending: ['confirm', 'decline'],
+  confirmed: ['complete', 'cancel'],
+  completed: [],
+  declined: [],
+  cancelled: [],
+};
+
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+const pick = <T extends string>(value: string | null, allowed: readonly T[], fallback: T): T =>
+  allowed.includes(value as T) ? (value as T) : fallback;
+
+const pad = (n: number) => String(n).padStart(2, '0');
+
+/** "YYYY-MM-DD" of a display-only clinic Date (lib/clinicTime). */
+function ymd(d: Date): string {
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
-function timeWindow(row: AppointmentRow): string {
-  const start = formatTime(row.scheduledAt);
-  return row.endsAt ? `${start} - ${formatTime(row.endsAt)}` : start;
+/** "10:30AM" in the clinic's timezone (audit B2). */
+function formatTime(value: string, tz: string): string {
+  return clinicWallClock(value, tz).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }).replace(' ', '');
 }
 
-/** Appointments (Stitch `peeksee_appointments`): search + sort filter at the
- *  top of the card (matching Patient Reports), above a paginated appointment table. Rows come from `GET /api/appointments`; until
- *  the appointments API exists on this unit the table shows an empty state. */
+function timeWindow(row: AppointmentRow, tz: string): string {
+  const start = formatTime(row.scheduledAt, tz);
+  return row.endsAt ? `${start} - ${formatTime(row.endsAt, tz)}` : start;
+}
+
+function whenText(row: AppointmentRow, tz: string): string {
+  return `${clinicWallClock(row.scheduledAt, tz).toLocaleDateString('en-US', {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  })}, ${timeWindow(row, tz)}`;
+}
+
+/**
+ * Appointments: the clinic's appointment queue from `GET /api/appointments`
+ * (the same table patients book into), refreshed live on `appointment:update`.
+ *
+ * Opens on Today — the clinic's calendar day, which the SERVER resolves in
+ * CLINIC_TIMEZONE (`date=today`), never the browser's zone. Day, status,
+ * search, sort and page live in the URL (`day` absent = Today, `day=all`,
+ * `day=YYYY-MM-DD`), so browser Back from a patient record restores them.
+ * Decline and Cancel ask first; nothing changes on screen until the server
+ * has accepted the change.
+ */
 export function Appointments() {
+  const tz = useClinicTimeZone();
+  const [params, setParams] = useSearchParams();
+  const location = useLocation();
   const navigate = useNavigate();
 
-  const [q, setQ] = useState('');
-  const [sort, setSort] = useState<SortKey>('date');
-  const [page, setPage] = useState(1);
+  const dayParam = params.get('day');
+  const day: 'today' | 'all' | string = dayParam === 'all' || (dayParam && DATE_RE.test(dayParam)) ? dayParam : 'today';
+  const status = pick<StatusKey>(params.get('status'), STATUS_KEYS, '');
+  const sort = pick<SortKey>(params.get('sort'), ['date', 'name', 'code'], 'date');
+  const q = params.get('q') ?? '';
+  const page = Math.max(1, Math.floor(Number(params.get('page'))) || 1);
+  // View Appointment (Patient Record card): the row to highlight.
+  const highlightParam = params.get('appt');
+  const highlightId = highlightParam && /^[1-9]\d{0,9}$/.test(highlightParam) ? Number(highlightParam) : null;
+  // Opened from a Patient Record: kept for the whole visit (filter changes replace the URL and drop router state).
+  const [patientReturn] = useState(() => patientRecordReturn(location.state));
+
+  const [qInput, setQInput] = useState(q);
   const [data, setData] = useState<AppointmentListResponse | null>(null);
-  const [unavailable, setUnavailable] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<{ id: number; action: Action } | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState<{ row: AppointmentRow; action: Action } | null>(null);
+  // Staff booking (M7a): the open dialog (with what to restore).
+  const [booking, setBooking] = useState<BookingReturn | null>(null);
+  // Staff reschedule (M7b): the appointment being moved.
+  const [rescheduling, setRescheduling] = useState<AppointmentRow | null>(null);
+  // The last booking or reschedule (success note, with "Show <day>" when outside the view).
+  const [notice, setNotice] = useState<{ kind: 'booked' | 'rescheduled'; appointment: AppointmentRow; previous?: AppointmentRow } | null>(null);
+  const booked = notice?.appointment ?? null;
+  // Only the newest request may update the table (fast typing, quick filter changes, live refreshes).
+  const latest = useRef(0);
+
+  // The server's clinic day once known; until then the clinic zone's (never the browser's) date.
+  const today = data?.clinicToday ?? ymd(clinicToday(tz));
+
+  /** Merges changes into the URL (empty values dropped); filter changes go back to page 1. */
+  const update = useCallback(
+    (changes: Record<string, string | number | null>) => {
+      setParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          for (const [key, value] of Object.entries(changes)) {
+            if (value === null || value === '' || (key === 'page' && value === 1)) next.delete(key);
+            else next.set(key, String(value));
+          }
+          return next;
+        },
+        { replace: true },
+      );
+    },
+    [setParams],
+  );
+
+  // Typing: debounce, trim, and reset to page 1.
+  useEffect(() => {
+    const trimmed = qInput.trim();
+    if (trimmed === q) return;
+    const timer = setTimeout(() => update({ q: trimmed || null, page: null }), 250);
+    return () => clearTimeout(timer);
+  }, [qInput, q, update]);
+
+  // Clear filters (or Back/Forward) can change q from outside the input.
+  useEffect(() => {
+    setQInput((current) => (current.trim() === q ? current : q));
+  }, [q]);
 
   const load = useCallback(async () => {
+    const id = ++latest.current;
     setLoading(true);
     setError(null);
     try {
-      const params = new URLSearchParams({
-        page: String(page),
-        pageSize: String(PAGE_SIZE),
-        sort,
-      });
-      if (q.trim()) params.set('q', q.trim());
-      setData(await get<AppointmentListResponse>(`/api/appointments?${params}`));
-      setUnavailable(false);
+      const qs = new URLSearchParams({ page: String(page), pageSize: String(PAGE_SIZE), sort });
+      if (day !== 'all') qs.set('date', day);
+      if (status) qs.set('status', status);
+      if (q) qs.set('q', q);
+      const res = await get<AppointmentListResponse>(`/api/appointments?${qs}`);
+      if (id === latest.current) setData(res);
     } catch (err) {
-      if (err instanceof ApiError && err.status === 404) {
-        // Appointments API not deployed yet — show an empty schedule, not an error.
-        setUnavailable(true);
-        setData({ appointments: [], total: 0, page: 1, pageSize: PAGE_SIZE });
-      } else {
-        setError(err instanceof ApiError ? err.message : 'Unable to load appointments');
-      }
+      if (id === latest.current) setError(err instanceof ApiError ? err.message : 'Unable to load appointments');
     } finally {
-      setLoading(false);
+      if (id === latest.current) setLoading(false);
     }
-  }, [q, sort, page]);
+  }, [day, status, q, sort, page]);
 
   useEffect(() => {
-    const timer = setTimeout(() => void load(), 250); // debounce search
-    return () => clearTimeout(timer);
+    void load();
   }, [load]);
 
+  // New bookings and changes from either portal appear without a reload.
+  useEffect(() => subscribeAppointmentUpdates(() => void load()), [load]);
+
+  const total = data?.total ?? 0;
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  // A page past the end (rows changed meanwhile): go to the last page.
+  useEffect(() => {
+    if (data && total > 0 && page > totalPages) update({ page: totalPages });
+  }, [data, total, page, totalPages, update]);
+
+  /** Sends the status change; the table only changes after the server accepts it. */
+  const run = async (row: AppointmentRow, action: Action): Promise<boolean> => {
+    setBusy({ id: row.id, action });
+    setActionError(null);
+    try {
+      await patch(`/api/appointments/${row.id}`, { status: ACTIONS[action].to });
+      await load();
+      return true;
+    } catch (err) {
+      setActionError(err instanceof ApiError ? err.message : 'Unable to update the appointment. Try again.');
+      void load(); // show the current state if someone else changed it first
+      return false;
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const onAction = (row: AppointmentRow, action: Action) => {
+    if (ACTIONS[action].danger) {
+      setActionError(null);
+      setConfirming({ row, action });
+    } else {
+      void run(row, action);
+    }
+  };
+
+  // Back from "Register New Patient" in the booking dialog: reopen it (with the
+  // new patient selected when registration finished), then drop the state so a
+  // reload or Back doesn't reopen it again.
+  useEffect(() => {
+    const ret = (location.state as { book?: BookingReturn } | null)?.book;
+    if (!ret) return;
+    setBooking(ret);
+    navigate(`${location.pathname}${location.search}`, { replace: true, state: null });
+  }, [location.state, location.pathname, location.search, navigate]);
+
+  /** The booked appointment's clinic day ("YYYY-MM-DD"). */
+  const bookedDay = booked ? ymd(clinicWallClock(booked.scheduledAt, tz)) : null;
+  const bookedHidden =
+    booked !== null &&
+    ((day !== 'all' && (day === 'today' ? today : day) !== bookedDay) ||
+      (status !== '' && status !== booked.status) ||
+      (q !== '' && !`${booked.patientName} ${booked.patientCode ?? ''}`.toLowerCase().includes(q.toLowerCase())));
+
+  const filtered = day !== 'today' || Boolean(status || q);
+  const clearFilters = () => {
+    setQInput('');
+    update({ day: null, status: null, q: null, page: null });
+  };
+
+  const viewTitle = day === 'all' ? 'All appointments' : day === 'today' || day === today ? `Today · ${longDay(today)}` : longDay(day);
   const rows = data?.appointments ?? [];
-  const totalPages = data ? Math.max(1, Math.ceil(data.total / data.pageSize)) : 1;
 
   return (
-    <div className="mx-auto space-y-3.5 w-full">
-      {/* Appointments card */}
-      <div className="bg-white shadow-soft-card border border-slate-200/80 rounded-2xl p-4 sm:p-6">
+    <div className="hw-page">
+      {patientReturn && (
+        <Link to={patientReturn.to} state={patientReturn.state} className="more" style={{ alignSelf: 'flex-start' }}>
+          ← Back to patient record
+        </Link>
+      )}
+      <PageHead
+        title="Appointments"
+        sub="Today's queue and every booking. Confirm requests, start a confirmed visit's screening, mark visits completed, or open the patient record."
+        action={
+          <>
+            <Link to="/patients" className="btn2">
+              <IcSearch />
+              Find Existing Patient
+            </Link>
+            <Link to="/patients/new" className="btn2">
+              <IcPlus />
+              Register New Patient
+            </Link>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                setNotice(null);
+                setBooking({});
+              }}
+            >
+              <IcCalendar />
+              Book Appointment
+            </button>
+          </>
+        }
+      />
+
+      <Panel labelledBy="appointments-h">
         <SearchSortBar
           id="appointment-search"
-          value={q}
-          onChange={(v) => {
-            setQ(v);
-            setPage(1);
-          }}
+          value={qInput}
+          onChange={setQInput}
+          placeholder="Search by patient name or Patient ID"
           sort={sort}
-          onSort={(key) => {
-            setSort(key);
-            setPage(1);
-          }}
+          onSort={(key) => update({ sort: key === 'date' ? null : key, page: null })}
           options={SORT_OPTIONS}
-        />
+        >
+          <div className="chips" role="group" aria-label="Appointment day">
+            <button
+              type="button"
+              aria-pressed={day === 'today' || day === today}
+              onClick={() => update({ day: null, page: null })}
+              className={day === 'today' || day === today ? 'fchip on' : 'fchip'}
+            >
+              Today
+            </button>
+            <button
+              type="button"
+              aria-pressed={day === 'all'}
+              onClick={() => update({ day: 'all', page: null })}
+              className={day === 'all' ? 'fchip on' : 'fchip'}
+            >
+              All appointments
+            </button>
+          </div>
+          <label className="sr-only" htmlFor="appointment-date">
+            Date
+          </label>
+          <input
+            id="appointment-date"
+            type="date"
+            className="inp"
+            style={{ width: 'auto', minHeight: 44 }}
+            value={day === 'all' ? '' : day === 'today' ? today : day}
+            onChange={(e) => {
+              const v = e.target.value;
+              update({ day: !v ? 'all' : v === today ? null : v, page: null });
+            }}
+          />
+          <label className="sr-only" htmlFor="appointment-status">
+            Status
+          </label>
+          <select
+            id="appointment-status"
+            className="inp"
+            style={{ width: 'auto', minHeight: 44 }}
+            value={status}
+            onChange={(e) => update({ status: e.target.value || null, page: null })}
+          >
+            <option value="">All statuses</option>
+            {STATUS_KEYS.filter(Boolean).map((s) => (
+              <option key={s} value={s}>
+                {STATUS_STYLE[s as AppointmentStatus].label}
+              </option>
+            ))}
+          </select>
+          {filtered && (
+            <button type="button" className="btn2 sm" onClick={clearFilters}>
+              Clear filters
+            </button>
+          )}
+        </SearchSortBar>
 
-        <div className="mt-3.5 flex items-center justify-between">
-          <h2 className="text-base font-bold tracking-tight text-slate-900">Appointments</h2>
-        </div>
+        <PanelHeader id="appointments-h" title={viewTitle} />
 
         {error && (
-          <p
-            role="alert"
-            className="mt-3.5 text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2.5"
-          >
-            {error}
-          </p>
+          <div style={{ marginBottom: 16 }}>
+            <Note role="alert">
+              {error}{' '}
+              <button type="button" className="btn2 sm" onClick={() => void load()} style={{ marginLeft: 8 }}>
+                Retry
+              </button>
+            </Note>
+          </div>
+        )}
+        {booked && (
+          <div style={{ marginBottom: 16 }}>
+            <Note tone="blue" role="status">
+              <b>{notice?.kind === 'rescheduled' ? 'Appointment rescheduled.' : 'Appointment booked.'}</b> {booked.patientName}
+              {booked.patientCode ? ` (${booked.patientCode})` : ''} ·{' '}
+              {notice?.previous && (
+                <>
+                  moved from {whenText(notice.previous, tz)} to{' '}
+                </>
+              )}
+              {longDay(bookedDay!)} · {slotLabel(booked.scheduledAt, booked.endsAt, tz)} · {STATUS_STYLE[booked.status].label}.
+              {bookedHidden && (
+                <>
+                  {' '}
+                  It isn't in the current view.{' '}
+                  <button
+                    type="button"
+                    className="btn2 sm"
+                    style={{ marginLeft: 8 }}
+                    onClick={() => {
+                      setQInput('');
+                      update({ day: bookedDay === today ? null : bookedDay, status: null, q: null, page: null });
+                    }}
+                  >
+                    Show {bookedDay === today ? 'today' : longDay(bookedDay!)}
+                  </button>
+                </>
+              )}
+            </Note>
+          </div>
+        )}
+        {actionError && !confirming && (
+          <div style={{ marginBottom: 16 }}>
+            <Note role="alert">{actionError}</Note>
+          </div>
         )}
 
-        <div
-          className="border border-slate-200/80 rounded-xl bg-white shadow-xs mt-3.5 overflow-hidden"
-          data-purpose="table-wrapper"
-        >
-          <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Appointments table (scrollable)">
-            <table className="w-full min-w-[560px] text-left border-collapse text-xs table-fixed">
-              <colgroup>
-                <col className="w-[15%]" />
-                <col className="w-[32%]" />
-                <col className="w-[18%]" />
-                <col className="w-[23%]" />
-                <col className="w-[12%]" />
-              </colgroup>
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50/80 font-semibold text-slate-500 text-[10px] uppercase tracking-wider">
-                  {['Patient ID', 'Patient Name', 'Date', 'Time', 'Action'].map((h) => (
-                    <th
-                      key={h}
-                      scope="col"
-                      className={`py-2 px-4 font-semibold align-middle whitespace-nowrap tracking-wider uppercase ${
-                        h === 'Patient Name' ? 'text-left' : 'text-center'
-                      }`}
-                    >
-                      {h}
-                    </th>
-                  ))}
+        <p className="sr-only" role="status" aria-live="polite">
+          {loading ? 'Loading appointments' : `${total} ${total === 1 ? 'appointment' : 'appointments'}`}
+        </p>
+
+        <div className="tw" tabIndex={0} role="region" aria-label="Appointments table (scrollable)" aria-busy={loading || undefined}>
+          <table className="rtbl" style={{ minWidth: 760 }}>
+            <thead>
+              <tr>
+                <th scope="col">Patient</th>
+                <th scope="col">Patient ID</th>
+                <th scope="col">Date</th>
+                <th scope="col">Time</th>
+                <th scope="col">Status</th>
+                <th scope="col" className="end">
+                  Actions
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {loading && !data && !error && (
+                <tr>
+                  <td colSpan={6}>
+                    <EmptyState title="Loading appointments…" />
+                  </td>
                 </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-slate-700 font-normal">
-                {rows.map((r) => (
-                  <tr key={r.id} className="hover:bg-slate-50/80 transition-colors group">
-                    <td className="py-2 px-4 font-mono font-semibold text-slate-700 text-center align-middle text-xs truncate">
-                      {r.patientCode ?? '—'}
-                    </td>
-                    <td className="py-2 px-4 align-middle">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <div
-                          className={`w-6 h-6 rounded-full font-bold flex items-center justify-center text-[10px] shrink-0 ${
-                            tintFor(AVATAR_TINTS, r.patientId)
-                          }`}
-                        >
-                          {initialsOf(r.patientName)}
-                        </div>
-                        <span className="truncate text-xs font-semibold text-slate-800">{r.patientName}</span>
+              )}
+              {data && rows.length === 0 && (
+                <tr>
+                  <td colSpan={6}>
+                    {filtered ? (
+                      <EmptyState
+                        title="No appointments match these filters"
+                        hint={
+                          <button type="button" className="btn2 sm" onClick={clearFilters} style={{ marginTop: 8 }}>
+                            Clear filters
+                          </button>
+                        }
+                      />
+                    ) : (
+                      <EmptyState title="No appointments today" hint="Bookings for today appear here as they come in." />
+                    )}
+                  </td>
+                </tr>
+              )}
+              {rows.map((r) => {
+                const rowBusy = busy?.id === r.id;
+                const highlighted = r.id === highlightId;
+                return (
+                  <tr
+                    key={r.id}
+                    aria-current={highlighted ? 'true' : undefined}
+                    style={highlighted ? { background: '#EEF4FC', boxShadow: 'inset 4px 0 0 #123A6B' } : undefined}
+                  >
+                    <td>
+                      <div className="cell2">
+                        <Avatar name={r.patientName} />
+                        <span className="t1" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {r.patientName}
+                        </span>
                       </div>
                     </td>
-                    <td className="py-2 px-4 text-slate-500 text-center align-middle text-xs font-medium whitespace-nowrap">
-                      {parseDbDate(r.scheduledAt).toLocaleDateString('en-US')}
+                    <td className="mono">{r.patientCode ?? '—'}</td>
+                    <td className="num">{clinicWallClock(r.scheduledAt, tz).toLocaleDateString('en-US')}</td>
+                    <td className="num t2">{timeWindow(r, tz)}</td>
+                    <td>
+                      <span className={`bd ${STATUS_STYLE[r.status].tone}`}>{STATUS_STYLE[r.status].label}</span>
+                      {r.screening && (
+                        <span className="t2" style={{ display: 'block', marginTop: 4, fontSize: 12 }}>
+                          {linkedScreeningLabel(r.screening.status)}
+                        </span>
+                      )}
                     </td>
-                    <td className="py-2 px-4 text-slate-500 text-center align-middle text-xs font-medium whitespace-nowrap">
-                      {timeWindow(r)}
-                    </td>
-                    <td className="py-2 px-4 text-center align-middle">
-                      <div className="flex items-center justify-center gap-1">
-                        <button
-                          type="button"
-                          title="Edit note"
-                          aria-label={`Open patient record for ${r.patientName}`}
-                          onClick={() => navigate(`/patients/${r.patientId}`)}
-                          className="w-6 h-6 rounded-lg text-slate-400 hover:text-sky-700 hover:bg-sky-50 transition inline-flex items-center justify-center p-1 touch-target"
+                    <td className="end">
+                      <div className="acts" style={{ gap: 8, flexWrap: 'wrap' }}>
+                        {canStartScreening(r) && (
+                          <Link
+                            to={startScreeningPath(r)}
+                            state={{ from: `${location.pathname}${location.search}` }}
+                            className="btn sm"
+                            aria-label={`Start screening for ${r.patientName}'s appointment`}
+                          >
+                            Start Screening
+                          </Link>
+                        )}
+                        {r.screening && (
+                          <Link
+                            to={`/screenings/${r.screening.id}`}
+                            state={{ from: `${location.pathname}${location.search}` }}
+                            className="btn2 sm"
+                            aria-label={`Open screening for ${r.patientName}'s appointment`}
+                          >
+                            Open Screening
+                          </Link>
+                        )}
+                        {ACTIONS_FOR[r.status].map((a) => (
+                          <button
+                            key={a}
+                            type="button"
+                            aria-label={`${ACTIONS[a].label} appointment for ${r.patientName}`}
+                            disabled={rowBusy}
+                            onClick={() => onAction(r, a)}
+                            className={ACTIONS[a].danger ? 'btn2 sm danger' : 'btn3 sm'}
+                          >
+                            {rowBusy && busy?.action === a && !ACTIONS[a].danger ? ACTIONS[a].busy : ACTIONS[a].label}
+                          </button>
+                        ))}
+                        {RESCHEDULABLE.includes(r.status) && (
+                          <button
+                            type="button"
+                            className="btn2 sm"
+                            aria-label={`Reschedule appointment for ${r.patientName}`}
+                            disabled={rowBusy}
+                            onClick={() => {
+                              setActionError(null);
+                              setNotice(null);
+                              setRescheduling(r);
+                            }}
+                          >
+                            Reschedule
+                          </button>
+                        )}
+                        <Link
+                          to={`/patients/${r.patientId}`}
+                          className="btn2 sm"
+                          aria-label={`Open record for ${r.patientName}`}
                         >
-                          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path d={EDIT_PATH} strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" />
-                          </svg>
-                        </button>
-                        <button
-                          type="button"
-                          title="Schedule appointment"
-                          aria-label={`Reschedule appointment for ${r.patientName}`}
-                          disabled
-                          className="w-6 h-6 rounded-lg text-slate-400 hover:text-sky-700 hover:bg-sky-50 transition inline-flex items-center justify-center p-1 touch-target disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-slate-400"
-                        >
-                          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path d={CALENDAR_PATH} strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" />
-                          </svg>
-                        </button>
+                          Open record
+                        </Link>
                       </div>
                     </td>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          {/* Status messages sit outside the scroll region so they stay readable on phones */}
-          {loading && !data && <p className="py-10 text-center text-xs text-slate-400">Loading appointments…</p>}
-          {!loading && data && rows.length === 0 && (
-            <div className="py-10 px-4 text-center">
-              <p className="text-sm font-semibold text-slate-700">No appointments found</p>
-              <p className="text-xs text-slate-500 mt-1">
-                {unavailable
-                  ? 'Appointment booking is not enabled on this unit yet.'
-                  : q
-                    ? 'Adjust the search to find an appointment.'
-                    : 'Booked and walk-in appointments appear here.'}
-              </p>
-            </div>
-          )}
+                );
+              })}
+            </tbody>
+          </table>
         </div>
 
-        {/* Pagination */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-500 px-1 py-2.5 mt-2">
-          <span className="font-medium">
-            Showing{' '}
-            <strong className="text-slate-800 font-semibold">
-              {data && data.total > 0 ? (data.page - 1) * data.pageSize + 1 : 0}-
-              {data ? Math.min(data.page * data.pageSize, data.total) : 0}
-            </strong>{' '}
-            of <strong className="text-slate-800 font-semibold">{data?.total ?? 0}</strong> patients
-          </span>
-          <nav aria-label="Pagination" className="flex items-center flex-wrap gap-1.5">
-            <button
-              className="px-2.5 py-1 rounded-lg border bg-white hover:bg-sky-50 font-medium transition text-xs leading-none inline-flex items-center justify-center shadow-xs disabled:opacity-40 disabled:hover:bg-white touch-target"
-              style={{
-                borderColor: 'rgba(24,86,153,0.35)',
-                color: 'rgb(24,86,153)',
-              }}
-              type="button"
-              disabled={page <= 1}
-              onClick={() => setPage((p) => p - 1)}
-            >
-              Previous
-            </button>
-            {pageItems(page, totalPages).map((n, i) =>
-              n === 'gap' ? (
-                <span key={`gap-${i}`} className="w-5 h-6 flex items-center justify-center text-xs text-slate-400" aria-hidden>
-                  ...
-                </span>
-              ) : (
-                <button
-                  key={n}
-                  type="button"
-                  aria-current={n === page ? 'page' : undefined}
-                  onClick={() => setPage(n)}
-                  className={`w-6 h-6 rounded-lg flex items-center justify-center text-xs transition leading-none touch-target ${
-                    n === page
-                      ? 'text-white font-semibold bg-[#185699] shadow-xs'
-                      : 'hover:bg-slate-100 text-slate-600 font-medium'
-                  }`}
-                >
-                  {n}
-                </button>
-              ),
-            )}
-            <button
-              className="px-2.5 py-1 rounded-lg text-white font-medium transition-colors text-xs leading-none inline-flex items-center justify-center shadow-sm bg-[#185699] hover:bg-[#154c84] disabled:opacity-40 touch-target"
-              type="button"
-              disabled={page >= totalPages}
-              onClick={() => setPage((p) => p + 1)}
-            >
-              Next
-            </button>
-          </nav>
-        </div>
-      </div>
+        <Pagination
+          page={Math.min(page, totalPages)}
+          totalPages={totalPages}
+          total={total}
+          pageSize={PAGE_SIZE}
+          noun="appointments"
+          onPage={(n) => update({ page: n })}
+        />
+      </Panel>
+
+      {booking && (
+        <BookAppointmentDialog
+          tz={tz}
+          today={today}
+          initial={booking}
+          onClose={() => setBooking(null)}
+          onBooked={(appointment) => {
+            setBooking(null);
+            setNotice({ kind: 'booked', appointment });
+            void load(); // the server's filters decide whether it belongs in this view
+          }}
+        />
+      )}
+
+      {rescheduling && (
+        <RescheduleAppointmentDialog
+          appointment={rescheduling}
+          tz={tz}
+          today={today}
+          onClose={(changed) => {
+            setRescheduling(null);
+            if (changed) void load(); // show the current state after a refusal
+          }}
+          onRescheduled={(appointment, previous) => {
+            setRescheduling(null);
+            setNotice({ kind: 'rescheduled', appointment, previous });
+            void load(); // filters stay as they are; the note offers its new day if it left this view
+          }}
+        />
+      )}
+
+      {confirming && (
+        <ConfirmActionModal
+          row={confirming.row}
+          action={confirming.action}
+          tz={tz}
+          busy={busy !== null}
+          error={actionError}
+          onClose={() => {
+            if (busy) return;
+            setConfirming(null);
+            setActionError(null);
+          }}
+          onConfirm={async () => {
+            if (await run(confirming.row, confirming.action)) setConfirming(null);
+          }}
+        />
+      )}
     </div>
+  );
+}
+
+/** Asks before Decline / Cancel: names the action, the patient and the slot. */
+function ConfirmActionModal({
+  row,
+  action,
+  tz,
+  busy,
+  error,
+  onClose,
+  onConfirm,
+}: {
+  row: AppointmentRow;
+  action: Action;
+  tz: string;
+  busy: boolean;
+  error: string | null;
+  onClose: () => void;
+  onConfirm: () => void;
+}) {
+  const verb = action === 'decline' ? 'Decline' : 'Cancel';
+  const status = action === 'decline' ? 'Declined' : 'Cancelled';
+  return (
+    <Modal title={`${verb} this appointment?`} icon={<IcBan />} onClose={onClose}>
+      <dl className="kvg" style={{ margin: 0 }}>
+        <div>
+          <dt>Patient</dt>
+          <dd>
+            {row.patientName}
+            {row.patientCode ? ` (${row.patientCode})` : ''}
+          </dd>
+        </div>
+        <div>
+          <dt>Appointment</dt>
+          <dd>{whenText(row, tz)}</dd>
+        </div>
+      </dl>
+      <p style={{ margin: 0, color: '#2C4A75' }}>
+        {action === 'decline'
+          ? 'The booking request is turned down and the time becomes free for others.'
+          : 'The confirmed visit is called off and the time becomes free for others.'}{' '}
+        The patient sees it as {status} in the patient portal. This can't be undone.
+      </p>
+      {error && <Note role="alert">{error}</Note>}
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, justifyContent: 'flex-end' }}>
+        <button className="btn2" type="button" onClick={onClose} disabled={busy}>
+          Keep appointment
+        </button>
+        <button className="btn-danger" type="button" onClick={onConfirm} disabled={busy}>
+          {busy ? (action === 'decline' ? 'Declining…' : 'Cancelling…') : `${verb} appointment`}
+        </button>
+      </div>
+    </Modal>
   );
 }

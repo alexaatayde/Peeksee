@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { IconArrowRight, IconCalendar, IconClock, IconCloudSun, IconSun } from '../../components/patient/icons';
 import { PageHeading } from '../../components/patient/PageHeading';
@@ -20,21 +20,17 @@ import {
 import { ApiError } from '../../lib/api';
 import { createAppointment, listSlots } from '../../lib/patientApi';
 import { formatLongDate, formatTimeRange, monthYearLabel, sameDay } from '../../lib/patientFormat';
+import { clinicToday, clinicWallClock, useClinicTimeZone } from '../../lib/clinicTime';
 import type { Slot, SlotPeriod } from '../../lib/patientTypes';
 
 const WEEKDAYS = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
-function startOfToday(): Date {
-  const d = new Date();
-  d.setHours(0, 0, 0, 0);
-  return d;
-}
-
 /** Step 1: Sunday-first 6×7 grid of 44px day buttons. */
 function DatePicker({ picked, onPick }: { picked: Date; onPick: (d: Date) => void }) {
   const [view, setView] = useState({ y: picked.getFullYear(), m: picked.getMonth() });
-  const today = startOfToday();
+  // Days are CLINIC calendar days (audit B2): past days follow the clinic's date, not the browser's.
+  const today = clinicToday(useClinicTimeZone());
   const first = new Date(view.y, view.m, 1).getDay();
 
   const shift = (delta: number) =>
@@ -86,6 +82,7 @@ function DatePicker({ picked, onPick }: { picked: Date; onPick: (d: Date) => voi
 }
 
 function SlotButton({ slot, on, onPick }: { slot: Slot; on: boolean; onPick: () => void }) {
+  const tz = useClinicTimeZone();
   const cls = !slot.available
     ? 'border-[#E3ECF8] bg-pk-tint text-[#50698D] cursor-not-allowed line-through'
     : on
@@ -99,14 +96,15 @@ function SlotButton({ slot, on, onPick }: { slot: Slot; on: boolean; onPick: () 
       onClick={onPick}
       className={`min-h-[52px] px-[18px] rounded-full border font-medium text-sm ${cls}`}
     >
-      {formatTimeRange(new Date(slot.start), new Date(slot.end))}
+      {formatTimeRange(clinicWallClock(slot.start, tz), clinicWallClock(slot.end, tz))}
     </button>
   );
 }
 
 export function BookAppointment() {
   const { patient, error: patientError, reload: reloadPatient } = usePatient();
-  const [picked, setPicked] = useState<Date>(startOfToday);
+  const tz = useClinicTimeZone();
+  const [picked, setPicked] = useState<Date>(() => clinicToday(tz));
   const [period, setPeriod] = useState<SlotPeriod>('morning');
   const [slots, setSlots] = useState<Slot[] | null>(null);
   const [slotError, setSlotError] = useState<string | null>(null);
@@ -114,6 +112,9 @@ export function BookAppointment() {
   const [booking, setBooking] = useState(false);
   const [booked, setBooked] = useState(false);
   const [bookError, setBookError] = useState<string | null>(null);
+  // One idempotency key per picked slot: a retry or double click of the same
+  // booking returns the same appointment instead of creating a second one.
+  const requestKey = useRef<{ start: string; key: string } | null>(null);
 
   const idPending = patient !== null && !patient.id;
 
@@ -147,13 +148,20 @@ export function BookAppointment() {
     if (!patient || !slot) return;
     setBooking(true);
     setBookError(null);
+    if (requestKey.current?.start !== slot.start) requestKey.current = { start: slot.start, key: crypto.randomUUID() };
     try {
-      await createAppointment(patient, slot);
+      await createAppointment(patient, slot, requestKey.current.key);
+      requestKey.current = null;
       setBooked(true);
       setSlot(null);
       loadSlots();
     } catch (e) {
       setBookError(e instanceof ApiError ? e.message : 'Unable to book this appointment. Please try again.');
+      // Slot gone: show fresh availability so the patient can pick another time.
+      if (e instanceof ApiError && e.status === 409) {
+        setSlot(null);
+        loadSlots();
+      }
     } finally {
       setBooking(false);
     }
@@ -161,7 +169,7 @@ export function BookAppointment() {
 
   const canBook = !!slot && !idPending && !booking;
   const summary = slot
-    ? `${formatLongDate(picked)} · ${formatTimeRange(new Date(slot.start), new Date(slot.end))}`
+    ? `${formatLongDate(picked)} · ${formatTimeRange(clinicWallClock(slot.start, tz), clinicWallClock(slot.end, tz))}`
     : 'Pick a date and an available time.';
 
   return (

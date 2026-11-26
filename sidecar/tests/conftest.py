@@ -11,7 +11,7 @@ from onnx import TensorProto, helper, numpy_helper
 
 @pytest.fixture
 def synthetic_image() -> np.ndarray:
-    """Deterministic 96x128 uint8 BGR 'fundus-like' frame with a saturated
+    """Deterministic 96x128 uint8 RGB 'fundus-like' frame with a saturated
     specular blob (to exercise artifact suppression)."""
     rng = np.random.default_rng(7)
     image = rng.integers(10, 40, (96, 128, 3), dtype=np.uint8)

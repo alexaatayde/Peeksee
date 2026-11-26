@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { api, ApiError, get, post, setSessionExpiredHandler } from '../lib/api';
-import { setSessionKeyFromPassword, wipeOfflineState } from '../lib/offline/store';
+import { assertOwner, lockOfflineState, unlockOfflineState } from '../lib/offline/store';
+import { homeRoute } from '../lib/access';
 
 export type Role = 'superadmin' | 'admin' | 'healthworker' | 'patient';
 
@@ -16,10 +17,11 @@ export function portalForRole(role: string): Portal | null {
 }
 
 /** Where a portal's signed-in users land. Patients go to the patient portal
- *  (the record id is no longer part of the URL; kept for call-site compatibility). */
-export function portalHome(portal: Portal, _patientId?: string | null): string {
+ *  (the record id is no longer part of the URL; kept for call-site compatibility).
+ *  SuperAdmins land on the SuperAdmin portal (/admin). */
+export function portalHome(portal: Portal, _patientId?: string | null, role?: Role | null): string {
   if (portal === 'patient') return '/patient';
-  return '/dashboard';
+  return homeRoute(role ?? undefined);
 }
 
 export interface AuthUser {
@@ -31,6 +33,11 @@ export interface AuthUser {
   status: string;
   facilityCode: string | null;
   lastLoginAt: string | null;
+  /** Set after a SuperAdmin password reset: the user must choose a new
+   *  password before anything else (the server enforces it too). */
+  mustChangePassword?: boolean;
+  /** Patients: a new email waiting for confirmation by link (audit M1); the account still uses `email`. */
+  pendingEmail?: string | null;
 }
 
 interface AuthState {
@@ -94,9 +101,15 @@ export const useAuth = create<AuthState>((set) => ({
       `/api/auth/${portal}/login`,
       { email, password },
     );
-    // Derive the offline-cache key from the password (policy: key derived at
-    // login; stores wiped on logout/session expiry).
-    await setSessionKeyFromPassword(password);
+    // Offline store (audit M3.1): staff open their own encrypted queue with
+    // their password (same account → their queued changes come back; another
+    // account's stay hidden). Patients don't queue changes: just lock.
+    try {
+      if (res.user.role === 'patient') await lockOfflineState();
+      else await unlockOfflineState(res.user.id, password);
+    } catch {
+      await lockOfflineState().catch(() => {}); // storage unavailable: no offline store, sign-in still works
+    }
     const state = {
       user: res.user,
       status: 'signedIn' as const,
@@ -114,8 +127,10 @@ export const useAuth = create<AuthState>((set) => ({
     } catch {
       // The local session must end even if the request fails (offline/network).
     } finally {
-      // Offline privacy policy: no patient data survives logout.
-      await wipeOfflineState();
+      // Offline policy (M3.1): the key leaves this tab and the record cache is
+      // wiped. Queued changes the worker was warned about stay encrypted for
+      // their next sign-in; nothing is deleted without a server audit row.
+      await lockOfflineState({ forgetIfEmpty: true }).catch(() => {});
       sessionStorage.removeItem(SESSION_USER_KEY);
       set({ user: null, status: 'signedOut', sessionExpired: false, portal: null, patientId: null });
     }
@@ -137,11 +152,15 @@ export const useAuth = create<AuthState>((set) => ({
         persistSessionUser(next);
         return next;
       });
+      // This tab's offline key must belong to the account the cookie is for.
+      const signedIn = useAuth.getState().user;
+      if (signedIn) await assertOwner(signedIn.id).catch(() => {});
     } catch (err) {
       if (useAuth.getState().status === 'signedIn') return; // stale probe
       if (err instanceof ApiError) {
-        // A real 401/403 ends the session and wipes the offline cache.
-        void wipeOfflineState();
+        // A real 401/403 ends the session: lock the offline store (queued
+        // changes stay encrypted for the same account's next sign-in).
+        void lockOfflineState().catch(() => {});
         sessionStorage.removeItem(SESSION_USER_KEY);
         set({ user: null, status: 'signedOut', portal: null, patientId: null });
         return;
@@ -160,10 +179,10 @@ export const useAuth = create<AuthState>((set) => ({
   markExpired() {
     // Stale 401s (e.g. the initial /auth/me probe resolving after a fresh
     // login) must not destroy an active session. Whenever the session IS
-    // cleared, the offline cache goes with it (policy).
+    // cleared, the offline store is locked (queued changes kept, encrypted).
     const state = useAuth.getState();
     if (state.status !== 'signedIn') {
-      void wipeOfflineState();
+      void lockOfflineState().catch(() => {});
       sessionStorage.removeItem(SESSION_USER_KEY);
     }
     set((state) =>

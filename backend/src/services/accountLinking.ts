@@ -70,11 +70,22 @@ export function linkAccount(
   if (patient.user_id != null && patient.user_id !== user.id) {
     throw Errors.conflict('This record is linked to a different account. Reassign the email instead.');
   }
+  if (patient.user_id === user.id && patient.verified_at) {
+    throw new ApiError(409, 'ALREADY_LINKED', 'This account is already linked to this patient record.');
+  }
 
   // The account's own self-registration record, if it is a different one.
   const previous = db
-    .prepare(`SELECT id FROM patients WHERE user_id = ? AND id != ? AND deleted_at IS NULL`)
-    .get(user.id, patientId) as { id: number } | undefined;
+    .prepare(`SELECT id, verified_at FROM patients WHERE user_id = ? AND id != ? AND deleted_at IS NULL`)
+    .get(user.id, patientId) as { id: number; verified_at: string | null } | undefined;
+  // An account staff already linked to another record is never moved silently.
+  if (previous?.verified_at) {
+    throw new ApiError(
+      409,
+      'ALREADY_LINKED',
+      'This account is already linked to another patient record. Check that you opened the right record.',
+    );
+  }
   if (previous) {
     const used = db.prepare(`SELECT 1 FROM screenings WHERE patient_id = ? LIMIT 1`).get(previous.id);
     if (used) {

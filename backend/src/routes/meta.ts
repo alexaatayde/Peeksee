@@ -5,6 +5,7 @@ import type { CameraService } from '../services/camera/index.js';
 import type { InferenceProvider } from '../services/inferenceService.js';
 import type { PrinterProvider } from '../services/printerService.js';
 import { asyncHandler } from '../middleware/error.js';
+import { getPortalSettings } from '../services/portalSettings.js';
 
 /** Public-ish metadata: which providers are mocked (UI must label them) and liveness. */
 export function createMetaRouter(
@@ -16,11 +17,7 @@ export function createMetaRouter(
 ): Router {
   const router = Router();
 
-  /** Facility list for the healthworker sign-up select. Public: needed pre-auth. */
-  router.get('/facilities', (_req, res) => {
-    const rows = db.prepare('SELECT code, name, type FROM facilities ORDER BY name').all();
-    res.json({ facilities: rows });
-  });
+  // GET /api/facilities (the public sign-up list) lives in routes/facilities.ts.
 
   router.get('/meta', (_req, res) => {
     res.json({
@@ -32,6 +29,22 @@ export function createMetaRouter(
         printer: config.PRINTER_MODE,
         gpio: config.GPIO_MODE,
       },
+      camera: {
+        // Webcam / test-image capture is a development aid: only offered
+        // while the unit camera is mocked. Production uses the IMX219 only.
+        browserSources: config.HARDWARE_MODE === 'mock',
+        captureShots: config.CAPTURE_SHOTS,
+        // Real IMX219 without illumination hardware: no LED steps, every capture
+        // "Development / Not for clinical use", results never releasable.
+        cameraOnly: config.HARDWARE_MODE === 'pi-camera-only',
+      },
+      // System Settings (SuperAdmin) the public screens need.
+      screening: { timerSeconds: getPortalSettings(db).captureTimerSeconds },
+      patientSignup: getPortalSettings(db).patientSignup,
+      // Whether screening needs recorded care consent (on in production; the server enforces it).
+      consent: { required: config.CONSENT_REQUIRED },
+      // The clinic's calendar and clock (M4/B2): appointment times are shown in this zone in every portal.
+      clinic: { timeZone: config.CLINIC_TIMEZONE },
     });
   });
 
@@ -51,7 +64,9 @@ export function createMetaRouter(
       inference:
         inferenceHealth === 'ok'
           ? { ok: true }
-          : { ok: false, error: inferenceHealth.error },
+          : { ok: false, error: inferenceHealth.error, code: inferenceHealth.code ?? null },
+      // Which providers produced results — the UI labels mock modes.
+      modes: { hardware: config.HARDWARE_MODE, inference: config.INFERENCE_MODE },
       printer: {
         mode: printerHealth.mode,
         available: printerHealth.available,

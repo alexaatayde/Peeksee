@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { IS_MAC } from '../components/SearchSortBar';
 import { ApiError, get } from '../lib/api';
-import { tintFor } from '../lib/avatarTint';
+import { IcDownload, IcSearch } from '../components/admin/icons';
+import { Note, Panel } from '../components/admin/ui';
+import { Avatar, EmptyState, PageHead, Pagination } from '../components/hw/ui';
 
 /**
  * Activity Logs (Increment 4) — the append-only audit feed, laid out per the
@@ -55,14 +57,6 @@ const DOT_COLORS: Record<string, string> = {
   'Sign In Failed': 'bg-rose-500',
   'Portal Access Denied': 'bg-rose-500',
 };
-
-// Avatar tints from the reference rows (sky / purple / emerald / rose), picked per patient.
-const AVATAR_TINTS = [
-  'bg-sky-100 text-primary',
-  'bg-purple-100 text-purple-700',
-  'bg-emerald-100 text-emerald-700',
-  'bg-rose-100 text-rose-700',
-];
 
 const SORTS: { key: SortKey; label: string; hint: string; icon: JSX.Element }[] = [
   {
@@ -157,10 +151,10 @@ function describe(row: LogRow): string {
 }
 
 const STATUS_STYLES = {
-  Success: 'bg-emerald-50 text-emerald-700 border-emerald-200/80',
-  Completed: 'bg-blue-50 text-primary border-brand-200/80',
-  Cancelled: 'bg-amber-50 text-amber-700 border-amber-200/80',
-  Failed: 'bg-rose-50 text-rose-700 border-rose-200/80',
+  Success: 'b-ok',
+  Completed: 'b-neu',
+  Cancelled: 'b-warn',
+  Failed: 'b-alert',
 } as const;
 
 /** Outcome derived from the recorded action itself. */
@@ -169,12 +163,6 @@ function statusOf(action: string): keyof typeof STATUS_STYLES {
   if (action.endsWith('cancelled')) return 'Cancelled';
   if (action.endsWith('.completed')) return 'Completed';
   return 'Success';
-}
-
-/** Up to five page numbers centred on the current page. */
-function pageWindow(page: number, totalPages: number): number[] {
-  const start = Math.max(1, Math.min(page - 2, totalPages - 4));
-  return Array.from({ length: Math.min(5, totalPages) }, (_, i) => start + i);
 }
 
 export function ActivityLogs() {
@@ -240,20 +228,28 @@ export function ActivityLogs() {
   if (query.trim()) exportParams.set('q', query.trim());
 
   return (
-    <div className="space-y-6 w-full min-w-0" data-purpose="activity-logs-workspace">
-      {/* Controls bar: search + filter trigger, timeline pills */}
-      <div className="flex flex-col 2xl:flex-row items-stretch 2xl:items-center justify-between gap-4" data-purpose="search-filter-toolbar">
-        <div className="flex items-center gap-3 flex-1 w-full max-w-xl min-w-0">
-          <div className="relative flex-1 min-w-0">
-            <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400" aria-hidden>
-              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <circle cx="11" cy="11" r="8" strokeWidth="2" />
-                <line strokeLinecap="round" strokeWidth="2" x1="21" x2="16.65" y1="21" y2="16.65" />
-              </svg>
-            </div>
-            <label className="sr-only" htmlFor="activity-search">
-              Search patients, actions, or details
-            </label>
+    <div className="hw-page" data-purpose="activity-logs-workspace">
+      <PageHead
+        title="Activity Logs"
+        sub="Read-only audit trail of patient, screening and sign-in activity."
+        action={
+          <a href={`/api/audit-logs/export.csv?${exportParams}`} title="Export CSV" className="btn2">
+            <IcDownload />
+            Export CSV
+          </a>
+        }
+      />
+
+      {error && <Note role="alert">{error}</Note>}
+
+      <Panel labelledBy="logs-h">
+        <h2 id="logs-h" className="sr-only">
+          Activity log entries
+        </h2>
+        <div className="hw-bar" data-purpose="search-filter-toolbar">
+          <label className="hw-search" htmlFor="activity-search">
+            <IcSearch />
+            <span className="sr-only">Search patients, actions, or details</span>
             <input
               ref={searchRef}
               id="activity-search"
@@ -263,17 +259,29 @@ export function ActivityLogs() {
                 setQuery(e.target.value);
                 setPage(1);
               }}
-              placeholder="Search Patients, actions, or details..."
-              className="w-full pl-10 pr-4 sm:pr-14 py-2.5 bg-white border border-slate-300 rounded-xl text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary shadow-sm transition"
+              placeholder="Search patients, actions or details"
             />
-            <span className="absolute inset-y-0 right-0 pr-3 hidden sm:flex items-center pointer-events-none" aria-hidden>
-              <kbd className="px-1.5 py-0.5 text-[10px] font-semibold text-slate-400 bg-slate-100 border border-slate-300 rounded font-sans">
-                {IS_MAC ? '⌘K' : 'Ctrl K'}
-              </kbd>
-            </span>
+            <kbd className="hidden sm:inline" aria-hidden="true">
+              {IS_MAC ? '⌘K' : 'Ctrl K'}
+            </kbd>
+          </label>
+          <div className="seg" role="group" aria-label="Timeline">
+            {RANGES.map((entry) => (
+              <button
+                key={entry.key}
+                type="button"
+                aria-pressed={range === entry.key}
+                onClick={() => {
+                  setRange(entry.key);
+                  setPage(1);
+                }}
+              >
+                {entry.label}
+              </button>
+            ))}
           </div>
-
-          <div ref={filterRef} className="relative shrink-0" data-purpose="filter-dropdown-container">
+          <span className="sp" />
+          <div ref={filterRef} style={{ position: 'relative' }} data-purpose="filter-dropdown-container">
             <button
               type="button"
               id="filterButton"
@@ -282,28 +290,20 @@ export function ActivityLogs() {
               aria-haspopup="menu"
               aria-expanded={filterOpen}
               onClick={() => setFilterOpen((o) => !o)}
-              className={`p-2.5 bg-white border rounded-xl shadow-sm transition-colors flex items-center justify-center group touch-target ${
-                filterOpen ? 'border-primary bg-brand-50/50 text-primary' : 'border-slate-300 text-slate-600 hover:border-primary hover:bg-brand-50/50 hover:text-primary'
-              }`}
+              className="btn2"
             >
-              <svg className="w-5 h-5 transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path
-                  d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth="2"
-                />
+              <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M3 6h18M6 12h12M10 18h4" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" />
               </svg>
+              Sort: {SORTS.find((o) => o.key === sort)?.label}
             </button>
             {filterOpen && (
               <div
                 role="menu"
                 aria-labelledby="filterButton"
-                className="absolute right-0 mt-2 w-48 bg-white rounded-xl shadow-xl border border-slate-200/90 py-1.5 z-40"
+                className="absolute right-0 top-full mt-2 w-56 bg-white rounded-[18px] shadow-pk-menu border border-pk-border p-1.5 z-40"
               >
-                <div className="px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400 border-b border-slate-100">
-                  Sort &amp; Filter By
-                </div>
+                <div className="px-3 pt-1.5 pb-1 text-xs font-semibold tracking-[0.06em] text-pk-muted uppercase">Sort &amp; Filter By</div>
                 {SORTS.map((opt) => {
                   const active = sort === opt.key;
                   return (
@@ -317,27 +317,12 @@ export function ActivityLogs() {
                         setPage(1);
                         setFilterOpen(false);
                       }}
-                      className={`w-full text-left px-3.5 py-2 text-sm flex items-center justify-between group transition-colors ${
-                        active ? 'text-primary bg-brand-50/70 font-semibold' : 'text-slate-700 hover:bg-brand-50 hover:text-primary'
+                      className={`w-full min-h-[44px] text-left px-3 rounded-full text-sm flex items-center justify-between transition ${
+                        active ? 'bg-pk-fill text-pk-ink font-medium' : 'text-pk-nav hover:bg-pk-hover hover:text-pk-ink'
                       }`}
                     >
-                      <span className="flex items-center gap-2">
-                        <span className={active ? '' : 'font-medium'}>{opt.label}</span>
-                        {active ? (
-                          <span className="text-[10px] bg-brand-100 text-primary-dark px-1.5 py-0.5 rounded font-bold">{opt.hint}</span>
-                        ) : (
-                          <span className="text-xs text-slate-400">{opt.hint}</span>
-                        )}
-                      </span>
-                      <svg
-                        className={`w-4 h-4 ${active ? 'text-primary' : 'text-slate-400 group-hover:text-primary'}`}
-                        fill="none"
-                        stroke="currentColor"
-                        viewBox="0 0 24 24"
-                        aria-hidden
-                      >
-                        {opt.icon}
-                      </svg>
+                      <span>{opt.label}</span>
+                      <span className="text-xs text-pk-muted">{opt.hint}</span>
                     </button>
                   );
                 })}
@@ -346,76 +331,29 @@ export function ActivityLogs() {
           </div>
         </div>
 
-        <div className="flex flex-wrap sm:flex-nowrap items-center justify-end gap-2 self-end 2xl:self-center shrink-0">
-          <span className="text-xs text-slate-500 font-medium">Timeline:</span>
-          <div className="inline-flex rounded-lg p-0.5 bg-slate-200/70 text-xs font-medium" role="group" aria-label="Timeline">
-            {RANGES.map((entry) => (
-              <button
-                key={entry.key}
-                type="button"
-                aria-pressed={range === entry.key}
-                onClick={() => {
-                  setRange(entry.key);
-                  setPage(1);
-                }}
-                className={`px-2.5 py-1 rounded-md whitespace-nowrap transition ${
-                  range === entry.key ? 'bg-white text-slate-900 shadow-sm font-semibold' : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {entry.label}
-              </button>
-            ))}
-          </div>
-          <a
-            href={`/api/audit-logs/export.csv?${exportParams}`}
-            title="Export CSV"
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-600 hover:border-primary hover:text-primary shadow-sm transition"
-          >
-            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden>
-              <path d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" />
-            </svg>
-            Export
-          </a>
-        </div>
-      </div>
-
-      {error && (
-        <p role="alert" className="text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2.5">
-          {error}
-        </p>
-      )}
-
-      {/* Activity logs table card */}
-      <div className="bg-white rounded-2xl border border-slate-200/90 shadow-sm overflow-hidden" data-purpose="activity-table-card">
-        <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Activity logs (scrollable)">
-          <table className={`w-full min-w-[720px] text-left border-collapse transition-opacity ${loading && data ? 'opacity-60' : ''}`} id="activity-logs-table">
+        <div className="tw" tabIndex={0} role="region" aria-label="Activity logs (scrollable)" data-purpose="activity-table-card">
+          <table className="rtbl" style={{ minWidth: 820, opacity: loading && data ? 0.6 : 1 }} id="activity-logs-table">
             <thead>
-              <tr className="border-b border-slate-200 bg-slate-50/80">
-                {[
-                  ['Time / Date', 'w-[18%] whitespace-nowrap'],
-                  ['Action', 'w-[20%] whitespace-nowrap'],
-                  ['Patient', 'w-[22%] whitespace-nowrap'],
-                  ['Details', 'w-[28%]'],
-                  ['Status', 'w-[12%] whitespace-nowrap text-center'],
-                ].map(([h, cls]) => (
-                  <th key={h} scope="col" className={`py-2.5 px-4 2xl:px-5 text-[11px] font-semibold tracking-wider text-slate-500 uppercase text-left ${cls}`}>
-                    {h}
-                  </th>
-                ))}
+              <tr>
+                <th scope="col">Time / Date</th>
+                <th scope="col">Action</th>
+                <th scope="col">Patient</th>
+                <th scope="col">Details</th>
+                <th scope="col">Status</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 text-sm">
+            <tbody>
               {loading && !data && (
                 <tr>
-                  <td colSpan={5} className="py-10 text-center text-xs text-slate-400">
-                    Loading activity logs…
+                  <td colSpan={5}>
+                    <EmptyState title="Loading activity logs…" role="status" />
                   </td>
                 </tr>
               )}
               {data && data.logs.length === 0 && (
                 <tr>
-                  <td colSpan={5} className="py-10 text-center text-xs text-slate-500">
-                    {query.trim() ? 'No activity matches your search.' : 'No activity in this period.'}
+                  <td colSpan={5}>
+                    <EmptyState title={query.trim() ? 'No activity matches your search.' : 'No activity in this period.'} />
                   </td>
                 </tr>
               )}
@@ -424,34 +362,29 @@ export function ActivityLogs() {
                 const status = statusOf(row.action);
                 const label = row.label === row.action ? humanize(row.action) : row.label;
                 const name = row.patient ? (row.patient.name ?? 'Unknown patient') : row.actor;
-                const tint = row.patient ? tintFor(AVATAR_TINTS, row.patient.id) : 'bg-slate-100 text-slate-500';
                 const detail = describe(row);
                 return (
-                  <tr key={row.id} className="hover:bg-slate-50/60 transition-colors group">
-                    <td className="py-2.5 px-4 2xl:px-5 whitespace-nowrap">
-                      <div className="text-xs font-semibold text-slate-800">
+                  <tr key={row.id}>
+                    <td className="num">
+                      <span className="t1" style={{ display: 'block', fontSize: 14 }}>
                         {at.toLocaleDateString('en-US', { weekday: 'short', month: 'numeric', day: 'numeric', year: '2-digit' })}
-                      </div>
-                      <div className="text-[11px] text-slate-400 font-normal leading-tight">
-                        {at.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}
-                      </div>
+                      </span>
+                      <span className="t2">{at.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}</span>
                     </td>
-                    <td className="py-2.5 px-4 2xl:px-5 whitespace-nowrap">
-                      <span className="inline-flex items-center gap-2 text-xs font-medium text-slate-700">
-                        <span className={`w-2 h-2 rounded-full shrink-0 ${DOT_COLORS[row.label] ?? 'bg-slate-400'}`} />
+                    <td style={{ whiteSpace: 'nowrap' }}>
+                      <span className="inline-flex items-center gap-2 text-sm">
+                        <span className={`w-2 h-2 rounded-full shrink-0 ${DOT_COLORS[row.label] ?? 'bg-slate-400'}`} aria-hidden="true" />
                         {label}
                       </span>
                     </td>
-                    <td className="py-2.5 px-4 2xl:px-5 whitespace-nowrap">
-                      <div className="flex items-center gap-2.5">
-                        <div className={`w-7 h-7 rounded-full flex items-center justify-center font-bold text-[11px] shrink-0 ${tint}`}>
-                          {initials(name) || '—'}
-                        </div>
-                        <div className="min-w-0">
-                          <div className="text-xs font-semibold text-slate-900 group-hover:text-primary transition-colors leading-tight truncate max-w-[180px]">
+                    <td style={{ whiteSpace: 'nowrap' }}>
+                      <div className="cell2">
+                        <Avatar name={initials(name) ? name : '—'} />
+                        <div style={{ minWidth: 0 }}>
+                          <span className="t1" style={{ display: 'block', fontSize: 14, maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis' }}>
                             {name}
-                          </div>
-                          <div className="text-[11px] text-slate-400 leading-tight">
+                          </span>
+                          <span className="t2">
                             {row.patient
                               ? row.patient.code
                                 ? `ID: ${row.patient.code}`
@@ -459,19 +392,15 @@ export function ActivityLogs() {
                               : row.actorRole
                                 ? humanize(row.actorRole)
                                 : 'System'}
-                          </div>
+                          </span>
                         </div>
                       </div>
                     </td>
-                    <td className="py-2.5 px-4 2xl:px-5 text-xs text-slate-600 max-w-0" title={detail}>
-                      <div className="truncate max-w-md">{detail}</div>
+                    <td className="t2" title={detail} style={{ maxWidth: 320 }}>
+                      <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{detail}</div>
                     </td>
-                    <td className="py-2.5 px-4 2xl:px-5 text-center whitespace-nowrap">
-                      <span
-                        className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold border shadow-[0_1px_2px_rgba(0,0,0,0.02)] ${STATUS_STYLES[status]}`}
-                      >
-                        {status}
-                      </span>
+                    <td>
+                      <span className={`bd ${STATUS_STYLES[status]}`}>{status}</span>
                     </td>
                   </tr>
                 );
@@ -480,49 +409,17 @@ export function ActivityLogs() {
           </table>
         </div>
 
-        {/* Pagination footer */}
-        <div className="px-5 py-3 border-t border-slate-100 bg-slate-50/50 flex flex-col sm:flex-row items-center justify-between gap-3" data-purpose="pagination-footer">
-          <span className="text-xs text-slate-500 font-medium">
-            Showing{' '}
-            <span className="font-semibold text-slate-700">{data && data.total > 0 ? (data.page - 1) * data.pageSize + 1 : 0}</span>–
-            <span className="font-semibold text-slate-700">{data ? Math.min(data.page * data.pageSize, data.total) : 0}</span> of{' '}
-            <span className="font-semibold text-slate-700">{data?.total ?? 0}</span> activity logs
-          </span>
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              disabled={page <= 1}
-              onClick={() => setPage((p) => p - 1)}
-              className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-600 hover:text-slate-900 hover:border-slate-300 disabled:opacity-50 disabled:text-slate-400 disabled:hover:border-slate-200 transition"
-            >
-              Previous
-            </button>
-            {pageWindow(page, totalPages).map((n) => (
-              <button
-                key={n}
-                type="button"
-                aria-current={n === page ? 'page' : undefined}
-                onClick={() => setPage(n)}
-                className={`w-7 h-7 rounded-lg text-xs flex items-center justify-center transition ${
-                  n === page
-                    ? 'bg-primary text-white font-semibold shadow-sm'
-                    : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100 font-medium'
-                }`}
-              >
-                {n}
-              </button>
-            ))}
-            <button
-              type="button"
-              disabled={page >= totalPages}
-              onClick={() => setPage((p) => p + 1)}
-              className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-600 hover:text-slate-900 hover:border-slate-300 disabled:opacity-50 disabled:text-slate-400 disabled:hover:border-slate-200 transition"
-            >
-              Next
-            </button>
-          </div>
+        <div data-purpose="pagination-footer">
+          <Pagination
+            page={page}
+            totalPages={totalPages}
+            total={data?.total ?? 0}
+            pageSize={data?.pageSize ?? PAGE_SIZE}
+            noun="activity logs"
+            onPage={setPage}
+          />
         </div>
-      </div>
+      </Panel>
     </div>
   );
 }

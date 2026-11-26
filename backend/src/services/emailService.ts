@@ -64,6 +64,12 @@ export interface OutboxRow {
 export interface EmailService {
   /** SMTP settings complete enough to actually send. */
   readonly configured: boolean;
+  /** Re-reads the SMTP settings from config (after the SuperAdmin saves new ones). */
+  reconfigure(): void;
+  /** Connects and logs in with candidate settings (nothing is sent, nothing saved). */
+  verifySettings(settings: SmtpSettings): Promise<{ ok: boolean; reason: string; failure?: SmtpFailureSummary }>;
+  /** Puts one outbox row back in the queue and tries it now. */
+  retry(outboxId: number): Promise<{ delivery: EmailDelivery; failure?: SmtpFailureSummary }>;
   /** Enqueue + immediate delivery attempt. Never throws — failures become
    *  queued/failed rows for the worker. */
   send(email: OutgoingEmail, userId?: number): Promise<EmailSendResult>;
@@ -237,19 +243,20 @@ export function createEmailService(
   config: AppConfig,
   audit: AuditService,
   log: EmailLog = defaultLog,
-  /** Tests inject a fake transport; production builds one from SMTP_*. */
-  opts: { transport?: Transporter } = {},
+  /** Tests inject a fake transport (or a factory); production builds one from SMTP_*. */
+  opts: { transport?: Transporter; transportFactory?: (smtp: SmtpSettings) => Transporter } = {},
 ): EmailService {
-  const resolved = resolveSmtpSettings(config);
-  const configured = resolved.settings !== null;
-  const smtp = resolved.settings;
+  const factory = opts.transportFactory ?? createSmtpTransport;
+  let resolved = resolveSmtpSettings(config);
+  let smtp = resolved.settings;
   // Outcome of the most recent SMTP attempt; null = nothing attempted yet.
   let lastAttemptOk: boolean | null = null;
 
   // The transporter is only created when configured — nodemailer throws at
   // build time otherwise, and an unconfigured unit must keep running.
-  const transporter: Transporter | null = smtp ? (opts.transport ?? createSmtpTransport(smtp)) : null;
-  const mailFrom = smtp?.from;
+  let transporter: Transporter | null = smtp ? (opts.transport ?? factory(smtp)) : null;
+  let mailFrom = smtp?.from;
+  const isConfigured = () => resolved.settings !== null;
 
   const updateSent = db.prepare(
     `UPDATE email_outbox SET status = 'sent', sent_at = datetime('now'), last_error = NULL, updated_at = datetime('now') WHERE id = ?`,
@@ -361,10 +368,47 @@ export function createEmailService(
   }
 
   return {
-    configured,
+    get configured() {
+      return isConfigured();
+    },
+
+    reconfigure() {
+      const previous = transporter;
+      resolved = resolveSmtpSettings(config);
+      smtp = resolved.settings;
+      transporter = smtp ? (opts.transport ?? factory(smtp)) : null;
+      mailFrom = smtp?.from;
+      lastAttemptOk = null;
+      if (previous && previous !== transporter) previous.close?.();
+    },
+
+    async verifySettings(candidate) {
+      const probe = opts.transport ?? factory(candidate);
+      try {
+        await probe.verify();
+        return { ok: true, reason: 'SMTP reachable and login accepted' };
+      } catch (err) {
+        const details = smtpErrorDetails(err);
+        // The reason carries the server's reply and codes — never the password.
+        return { ok: false, reason: formatSmtpError(details), failure: summarizeSmtpFailure(details) };
+      } finally {
+        if (probe !== opts.transport) probe.close?.();
+      }
+    },
+
+    async retry(outboxId) {
+      db.prepare(
+        `UPDATE email_outbox SET status = 'pending', attempts = 0, last_error = NULL, updated_at = datetime('now') WHERE id = ? AND status = 'failed'`,
+      ).run(outboxId);
+      if (!isConfigured()) return { delivery: 'unavailable' };
+      const row = db.prepare(`SELECT * FROM email_outbox WHERE id = ?`).get(outboxId) as OutboxRow | undefined;
+      if (!row || row.status !== 'pending') return { delivery: 'queued' };
+      const result = await deliverRow(row, 'retry');
+      return { delivery: result.ok ? 'sent' : 'queued', failure: result.failure };
+    },
 
     get expectedDelivery(): EmailDelivery {
-      if (!configured) return 'unavailable';
+      if (!isConfigured()) return 'unavailable';
       // Nothing attempted yet → assume the relay works; after a failure the
       // next attempt is expected to land in the retry queue.
       return lastAttemptOk === false ? 'queued' : 'sent';
@@ -376,7 +420,7 @@ export function createEmailService(
       );
       const outboxId = Number(insert.run(userId ?? null, email.to, email.subject, email.text).lastInsertRowid);
 
-      if (!configured) {
+      if (!isConfigured()) {
         // Honest unavailable: nothing was attempted; the row stays pending
         // so the worker can still deliver it if SMTP is configured later.
         // The message names the missing variables, never their values.
@@ -398,7 +442,7 @@ export function createEmailService(
     },
 
     async check() {
-      if (!configured) {
+      if (!isConfigured()) {
         return { ok: false, reason: `SMTP not configured — missing: ${resolved.missing.join(', ')}` };
       }
       try {
@@ -416,7 +460,7 @@ export function createEmailService(
     },
 
     async flushDue() {
-      if (!configured) return 0;
+      if (!isConfigured()) return 0;
       // Ticks run every 30s but a slow SMTP failure can take longer; never
       // run two flushes at once (that would send the same row twice).
       if (flushing) return 0;

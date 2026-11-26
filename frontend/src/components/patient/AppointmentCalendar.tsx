@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import type { Appointment, AppointmentStatus } from '../../lib/patientTypes';
 import { formatMonthShort, monthYearLabel, sameDay } from '../../lib/patientFormat';
+import { clinicToday, clinicWallClock, useClinicTimeZone } from '../../lib/clinicTime';
 import { BADGE_STYLES, MonthNav, Panel } from './ui';
 
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -30,7 +31,9 @@ export function AppointmentCalendar({
   appointments: Appointment[];
   onOpen: (appt: Appointment) => void;
 }) {
-  const today = new Date();
+  // The clinic's calendar (audit B2): "today" and each appointment's day are clinic dates.
+  const tz = useClinicTimeZone();
+  const today = clinicToday(tz);
   const [view, setView] = useState({ y: today.getFullYear(), m: today.getMonth() });
 
   const cells = useMemo(() => {
@@ -42,11 +45,11 @@ export function AppointmentCalendar({
       const date = new Date(view.y, view.m, 1 - lead + i);
       const inMonth = date.getMonth() === view.m;
       const list = inMonth
-        ? appointments.filter((a) => sameDay(new Date(a.start), date)).sort((a, b) => a.start.localeCompare(b.start))
+        ? appointments.filter((a) => sameDay(clinicWallClock(a.start, tz), date)).sort((a, b) => a.start.localeCompare(b.start))
         : [];
       return { date, inMonth, list };
     });
-  }, [view, appointments]);
+  }, [view, appointments, tz]);
 
   const legend = LEGEND_ORDER.filter((st) => cells.some((c) => c.list.some((a) => a.status === st)));
 

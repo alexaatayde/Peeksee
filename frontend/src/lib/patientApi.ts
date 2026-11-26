@@ -1,28 +1,20 @@
 /**
  * Patient portal service layer. Screens call only these functions and get the
- * §6 view models back (lib/patientTypes.ts). Real endpoints are used where they
- * exist; the rest come from lib/patientMocks.ts until the backend has them.
+ * §6 view models back (lib/patientTypes.ts). Every function calls the real API.
  */
-import { ApiError, get, patch } from './api';
+import { api, ApiError, del, get, patch, post } from './api';
 import { parseCalendarDate, parseDbDate } from './patientFormat';
-import {
-  mockCancelAppointment,
-  mockCreateAppointment,
-  mockGetSecurityPrefs,
-  mockListAppointments,
-  mockListSlots,
-  mockUpdateSecurityPrefs,
-} from './patientMocks';
+import { patientResultOf } from './aiResults';
 import type {
   Appointment,
+  LinkCode,
   Patient,
   Report,
   ReportSummary,
-  SecurityPrefs,
   Session,
   Slot,
 } from './patientTypes';
-import type { Patient as PatientRow, ReportInfo, Screening } from './types';
+import type { AppointmentListResponse, AppointmentRow, Patient as PatientRow, ReportInfo, Screening } from './types';
 import type { AuthUser } from '../stores/auth';
 
 /** The only report type the patient portal shows (provider chart). */
@@ -50,7 +42,16 @@ function toPatient(row: PatientRow): Patient {
     age: ageOf(row.dob),
     contact: row.phone,
     address: row.address,
+    // Identity confirmed by staff = the account is linked to this record.
+    linked: !!row.verified_at,
+    linkedAt: row.verified_at,
   };
+}
+
+/** A new one-time code to show clinic staff; it replaces any earlier code.
+ *  Never stored or logged on the client. */
+export async function createLinkCode(): Promise<LinkCode> {
+  return post<LinkCode>('/api/patients/me/link-code');
 }
 
 /* ------------------------------------------------------------- patient --- */
@@ -129,8 +130,8 @@ export async function getReport(screeningId: number): Promise<{ report: Report; 
       downloadUrl: `${base}?download=1`,
       // The server sends the same name as the attachment filename.
       fileName: info.pdf_path.split(/[\\/]/).pop() ?? '',
-      // Only two outcomes: anything that is not Normal needs a referral.
-      aiResult: s.classification === 'normal' ? 'normal' : 'referral_needed',
+      // The server sends the current result (superseded runs excluded); no result → null.
+      aiResult: patientResultOf(s.classification),
       status: 'completed',
       remarksText: s.remarks?.trim() ? s.remarks.trim() : null,
       // TODO(backend): the screening response needs healthWorker { name, role }.
@@ -140,25 +141,52 @@ export async function getReport(screeningId: number): Promise<{ report: Report; 
 }
 
 /* -------------------------------------------------------- appointments --- */
-// MOCK until the backend has /api/appointments (see lib/patientMocks.ts).
+// Same table and API as the staff Appointments page (/api/appointments).
 
-export function listAppointments(patient: Patient): Promise<Appointment[]> {
-  return mockListAppointments(patient);
+const SCREENING_TYPE = 'Cataract Eye Fundus Screening';
+
+function toAppointment(row: AppointmentRow): Appointment {
+  return {
+    id: String(row.id),
+    patientId: row.patientCode,
+    patientName: row.patientName,
+    type: SCREENING_TYPE,
+    start: parseDbDate(row.scheduledAt).toISOString(),
+    end: parseDbDate(row.endsAt ?? row.scheduledAt).toISOString(),
+    status: row.status,
+    healthWorker: row.healthWorker ?? undefined,
+  };
+}
+
+/** Local calendar day as YYYY-MM-DD. */
+function dayParam(day: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}`;
+}
+
+/** The signed-in patient's appointments, newest first. */
+export async function listAppointments(_patient: Patient): Promise<Appointment[]> {
+  const res = await get<AppointmentListResponse>('/api/appointments?pageSize=100');
+  return res.appointments.map(toAppointment).sort((a, b) => b.start.localeCompare(a.start));
 }
 
 /** Bookable slots for one day. */
-export function listSlots(patient: Patient, day: Date): Promise<Slot[]> {
-  return mockListSlots(patient, day);
+export async function listSlots(_patient: Patient, day: Date): Promise<Slot[]> {
+  const res = await get<{ slots: Slot[] }>(`/api/appointments/slots?date=${dayParam(day)}`);
+  return res.slots;
 }
 
-/** Books a slot; the new appointment starts as Pending. */
-export function createAppointment(patient: Patient, slot: Slot): Promise<Appointment> {
-  return mockCreateAppointment(patient, slot);
+/** Books a slot; the new appointment starts as Pending. `clientUuid` makes a
+ *  resent request (double click, retry) return the same booking. */
+export async function createAppointment(_patient: Patient, slot: Slot, clientUuid?: string): Promise<Appointment> {
+  const res = await post<{ appointment: AppointmentRow }>('/api/appointments', { start: slot.start, clientUuid });
+  return toAppointment(res.appointment);
 }
 
-/** Pending and Confirmed appointments only. */
-export function cancelAppointment(patient: Patient, id: string): Promise<Appointment> {
-  return mockCancelAppointment(patient, id);
+/** Pending and Confirmed appointments only (the server enforces the same rule). */
+export async function cancelAppointment(_patient: Patient, id: string): Promise<Appointment> {
+  const res = await post<{ appointment: AppointmentRow }>(`/api/appointments/${encodeURIComponent(id)}/cancel`);
+  return toAppointment(res.appointment);
 }
 
 export function canCancel(appt: Appointment): boolean {
@@ -176,65 +204,41 @@ export async function updateProfile(input: { fullName: string; email: string; ph
   return res.user;
 }
 
+/* Email change (audit M1): the new address must be confirmed by the link we
+ * send to it; until then the account keeps its current (verified) email. */
+export async function requestEmailChange(email: string): Promise<AuthUser> {
+  const res = await post<{ user: AuthUser }>('/api/settings/email-change', { email: email.trim() });
+  return res.user;
+}
+
+export async function resendEmailChange(): Promise<void> {
+  await post('/api/settings/email-change/resend');
+}
+
+export async function cancelEmailChange(): Promise<AuthUser> {
+  const res = await api<{ user: AuthUser }>('/api/settings/email-change', { method: 'DELETE' });
+  return res.user;
+}
+
 export async function changePassword(oldPassword: string, newPassword: string): Promise<void> {
   await patch('/api/settings/password', { oldPassword, newPassword });
 }
 
-// MOCK until the backend stores these preferences.
-export function getSecurityPrefs(): Promise<SecurityPrefs> {
-  return mockGetSecurityPrefs();
-}
-
-export function updateSecurityPrefs(next: Partial<SecurityPrefs>): Promise<SecurityPrefs> {
-  return mockUpdateSecurityPrefs(next);
-}
-
-/** Browser and OS from a user-agent string. */
-export function describeUserAgent(ua: string): { browser: string | null; os: string | null } {
-  const browser = /Edg\//.test(ua)
-    ? 'Edge'
-    : /OPR\//.test(ua)
-      ? 'Opera'
-      : /Firefox\//.test(ua)
-        ? 'Firefox'
-        : /Chrome\//.test(ua)
-          ? 'Chrome'
-          : /Safari\//.test(ua)
-            ? 'Safari'
-            : null;
-  const os = /Android/.test(ua)
-    ? 'Android'
-    : /iPhone|iPad|iPod/.test(ua)
-      ? 'iOS'
-      : /Windows/.test(ua)
-        ? 'Windows'
-        : /Mac OS X|Macintosh/.test(ua)
-          ? 'macOS'
-          : /CrOS/.test(ua)
-            ? 'ChromeOS'
-            : /Linux/.test(ua)
-              ? 'Linux'
-              : null;
-  return { browser, os };
-}
-
 /**
- * Active sessions from GET /api/settings/sessions.
- * TODO(backend): sessions need user_agent and last_seen_at so other devices
- * can show browser/OS and last activity. Until then only this device has them
- * (read from this browser).
+ * Settings → Devices (audit M2). The backend decides which sessions are live
+ * (not revoked, not expired) and lists this device first.
  */
 export async function listSessions(): Promise<Session[]> {
-  const res = await get<{ sessions: { id: string; createdAt: string; current: boolean }[] }>('/api/settings/sessions');
-  const here = describeUserAgent(typeof navigator === 'undefined' ? '' : navigator.userAgent);
-  const sessions = res.sessions.map((s) => ({
-    id: s.id,
-    browser: s.current ? here.browser : null,
-    os: s.current ? here.os : null,
-    lastActive: s.current ? new Date().toISOString() : null,
-    signedInAt: parseDbDate(s.createdAt).toISOString(),
-    current: s.current,
-  }));
-  // This device first.
-  return sessions.sort((a, b) => Number(b.current) - Number(a.current));
+  const res = await get<{ sessions: Session[] }>('/api/settings/sessions');
+  return res.sessions;
+}
+
+/** Sign out one of this account's other devices. */
+export async function revokeSession(id: number): Promise<void> {
+  await del(`/api/settings/sessions/${id}`);
+}
+
+/** Sign out every other device on this account. */
+export async function revokeOtherSessions(): Promise<void> {
+  await post('/api/settings/sessions/revoke');
 }

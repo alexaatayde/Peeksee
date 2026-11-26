@@ -10,7 +10,7 @@ import { defineConfig } from '@playwright/test';
  */
 export default defineConfig({
   testDir: '.',
-  testMatch: '{phase3,offline-reload}*.spec.ts',
+  testMatch: '{phase3,offline-reload,superadmin-portal}*.spec.ts',
   outputDir: 'test-results',
   timeout: 120_000,
   expect: { timeout: 15_000 },

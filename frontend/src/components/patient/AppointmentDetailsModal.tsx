@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { ApiError } from '../../lib/api';
 import { canCancel } from '../../lib/patientApi';
+import { clinicWallClock, useClinicTimeZone } from '../../lib/clinicTime';
 import {
   formatLongDate,
   formatNumericDate,
@@ -105,7 +106,8 @@ export function AppointmentDetailsModal({
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const start = new Date(appointment.start);
+  const tz = useClinicTimeZone();
+  const start = clinicWallClock(appointment.start, tz); // clinic time (audit B2)
   const remarks = REMARKS[appointment.status];
   const reschedulable = appointment.status === 'cancelled' || appointment.status === 'declined';
 
@@ -165,7 +167,7 @@ export function AppointmentDetailsModal({
               </strong>
               <span className="flex-1">{appointment.patientName}</span>
               <span>{formatNumericDate(start)}</span>
-              <span className="text-pk-muted">{formatTimeRange(start, new Date(appointment.end), '–')}</span>
+              <span className="text-pk-muted">{formatTimeRange(start, clinicWallClock(appointment.end, tz), '–')}</span>
               <StatusBadge variant={appointment.status} />
             </InnerCard>
             {appointment.status === 'pending' && (

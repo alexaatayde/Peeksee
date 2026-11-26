@@ -15,17 +15,18 @@ test('an offline reload keeps the shell and the session', async ({ page, context
   await page.getByLabel(/Email address/).fill(SUPERADMIN.email);
   await page.getByLabel(/^Password/).fill(SUPERADMIN.password);
   await page.getByRole('button', { name: /Sign In/i }).click();
-  await expect(page).toHaveURL(/dashboard/);
+  // SuperAdmins land on the SuperAdmin portal (/admin).
+  await expect(page).toHaveURL(/:\/\/[^/]+\/admin$/);
 
   // Offline: a full reload must still serve the precached shell and keep
   // the signed-in session alive.
   await context.setOffline(true);
   await page.reload();
-  await expect(page.getByText('Patient Reports')).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByRole('navigation', { name: 'SuperAdmin' })).toBeVisible({ timeout: 20_000 });
   // The offline indicator shows (browser lost the Pi).
   await expect(page.getByText(/Offline — changes are saved on this device/)).toBeVisible();
-  // Still signed in — the shell profile card renders.
-  await expect(page.getByText('Peeksee').first()).toBeVisible();
+  // Still signed in — the header user menu shows the account's role.
+  await expect(page.locator('.who-r')).toHaveText('SuperAdmin');
 
   // Back online: the banner clears.
   await context.setOffline(false);

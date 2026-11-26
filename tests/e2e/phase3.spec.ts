@@ -18,13 +18,14 @@ async function loginViaUi(page: Page, baseUrl: string) {
   await page.getByLabel(/^Email address/).fill(SUPERADMIN.email);
   await page.getByLabel(/^Password/).fill(SUPERADMIN.password);
   await page.getByRole('button', { name: /Sign In/i }).click();
-  await expect(page).toHaveURL(/dashboard/, { timeout: 15_000 });
+  // SuperAdmins land on the SuperAdmin portal; the clinical pages below are opened by URL.
+  await expect(page).toHaveURL(/:\/\/[^/]+\/admin$/, { timeout: 15_000 });
 }
 
 /** API-side setup for the forced-failure scenarios (the happy path does the
  *  full registration through the UI). */
 async function apiSetup(base: string, request: APIRequestContext) {
-  const login = await request.post(`${base}/api/auth/login`, { data: SUPERADMIN });
+  const login = await request.post(`${base}/api/auth/admin/login`, { data: SUPERADMIN });
   expect(login.ok()).toBeTruthy();
   const created = await request.post(`${base}/api/patients`, {
     data: { fullName: 'E2E Failure Patient', dob: '1950-01-01', gender: 'male' },
@@ -105,7 +106,7 @@ test.describe('happy path: full screening workflow (3100)', () => {
     await expect(page.getByText('Simulated', { exact: true })).toBeVisible();
 
     /* ---- 5. Finish → results page ---- */
-    await page.getByRole('button', { name: /Finish & view reports/i }).click();
+    await page.getByRole('button', { name: /Finish Screening/i }).click();
     await expect(page.getByText('Workflow timing')).toBeVisible({ timeout: 20_000 });
     await expect(page.getByText(/\/ 02:30/)).toBeVisible();
     await expect(page.getByText(/real-hardware numbers are unmeasured/i)).toBeVisible();

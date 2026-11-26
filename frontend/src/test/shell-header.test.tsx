@@ -34,9 +34,10 @@ function mockFetch({ pendingUsers = 0, pendingPatients = 0 } = {}) {
 
 function renderShell() {
   return render(
-    <MemoryRouter initialEntries={['/dashboard']}>
-      <AppShell pathname="/dashboard">
-        <p>Dashboard body</p>
+    // A clinic page the SuperAdmin may open (their home is /admin, not /dashboard).
+    <MemoryRouter initialEntries={['/reports']}>
+      <AppShell pathname="/reports">
+        <p>Reports body</p>
       </AppShell>
     </MemoryRouter>,
   );
@@ -103,7 +104,7 @@ describe('shell header', () => {
     expect(screen.queryByRole('dialog', { name: 'Notifications' })).not.toBeInTheDocument();
     expect(screen.getByRole('dialog', { name: 'Help & Support' }).className).toBe(notificationsClass);
 
-    fireEvent.mouseDown(screen.getByText('Dashboard body'));
+    fireEvent.mouseDown(screen.getByText('Reports body'));
     expect(screen.queryByRole('dialog', { name: 'Help & Support' })).not.toBeInTheDocument();
 
     fireEvent.click(helpButton);

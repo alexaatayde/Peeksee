@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Router, type Request } from 'express';
 import rateLimit from 'express-rate-limit';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -9,16 +9,22 @@ import { hashPassword, verifyPassword } from '../lib/argon.js';
 import { PORTALS, PORTAL_ROLES, roleToPortal, signToken, type Portal } from '../lib/jwt.js';
 import { ApiError, Errors } from '../lib/ApiError.js';
 import { assertCurrentNotice, recordConsent } from '../services/consentService.js';
-import { AUTH_COOKIE, createAuthMiddleware } from '../middleware/auth.js';
+import { assertPasswordPolicy, assertPatientSignupOpen, getPortalSettings, LOCKOUT_WINDOW_MS } from '../services/portalSettings.js';
+import { AUTH_COOKIE, clientIp, createAuthMiddleware } from '../middleware/auth.js';
 import { asyncHandler } from '../middleware/error.js';
 import { validate } from '../middleware/validate.js';
 import { auditAuth, type AuditService } from '../services/auditService.js';
+import { disconnectSessions } from '../socket/events.js';
+import { confirmEmailChange } from '../services/emailChange.js';
 import {
   supersedePendingEmails,
   type EmailDelivery,
   type EmailService,
   type SmtpFailureSummary,
 } from '../services/emailService.js';
+
+/** Longest accepted password (argon2 input bound). */
+const PASSWORD_MAX_LENGTH = 128;
 
 const loginSchema = z.object({
   email: z.string().email('Enter a valid email address'),
@@ -38,14 +44,18 @@ const signupConsentSchema = z.object({
 });
 
 /** Before creating a patient account: consent present (when required) and to the current notice. */
-function checkSignupConsent(config: AppConfig, consent: z.infer<typeof signupConsentSchema> | undefined): void {
+function checkSignupConsent(
+  db: Database.Database,
+  config: AppConfig,
+  consent: z.infer<typeof signupConsentSchema> | undefined,
+): void {
   if (!consent) {
     if (config.CONSENT_REQUIRED) {
       throw new ApiError(400, 'CONSENT_REQUIRED', 'Please read the privacy notice and consent to screening and care.');
     }
     return;
   }
-  assertCurrentNotice(consent.noticeVersion);
+  assertCurrentNotice(db, consent.noticeVersion);
 }
 
 /** After creating it: store both choices against the account and its record. */
@@ -91,7 +101,7 @@ const registerSchema = z.object({
   consent: signupConsentSchema.optional(),
 });
 
-const PASSWORD_MAX = 128;
+const PASSWORD_MAX = PASSWORD_MAX_LENGTH;
 
 function parsePortal(value: string): Portal | null {
   return PORTALS.includes(value as Portal) ? (value as Portal) : null;
@@ -104,6 +114,7 @@ function issueSession(
   config: AppConfig,
   user: { id: number; role: string },
   portal: Portal,
+  req: Request,
 ): string {
   const jti = randomUUID();
   const token = signToken(
@@ -111,10 +122,34 @@ function issueSession(
     config.JWT_SECRET,
     config.JWT_EXPIRES_MINUTES,
   );
+  // Device + address for the SuperAdmin Sessions screen (migration 016).
   db.prepare(
-    `INSERT INTO sessions (jti, user_id, expires_at) VALUES (?, ?, ?)`,
-  ).run(jti, user.id, new Date(Date.now() + config.JWT_EXPIRES_MINUTES * 60_000).toISOString());
+    `INSERT INTO sessions (jti, user_id, expires_at, user_agent, ip, last_seen_at) VALUES (?, ?, ?, ?, ?, ?)`,
+  ).run(
+    jti,
+    user.id,
+    new Date(Date.now() + config.JWT_EXPIRES_MINUTES * 60_000).toISOString(),
+    req.get('user-agent')?.slice(0, 300) ?? null,
+    clientIp(req),
+    new Date().toISOString(),
+  );
   return token;
+}
+
+export const TEMP_PASSWORD_EXPIRED_MESSAGE =
+  'This temporary password has expired. Ask your SuperAdmin to reset your password again.';
+
+/** A temporary password from a SuperAdmin reset works for 24 h (cleared on
+ *  its first successful sign-in). Checked only after the password verifies. */
+function rejectExpiredTempPassword(
+  audit: AuditService,
+  user: { temp_password_expires_at: string | null },
+  email: string,
+): void {
+  if (user.temp_password_expires_at && Date.parse(user.temp_password_expires_at) <= Date.now()) {
+    auditAuth.loginFailed(audit, email, 'temp_password_expired');
+    throw new ApiError(401, 'TEMP_PASSWORD_EXPIRED', TEMP_PASSWORD_EXPIRED_MESSAGE);
+  }
 }
 
 export const VERIFICATION_SENT_MESSAGE =
@@ -134,6 +169,28 @@ export const RESEND_GENERIC_MESSAGE =
   'If this email address is registered and still unverified, a new verification email is on its way.';
 
 const VERIFY_EMAIL_SCHEMA = z.object({ token: z.string().min(16).max(256) });
+
+/* ------------------------------------------- patient password recovery --- */
+
+/** Same answer for every request (no account enumeration), whatever happened. */
+export const PASSWORD_RESET_REQUESTED_MESSAGE =
+  'If this email belongs to a verified PeekSee patient account, a link to reset the password is on its way. ' +
+  'It works once and expires soon. No email after a few minutes? Check spam, or ask staff at the health center.';
+const RESET_INVALID = 'This password reset link is not valid. Request a new one.';
+const RESET_USED = 'This password reset link has already been used. Request a new one if you still need it.';
+const RESET_EXPIRED = 'This password reset link has expired. Request a new one.';
+
+const FORGOT_SCHEMA = z.object({ email: z.string().trim().email('Enter a valid email address').max(254) });
+const RESET_CHECK_SCHEMA = z.object({ token: z.string().min(16).max(256) });
+const RESET_SCHEMA = z.object({
+  token: z.string().min(16).max(256),
+  password: z.string().min(1, 'Enter a new password').max(PASSWORD_MAX_LENGTH),
+});
+
+/** Who may recover a password by email: a patient whose email is verified and whose account is not deactivated. */
+function mayRecoverPassword(user: { role: string; email_verified: number; status: string } | undefined): boolean {
+  return !!user && user.role === 'patient' && user.email_verified === 1 && user.status !== 'disabled';
+}
 const RESEND_SCHEMA = z.object({ email: z.string().email('Enter a valid email address') });
 
 /** Issues a one-time verification token: 32 random bytes, stored SHA-256
@@ -251,10 +308,32 @@ export function createAuthRouter(
     message: { error: { code: 'RATE_LIMITED', message: 'Too many sign-in attempts. Try again later.' } },
   });
 
+  // Per-ACCOUNT lockout after repeated failed sign-ins (System Settings →
+  // "Lock after failed logins"; off until a SuperAdmin sets it). Keyed by the
+  // email, not the IP, so one person's mistakes at the shared kiosk don't lock
+  // out everyone else. Successful sign-ins don't count.
+  const failedLoginLockout = rateLimit({
+    windowMs: LOCKOUT_WINDOW_MS,
+    limit: () => getPortalSettings(db).loginLockoutAttempts || 1,
+    skip: () => getPortalSettings(db).loginLockoutAttempts === 0,
+    skipSuccessfulRequests: true,
+    keyGenerator: (req) => `account:${String((req.body as { email?: unknown } | undefined)?.email ?? '').trim().toLowerCase()}`,
+    standardHeaders: true,
+    legacyHeaders: false,
+    handler: (req, res) => {
+      const email = String((req.body as { email?: unknown } | undefined)?.email ?? '');
+      auditAuth.loginFailed(audit, email, 'account_locked');
+      res.status(429).json({
+        error: { code: 'ACCOUNT_LOCKED', message: `Too many failed sign-in attempts for this account. Try again in ${LOCKOUT_WINDOW_MS / 60_000} minutes.` },
+      });
+    },
+  });
+
   /** The portal comes from the ROUTE, never from the request body. */
   router.post(
     '/:portal/login',
     loginLimiter,
+    failedLoginLockout,
     validate(loginSchema),
     asyncHandler(async (req, res) => {
       const portal = parsePortal(req.params.portal);
@@ -287,6 +366,7 @@ export function createAuthRouter(
         auditAuth.loginFailed(audit, email, 'account_disabled');
         throw Errors.disabledAccount();
       }
+      rejectExpiredTempPassword(audit, user, email);
 
       // Only after the password verifies: is the account for THIS portal?
       if (!PORTAL_ROLES[portal].includes(user.role)) {
@@ -299,8 +379,11 @@ export function createAuthRouter(
         throw Errors.portalMismatch();
       }
 
-      const token = issueSession(db, config, user, portal);
-      db.prepare(`UPDATE users SET last_login_at = datetime('now') WHERE id = ?`).run(user.id);
+      const token = issueSession(db, config, user, portal, req);
+      // First use ends a temporary password's 24 h window (migration 015).
+      db.prepare(
+        `UPDATE users SET last_login_at = datetime('now'), temp_password_expires_at = NULL WHERE id = ?`,
+      ).run(user.id);
       auditAuth.loginSuccess(audit, user.id, user.role);
 
       res.cookie(AUTH_COOKIE, token, {
@@ -333,9 +416,11 @@ export function createAuthRouter(
       const portal = parsePortal(req.params.portal);
       if (!portal) throw new ApiError(400, 'VALIDATION', 'Unknown portal');
       const body = req.body as z.infer<typeof portalSignupSchema>;
+      if (portal === 'patient') assertPatientSignupOpen(db);
       if (body.password.length > PASSWORD_MAX) {
         throw new ApiError(400, 'VALIDATION', 'Password is too long');
       }
+      assertPasswordPolicy(db, body.password);
 
       const existing = findUserByEmail(db, body.email);
       if (existing) {
@@ -356,7 +441,7 @@ export function createAuthRouter(
       // (admin → 'admin', healthworker → 'healthworker', patient → 'patient').
       // superadmin is never self-registerable — seeded from env only.
       const role = portal;
-      if (role === 'patient') checkSignupConsent(config, body.consent);
+      if (role === 'patient') checkSignupConsent(db, config, body.consent);
       const { userId } = await createPendingAccount(db, audit, {
         ...body,
         role,
@@ -479,72 +564,178 @@ export function createAuthRouter(
     }),
   );
 
-  /* --------------------------------------------------- legacy endpoints ---
-   * Compatibility shims (existing tests/seed flows). The frontend no longer
-   * calls these. /login derives the portal from the ACCOUNT's role — no
-   * cross-portal sign-in is possible through it; /register keeps the old
-   * role-in-body contract and only ever creates pending accounts.
+  /* ------------------------------------- patient password recovery (H4) ---
+   * Self-service reset for PATIENT accounts by email. Staff passwords are
+   * reset by a SuperAdmin (users.ts), unchanged. Tokens: 32 random bytes,
+   * stored SHA-256 hashed in email_tokens (purpose 'password_reset'),
+   * PASSWORD_RESET_TTL_MINUTES, single use, one live token per account.
+   * The link carries the token in the URL FRAGMENT (#token=…), which
+   * browsers never send to the server or in a Referer header.
    */
+  const recoveryIpLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: config.PASSWORD_RESET_RATE_LIMIT_MAX,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: { code: 'RATE_LIMITED', message: 'Too many attempts. Try again later.' } },
+  });
+  const forgotAddressLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 3,
+    standardHeaders: true,
+    legacyHeaders: false,
+    // Per ADDRESS (one kiosk serves many patients): limits mail-bombing one inbox.
+    keyGenerator: (req) => `reset:${String((req.body as { email?: unknown } | undefined)?.email ?? '').trim().toLowerCase()}`,
+    message: { error: { code: 'RATE_LIMITED', message: 'Too many reset requests for this address. Try again later.' } },
+  });
+
   router.post(
-    '/login',
-    validate(loginSchema),
+    '/patient/forgot-password',
+    recoveryIpLimiter,
+    forgotAddressLimiter,
+    validate(FORGOT_SCHEMA),
     asyncHandler(async (req, res) => {
-      const { email, password } = req.body as z.infer<typeof loginSchema>;
+      const { email } = req.body as z.infer<typeof FORGOT_SCHEMA>;
       const user = findUserByEmail(db, email);
-
-      if (!user || !(await verifyPassword(user.password_hash, password))) {
-        auditAuth.loginFailed(audit, email, 'invalid_credentials');
-        throw Errors.invalidCredentials();
+      if (user && mayRecoverPassword(user)) {
+        const raw = randomBytes(32).toString('base64url');
+        const tokenHash = createHash('sha256').update(raw).digest('hex');
+        const expiresAt = new Date(Date.now() + config.PASSWORD_RESET_TTL_MINUTES * 60_000).toISOString();
+        db.transaction(() => {
+          // One live link per account: a new request kills the earlier ones.
+          db.prepare(`DELETE FROM email_tokens WHERE user_id = ? AND purpose = 'password_reset' AND used_at IS NULL`).run(user.id);
+          db.prepare(`INSERT INTO email_tokens (user_id, purpose, token_hash, expires_at) VALUES (?, 'password_reset', ?, ?)`).run(
+            user.id,
+            tokenHash,
+            expiresAt,
+          );
+        })();
+        // Earlier unsent emails carry dead links: stop retrying them.
+        supersedePendingEmails(db, user.id);
+        const origin = `${req.protocol}://${req.get('host')}`;
+        const link = `${verificationBaseUrl(config, origin)}/reset-password#token=${raw}`;
+        // Queued in the outbox when SMTP is down; the answer never says which.
+        const { delivery } = await emailService.send(
+          {
+            to: user.email,
+            subject: 'Reset your PeekSee password',
+            text:
+              `We received a request to reset the password for your PeekSee patient account.\n\n` +
+              `Choose a new password here:\n${link}\n\n` +
+              `This link works once and expires in ${config.PASSWORD_RESET_TTL_MINUTES} minutes. ` +
+              `If you did not ask for this, ignore this email — your password stays the same.`,
+          },
+          user.id,
+        );
+        audit.log({
+          actorId: user.id,
+          action: 'auth.password_reset_requested',
+          entityType: 'user',
+          entityId: user.id,
+          details: { delivery },
+        });
       }
-      if (user.role === 'patient' && !user.email_verified) {
-        audit.log({ actorId: null, action: 'auth.unverified_email', details: { email } });
-        throw new ApiError(403, 'EMAIL_UNVERIFIED', VERIFICATION_REQUIRED_MESSAGE);
-      }
-      // Same activation rule as the portal login above.
-      if (user.status === 'pending' && user.role !== 'patient') {
-        auditAuth.loginFailed(audit, email, 'pending_approval');
-        throw Errors.pendingApproval();
-      }
-      if (user.status === 'disabled') {
-        auditAuth.loginFailed(audit, email, 'account_disabled');
-        throw Errors.disabledAccount();
-      }
-
-      const portal = roleToPortal(user.role);
-      if (!portal) throw Errors.portalMismatch();
-      const token = issueSession(db, config, user, portal);
-      db.prepare(`UPDATE users SET last_login_at = datetime('now') WHERE id = ?`).run(user.id);
-      auditAuth.loginSuccess(audit, user.id, user.role);
-
-      res.cookie(AUTH_COOKIE, token, {
-        httpOnly: true,
-        sameSite: 'strict',
-        secure: config.COOKIE_SECURE,
-        maxAge: config.JWT_EXPIRES_MINUTES * 60 * 1000,
-        path: '/',
-      });
-      const patientId =
-        user.role === 'patient'
-          ? ((db.prepare(`SELECT uuid FROM patients WHERE user_id = ? AND deleted_at IS NULL`).get(user.id) as
-              | { uuid: string }
-              | undefined)?.uuid ?? null)
-          : null;
-      res.json({ user: toPublicUserResolved(db, user), portal, patientId });
+      res.json({ ok: true, message: PASSWORD_RESET_REQUESTED_MESSAGE });
     }),
   );
 
+  /** A reset token's row and account, or a 400 with a distinct code (invalid / used / expired). */
+  function resetTokenOwner(token: string) {
+    const row = db
+      .prepare(`SELECT id, user_id, expires_at, used_at FROM email_tokens WHERE token_hash = ? AND purpose = 'password_reset'`)
+      .get(createHash('sha256').update(token).digest('hex')) as
+      | { id: number; user_id: number; expires_at: string; used_at: string | null }
+      | undefined;
+    if (!row) throw new ApiError(400, 'INVALID_TOKEN', RESET_INVALID);
+    if (row.used_at) throw new ApiError(400, 'TOKEN_USED', RESET_USED);
+    if (new Date(row.expires_at).getTime() < Date.now()) throw new ApiError(400, 'TOKEN_EXPIRED', RESET_EXPIRED);
+    const user = db.prepare(`SELECT id, role, email_verified, status FROM users WHERE id = ?`).get(row.user_id) as
+      | { id: number; role: string; email_verified: number; status: string }
+      | undefined;
+    // Deactivated (or re-addressed, unverified) since the link was sent.
+    if (!mayRecoverPassword(user)) throw new ApiError(400, 'INVALID_TOKEN', RESET_INVALID);
+    return { row, user: user! };
+  }
+
+  /** Lets the reset screen show "expired / used / invalid" before the patient types. Consumes nothing. */
+  router.post('/patient/reset-password/check', recoveryIpLimiter, validate(RESET_CHECK_SCHEMA), (req, res) => {
+    resetTokenOwner((req.body as z.infer<typeof RESET_CHECK_SCHEMA>).token);
+    res.json({ ok: true });
+  });
+
+  router.post(
+    '/patient/reset-password',
+    recoveryIpLimiter,
+    validate(RESET_SCHEMA),
+    asyncHandler(async (req, res) => {
+      const body = req.body as z.infer<typeof RESET_SCHEMA>;
+      resetTokenOwner(body.token); // early answer before the (slow) hash
+      assertPasswordPolicy(db, body.password);
+      const passwordHash = await hashPassword(body.password);
+      const jtis = db.transaction(() => {
+        // Re-checked inside the transaction: two tabs racing with one link → one wins.
+        const { row, user } = resetTokenOwner(body.token);
+        db.prepare(
+          `UPDATE users SET password_hash = ?, must_change_password = 0, temp_password_expires_at = NULL,
+             updated_at = datetime('now') WHERE id = ?`,
+        ).run(passwordHash, user.id);
+        db.prepare(`UPDATE email_tokens SET used_at = datetime('now') WHERE id = ?`).run(row.id);
+        db.prepare(`DELETE FROM email_tokens WHERE user_id = ? AND purpose = 'password_reset' AND used_at IS NULL`).run(user.id);
+        // Every signed-in device must sign in again with the new password.
+        const active = (
+          db.prepare(`SELECT jti FROM sessions WHERE user_id = ? AND revoked_at IS NULL`).all(user.id) as { jti: string }[]
+        ).map((r) => r.jti);
+        db.prepare(`UPDATE sessions SET revoked_at = datetime('now') WHERE user_id = ? AND revoked_at IS NULL`).run(user.id);
+        audit.log({
+          actorId: user.id,
+          action: 'auth.password_reset_completed',
+          entityType: 'user',
+          entityId: user.id,
+          details: { sessionsRevoked: active.length },
+        });
+        return active;
+      })();
+      disconnectSessions(jtis);
+      res.json({ ok: true, message: 'Your password has been changed. Sign in with your new password.' });
+    }),
+  );
+
+  /** Patient email change (audit M1): the link sent to the NEW address.
+   *  Public (it may be opened on another device); the token alone decides
+   *  which account changes. */
+  router.post(
+    '/patient/confirm-email-change',
+    recoveryIpLimiter,
+    validate(RESET_CHECK_SCHEMA),
+    asyncHandler(async (req, res) => {
+      await confirmEmailChange(db, emailService, audit, (req.body as { token: string }).token);
+      res.json({ ok: true, message: 'Your new email address is confirmed. Use it to sign in from now on.' });
+    }),
+  );
+
+  /* --------------------------------------------------- legacy endpoints ---
+   * POST /api/auth/login (role-agnostic sign-in) was RETIRED (audit H6): no
+   * supported client used it, and it carried no IP rate limit. Every sign-in
+   * goes through POST /api/auth/:portal/login above (rate limit, account
+   * lockout, portal-role check). The path now answers 404 like any unknown
+   * API route — no credential is read there.
+   * /register keeps the old role-in-body contract (compatibility shim for
+   * existing tests/seed flows) and only ever creates pending accounts.
+   */
   router.post(
     '/register',
     registerLimiter,
     validate(registerSchema),
     asyncHandler(async (req, res) => {
       const body = req.body as z.infer<typeof registerSchema>;
+      if (body.role === 'patient') assertPatientSignupOpen(db);
       if (body.password.length > PASSWORD_MAX) {
         throw new ApiError(400, 'VALIDATION', 'Password is too long');
       }
+      assertPasswordPolicy(db, body.password);
       const existing = findUserByEmail(db, body.email);
       if (existing) throw Errors.conflict('An account with this email already exists');
-      if (body.role === 'patient') checkSignupConsent(config, body.consent);
+      if (body.role === 'patient') checkSignupConsent(db, config, body.consent);
       const { userId } = await createPendingAccount(db, audit, body);
       if (body.role === 'patient') storeSignupConsent(db, audit, userId, body.consent);
       let email: { delivery: EmailDelivery; message: string; diagnostic?: SmtpFailureSummary } | undefined;
@@ -603,7 +794,7 @@ async function createPendingAccount(
 ): Promise<{ userId: number }> {
   let facilityId: number | null = null;
   if (body.facilityCode) {
-    const facility = db.prepare('SELECT id FROM facilities WHERE code = ?').get(body.facilityCode) as
+    const facility = db.prepare(`SELECT id FROM facilities WHERE code = ? AND status = 'active'`).get(body.facilityCode) as
       | { id: number }
       | undefined;
     if (!facility) {

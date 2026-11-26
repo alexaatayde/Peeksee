@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import { createTestContext, insertActiveUser, type TestContext } from './helpers.js';
+import { createTestContext, insertActiveUser, type TestContext, loginPath } from './helpers.js';
 
 describe('patients', () => {
   let ctx: TestContext;
@@ -13,8 +13,8 @@ describe('patients', () => {
     await insertActiveUser(ctx.db, 'healthworker', 'hw@test.local');
     admin = request.agent(ctx.app);
     hw = request.agent(ctx.app);
-    await admin.post('/api/auth/login').send({ email: 'admin@test.local', password: 'password-123' });
-    await hw.post('/api/auth/login').send({ email: 'hw@test.local', password: 'password-123' });
+    await admin.post(loginPath('admin@test.local')).send({ email: 'admin@test.local', password: 'password-123' });
+    await hw.post(loginPath('hw@test.local')).send({ email: 'hw@test.local', password: 'password-123' });
   });
   afterEach(() => ctx.cleanup());
 
@@ -66,7 +66,7 @@ describe('patients', () => {
     it('enforces role rules: patient cannot write, healthworker cannot delete', async () => {
       await insertActiveUser(ctx.db, 'patient', 'pt@test.local');
       const patient = request.agent(ctx.app);
-      await patient.post('/api/auth/login').send({ email: 'pt@test.local', password: 'password-123' });
+      await patient.post(loginPath('pt@test.local')).send({ email: 'pt@test.local', password: 'password-123' });
 
       const created = await admin.post('/api/patients').send(validPatient);
       const id = created.body.patient.id as number;
@@ -143,15 +143,14 @@ describe('patients', () => {
         p1.body.patient.id,
       );
       const patient = request.agent(ctx.app);
-      await patient.post('/api/auth/login').send({ email: 'pt@test.local', password: 'password-123' });
+      await patient.post(loginPath('pt@test.local')).send({ email: 'pt@test.local', password: 'password-123' });
 
       expect((await patient.get(`/api/patients/${p1.body.patient.id}`)).status).toBe(200);
       expect((await patient.get(`/api/patients/${p2.body.patient.id}`)).status).toBe(403);
 
-      const list = await patient.get('/api/patients');
-      expect(list.status).toBe(200);
-      expect(list.body.total).toBe(1);
-      expect(list.body.patients[0].id).toBe(p1.body.patient.id);
+      // The clinic Patient List is staff-only (audit H3); patients use /api/patients/me.
+      expect((await patient.get('/api/patients')).status).toBe(403);
+      expect((await patient.get('/api/patients/me')).body.patient.id).toBe(p1.body.patient.id);
     });
   });
 
@@ -191,5 +190,101 @@ describe('patients', () => {
       expect(actions).toContain('patient.updated');
       expect(actions).toContain('patient.deleted');
     });
+  });
+});
+
+describe('clinic Patient List (audit H3)', () => {
+  let c: TestContext;
+  let staff: ReturnType<typeof request.agent>;
+  let adminAgent: ReturnType<typeof request.agent>;
+  const mk = async (fullName: string, extra: Record<string, unknown> = {}) =>
+    (await staff.post('/api/patients').send({ fullName, dob: '1960-02-03', gender: 'female', ...extra })).body.patient as {
+      id: string;
+      patient_code: string;
+    };
+
+  beforeEach(async () => {
+    c = await createTestContext();
+    await insertActiveUser(c.db, 'healthworker', 'list.hw@test.local');
+    await insertActiveUser(c.db, 'admin', 'list.admin@test.local');
+    staff = request.agent(c.app);
+    await staff.post(loginPath('list.hw@test.local')).send({ email: 'list.hw@test.local', password: 'password-123' });
+    adminAgent = request.agent(c.app);
+    await adminAgent.post(loginPath('list.admin@test.local')).send({ email: 'list.admin@test.local', password: 'password-123' });
+  });
+  afterEach(() => c.cleanup());
+
+  it('health workers and admins may list; patients and signed-out callers may not', async () => {
+    await mk('Ana Reyes');
+    expect((await staff.get('/api/patients')).status).toBe(200);
+    expect((await adminAgent.get('/api/patients')).body.total).toBe(1);
+    expect((await request(c.app).get('/api/patients')).status).toBe(401);
+    await insertActiveUser(c.db, 'patient', 'list.pt@test.local');
+    const pt = request.agent(c.app);
+    await pt.post(loginPath('list.pt@test.local')).send({ email: 'list.pt@test.local', password: 'password-123' });
+    expect((await pt.get('/api/patients')).status).toBe(403);
+  });
+
+  it('rows carry list fields only: UUID id, Patient ID, name, birth date, sex, status, account state', async () => {
+    await mk('Ana Reyes', { email: 'ana@example.com', phone: '0917', address: 'Secret St' });
+    const row = (await staff.get('/api/patients')).body.patients[0];
+    expect(Object.keys(row).sort()).toEqual(['account', 'created_at', 'dob', 'full_name', 'gender', 'id', 'patient_code', 'status', 'updated_at']);
+    expect(row.id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(row.patient_code).toMatch(/P\d+/);
+    expect(row.account).toBe('none');
+    expect(JSON.stringify(row)).not.toMatch(/Secret St|0917|ana@example\.com/);
+  });
+
+  it('searches by name and Patient ID, case-insensitive, ignoring surrounding spaces', async () => {
+    const ana = await mk('Ana Reyes');
+    await mk('Ben Cruz');
+    expect((await staff.get('/api/patients?q=%20ANA%20')).body.patients.map((p: { id: string }) => p.id)).toEqual([ana.id]);
+    expect((await staff.get(`/api/patients?q=${ana.patient_code.toLowerCase()}`)).body.patients.map((p: { id: string }) => p.id)).toEqual([ana.id]);
+    expect((await staff.get('/api/patients?q=%20%20')).body.total).toBe(2); // blank = no filter
+    expect((await staff.get('/api/patients?q=nobody')).body).toMatchObject({ total: 0, patients: [] });
+  });
+
+  it('filters by account state and status; counts follow the filters; soft-deleted records never appear', async () => {
+    const linked = await mk('Linked Person');
+    const waiting = await mk('Waiting Person');
+    await mk('Walk In Person');
+    const gone = await mk('Deleted Person');
+    const u1 = await insertActiveUser(c.db, 'patient', 'l1@test.local');
+    const u2 = await insertActiveUser(c.db, 'patient', 'l2@test.local');
+    c.db.prepare(`UPDATE patients SET user_id = ?, verified_at = datetime('now') WHERE uuid = ?`).run(u1, linked.id);
+    c.db.prepare(`UPDATE patients SET user_id = ? WHERE uuid = ?`).run(u2, waiting.id);
+    await adminAgent.delete(`/api/patients/${gone.id}`);
+
+    const names = async (qs: string) =>
+      (await staff.get(`/api/patients?sort=name&${qs}`)).body as { total: number; patients: { full_name: string; account: string }[] };
+    expect((await names('')).total).toBe(3);
+    expect((await names('account=linked')).patients.map((p) => p.full_name)).toEqual(['Linked Person']);
+    expect((await names('account=not_linked')).patients.map((p) => p.full_name)).toEqual(['Waiting Person']);
+    expect((await names('account=none')).patients.map((p) => p.full_name)).toEqual(['Walk In Person']);
+    expect((await names('status=active')).total).toBe(3);
+    expect((await names('status=archived')).total).toBe(0);
+    expect((await names('q=deleted')).total).toBe(0);
+    expect((await staff.get('/api/patients?account=bogus')).status).toBe(400);
+  });
+
+  it('pages are stable: every record exactly once across pages, totals exact', async () => {
+    // Same name for all → the sort key ties; the unique tiebreak must keep pages stable.
+    for (let i = 0; i < 7; i++) await mk('Same Name');
+    for (const sort of ['name', 'code', 'created']) {
+      const seen: string[] = [];
+      for (let page = 1; page <= 3; page++) {
+        const body = (await staff.get(`/api/patients?sort=${sort}&pageSize=3&page=${page}`)).body;
+        expect(body.total, sort).toBe(7);
+        seen.push(...body.patients.map((p: { id: string }) => p.id));
+      }
+      expect(seen.length, sort).toBe(7);
+      expect(new Set(seen).size, sort).toBe(7);
+    }
+  });
+
+  it('a new registration appears at once (newest first by default)', async () => {
+    await mk('Older Person');
+    const fresh = await mk('Newest Person');
+    expect((await staff.get('/api/patients')).body.patients[0].id).toBe(fresh.id);
   });
 });

@@ -51,14 +51,12 @@ test.describe('Phase 1 viewport pass', () => {
         await page.getByRole('button', { name: /Sign In/i }).click();
         await expect(page).toHaveURL(/\/dashboard/);
 
-        // Shell chrome: nav, breadcrumb, profile card. Below md the sidebar is
-        // a drawer (hamburger), matching the DESIGN.md mobile adaptation.
+        // Shell chrome (same layout as the SuperAdmin portal): logo, pill
+        // sidebar, user menu. Below 760px the sidebar is a scrollable pill row.
+        await expect(page.locator('header').getByAltText('Peeksee')).toBeVisible();
+        await expect(page.getByRole('navigation', { name: 'Main Navigation' }).getByRole('link', { name: 'Patient Reports' })).toBeVisible();
         if (vp.width >= 768) {
-          await expect(page.locator('aside').getByAltText('Peeksee Logo')).toBeVisible();
-          await expect(page.getByText('Patient Reports')).toBeVisible();
-          await expect(page.getByText('Jean Grey, RN')).toBeVisible();
-        } else {
-          await expect(page.getByRole('button', { name: 'Open navigation' })).toBeVisible();
+          await expect(page.locator('button.who')).toContainText('Jean Grey, RN');
         }
         // Header utilities are live: bell opens the notifications panel.
         await page.getByRole('button', { name: /^Notifications/ }).click();

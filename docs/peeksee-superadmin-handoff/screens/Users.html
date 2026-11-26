@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>PeekSee User Management</title>
+
+<link rel="stylesheet" href="../assets/peeksee-admin.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#F5F8FC}
+a{color:#0B2545}a:hover{color:#2F6FD0}
+</style>
+</helmet>
+<div class="app">
+<div class="wrap">
+  <header class="hdr">
+    <a href="Main.html" style="display:block;flex:none"><img src="../assets/peeksee-logo.png" alt="Peeksee" style="height:28px;width:auto;display:block"></a>
+    <span class="chip">SuperAdmin</span>
+    <span class="sp"></span>
+    <label class="srch"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg><input type="search" placeholder="Search users, facilities, logs" aria-label="Search"></label>
+    <div class="tools">
+      <button class="rb" type="button" aria-label="Notifications, 3 unread"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"></path><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"></path></svg><span class="dot">3</span></button>
+      <button class="who" type="button"><span class="av">SA</span><span><span class="who-n">System Admin</span><span class="who-r">SuperAdmin</span></span></button>
+    </div>
+  </header>
+
+  <div class="row">
+    <nav class="side" aria-label="SuperAdmin">
+      <p class="ng">Overview</p>
+      <a class="ni" href="Main.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"></path></svg>Dashboard</a>
+      <p class="ng">People</p>
+      <a class="ni on" href="Users.html" aria-current="page"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"></circle><path d="M2.5 20c.8-3.5 3.4-5.5 6.5-5.5s5.7 2 6.5 5.5"></path><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14.8c1.9.7 3.1 2.5 3.5 5.2"></path></svg>Users</a>
+      <a class="ni" href="Facilities.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 21V5a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v16M15 9h4a1 1 0 0 1 1 1v11M2 21h20M8 8h3M8 12h3M8 16h3"></path></svg>Facilities</a>
+      <a class="ni" href="Sessions.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="4" width="19" height="13" rx="2"></rect><path d="M8 21h8M12 17v4"></path></svg>Sessions</a>
+      <p class="ng">Audit</p>
+      <a class="ni" href="ActivityLogs.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"></path></svg>Activity Logs</a>
+      <p class="ng">System</p>
+      <a class="ni" href="AIModel.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"></rect><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"></path></svg>AI Model</a>
+      <a class="ni" href="Device.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8a2 2 0 0 1 2-2h2l2-2h6l2 2h2a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><circle cx="12" cy="13" r="3.5"></circle></svg>Device &amp; Hardware</a>
+      <a class="ni" href="Consent.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 6v6c0 4.5 3.4 8 8 9 4.6-1 8-4.5 8-9V6z"></path><path d="m9 12 2 2 4-4"></path></svg>Consent Notice</a>
+      <a class="ni" href="Email.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"></rect><path d="m3.5 6.5 8.5 6.5 8.5-6.5"></path></svg>Email / SMTP</a>
+      <a class="ni" href="Backup.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5.5" rx="8" ry="3"></ellipse><path d="M4 5.5v13c0 1.7 3.6 3 8 3s8-1.3 8-3v-13M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"></path></svg>Backup &amp; Restore</a>
+      <a class="ni" href="Settings.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"></path></svg>Settings</a>
+    </nav>
+
+    <main class="content">
+      <div class="top">
+        <div>
+          <p class="crumb">People / Users</p>
+          <h1 class="h1">User Management</h1>
+          <p class="sub">Create staff accounts, assign roles and facilities, reset passwords.</p>
+        </div>
+        <button class="btn" type="button"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>Add user</button>
+      </div>
+
+      <section class="panel" aria-labelledby="h-users">
+        <div class="ph">
+          <span class="ph-i"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"></circle><path d="M2.5 20c.8-3.5 3.4-5.5 6.5-5.5s5.7 2 6.5 5.5"></path></svg></span>
+          <h2 class="pt" id="h-users">Staff accounts</h2>
+          <div class="chips" role="group" aria-label="Filter by role">
+            <sc-for list="{{filters}}" as="f" hint-placeholder-count="4">
+              <button class="{{f.cls}}" type="button" onClick="{{f.pick}}" aria-pressed="{{f.on}}">{{f.label}}</button>
+            </sc-for>
+          </div>
+        </div>
+        <div class="tw"><div class="tbl" style="min-width:880px">
+          <div class="tr h" style="grid-template-columns:2fr 1fr 1.3fr .9fr 1fr 150px" role="presentation"><span>Name</span><span>Role</span><span>Facility</span><span>Status</span><span>Last login</span><span style="text-align:right">Actions</span></div>
+          <sc-for list="{{rows}}" as="u" hint-placeholder-count="6">
+            <div class="tr r" style="grid-template-columns:2fr 1fr 1.3fr .9fr 1fr 150px">
+              <span class="cell2"><span class="av sm">{{u.ini}}</span><span style="min-width:0"><span class="t1" style="display:block">{{u.name}}</span><span class="t2" style="display:block">{{u.email}}</span></span></span>
+              <span><span class="bd b-neu">{{u.role}}</span></span>
+              <span class="t2">{{u.fac}}</span>
+              <span><span class="{{u.scls}}">{{u.status}}</span></span>
+              <span class="t2">{{u.last}}</span>
+              <span class="acts">
+                <button class="kb" type="button" aria-label="Edit {{u.name}}"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"></path></svg></button>
+                <a class="kb" href="ResetPassword.html" aria-label="Reset password for {{u.name}}"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="15" r="4"></circle><path d="m11 12 9-9M17 6l3 3M15 8l2 2"></path></svg></a>
+                <button class="kb" type="button" aria-label="Deactivate {{u.name}}"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="m6 6 12 12"></path></svg></button>
+              </span>
+            </div>
+          </sc-for>
+        </div></div>
+      </section>
+
+      <div class="note blue"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="flex:none;margin-top:1px"><circle cx="12" cy="12" r="9"></circle><path d="M12 11v6M12 7.5h.01"></path></svg><span>Users with activity history can't be deleted (audit logs are append-only). Deactivate them instead.</span></div>
+    </main>
+  </div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1100}}'>
+class Component extends DCLogic {
+  constructor(props) { super(props); this.state = { role: 'All' }; }
+  renderVals() {
+    const all = [
+      { ini: 'SA', name: 'System Admin', email: 'superadmin@peeksee.local', role: 'SuperAdmin', fac: 'All facilities', status: 'Active', last: 'Today, 1:02 PM' },
+      { ini: 'MC', name: 'Mark Cruz', email: 'mcruz@rhu1.local', role: 'Admin', fac: 'Rural Health Unit 1', status: 'Active', last: 'Today, 12:20 PM' },
+      { ini: 'JR', name: 'Joy Reyes', email: 'jreyes@rhu1.local', role: 'Health Worker', fac: 'Rural Health Unit 1', status: 'Active', last: 'Today, 12:41 PM' },
+      { ini: 'AD', name: 'Ana Dela Cruz', email: 'adelacruz@rhu2.local', role: 'Health Worker', fac: 'Rural Health Unit 2', status: 'Active', last: 'Oct 31, 4:10 PM' },
+      { ini: 'RG', name: 'Ramon Garcia', email: 'rgarcia@rhu2.local', role: 'Admin', fac: 'Rural Health Unit 2', status: 'Active', last: 'Oct 30, 9:05 AM' },
+      { ini: 'LB', name: 'Lea Bautista', email: 'lbautista@rhu1.local', role: 'Health Worker', fac: 'Rural Health Unit 1', status: 'Inactive', last: 'Sep 12, 2:44 PM' }
+    ];
+    const role = this.state.role;
+    const rows = all.filter((u) => role === 'All' || u.role === role).map((u) => Object.assign({}, u, { scls: u.status === 'Active' ? 'bd b-on' : 'bd b-off' }));
+    const filters = ['All', 'SuperAdmin', 'Admin', 'Health Worker'].map((l) => ({ label: l, on: l === role, cls: l === role ? 'fchip on' : 'fchip', pick: () => this.setState({ role: l }) }));
+    return { rows: rows, filters: filters };
+  }
+}
+</script>
+</body>
+</html>

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { ApiError } from '../../lib/ApiError.js';
-import type { GpioProvider, GpioStatus, LedMode } from './index.js';
+import type { GpioProvider, GpioStatus, Led, LedMode } from './index.js';
 import type { CaptureResult } from '../camera/index.js';
 
 export interface RaspberryPiGpioOptions {
@@ -43,8 +43,11 @@ export function createRaspberryPiGpioProvider(options: RaspberryPiGpioOptions = 
   const periodNs = options.periodNs ?? DEFAULTS.periodNs;
 
   let mode: LedMode = 'off';
-  let intensity = 100;
+  const levels: Record<Led, number> = { ir: 100, white: 100 };
+  const clamp = (p: number) => Math.max(0, Math.min(100, Math.round(p)));
   let lastError: string | undefined;
+  /** Channels already exported + configured (export once, not on every change). */
+  const ready = new Set<string>();
 
   function chipDir(): string {
     return path.join(sysfsBase, chip);
@@ -69,8 +72,11 @@ export function createRaspberryPiGpioProvider(options: RaspberryPiGpioOptions = 
     }
   }
 
-  /** Export both PWM channels; EEXIST means already exported (fine). */
-  function ensureExported(channel: string): void {
+  /** Export a PWM channel once; EEXIST/EBUSY means already exported (fine).
+   *  After a fresh export udev may need a moment to fix the new files'
+   *  permissions, so the first configuration write is retried briefly. */
+  async function ensureExported(channel: string): Promise<void> {
+    if (ready.has(channel)) return;
     if (!isAvailable()) throw unavailable('PWM sysfs not present');
     try {
       fs.writeFileSync(path.join(chipDir(), 'export'), channel.replace('pwm', ''), 'utf8');
@@ -80,9 +86,33 @@ export function createRaspberryPiGpioProvider(options: RaspberryPiGpioOptions = 
         throw unavailable(`export ${channel}: ${(err as Error).message}`);
       }
     }
-    write(channel, 'period', String(periodNs));
-    write(channel, 'duty_cycle', '0');
-    write(channel, 'enable', '1');
+    for (let attempt = 0; ; attempt++) {
+      try {
+        // duty 0 first: a period shorter than the current duty is rejected.
+        write(channel, 'duty_cycle', '0');
+        write(channel, 'period', String(periodNs));
+        write(channel, 'enable', '1');
+        break;
+      } catch (err) {
+        if (attempt >= 10) throw err;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    }
+    ready.add(channel);
+  }
+
+  /** Both LEDs off; never throws (used on failure paths and shutdown). */
+  function forceOff(): boolean {
+    let ok = true;
+    for (const channel of [whiteChannel, irChannel]) {
+      try {
+        fs.writeFileSync(path.join(chipDir(), channel, 'duty_cycle'), '0', 'utf8');
+      } catch {
+        ok = false;
+      }
+    }
+    mode = 'off';
+    return ok;
   }
 
   function dutyFor(percent: number): number {
@@ -96,7 +126,8 @@ export function createRaspberryPiGpioProvider(options: RaspberryPiGpioOptions = 
       return {
         provider: 'raspberrypi',
         mode,
-        intensity,
+        intensity: levels[mode === 'white' ? 'white' : 'ir'],
+        levels: { ...levels },
         available: isAvailable(),
         details: isAvailable() ? undefined : (lastError ?? 'PWM sysfs not present'),
       };
@@ -104,40 +135,68 @@ export function createRaspberryPiGpioProvider(options: RaspberryPiGpioOptions = 
 
     async setMode(next: LedMode): Promise<void> {
       if (!isAvailable()) throw unavailable();
-      ensureExported(whiteChannel);
-      ensureExported(irChannel);
-      const white = next === 'white' ? dutyFor(intensity) : 0;
-      const ir = next === 'ir' ? dutyFor(intensity) : 0;
-      write(whiteChannel, 'duty_cycle', String(white));
-      write(irChannel, 'duty_cycle', String(ir));
+      await ensureExported(whiteChannel);
+      await ensureExported(irChannel);
+      const white = next === 'white' ? dutyFor(levels.white) : 0;
+      const ir = next === 'ir' ? dutyFor(levels.ir) : 0;
+      // Turn the outgoing LED off first so white and IR are never both lit.
+      if (white === 0) write(whiteChannel, 'duty_cycle', '0');
+      if (ir === 0) write(irChannel, 'duty_cycle', '0');
+      if (white > 0) write(whiteChannel, 'duty_cycle', String(white));
+      if (ir > 0) write(irChannel, 'duty_cycle', String(ir));
       mode = next;
     },
 
     async setIntensity(percent: number): Promise<void> {
-      intensity = Math.max(0, Math.min(100, Math.round(percent)));
+      levels.ir = levels.white = clamp(percent);
       // Re-apply on whichever LED is currently lit.
       if (mode === 'off') return;
       await this.setMode(mode);
+    },
+
+    async setLevel(led: Led, percent: number): Promise<void> {
+      levels[led] = clamp(percent);
+      // Only the lit LED needs a new duty cycle; the other picks it up when switched on.
+      if (mode === led) await this.setMode(mode);
     },
 
     async runCaptureSequence(capture) {
       const steps: string[] = [];
       const previous = mode;
       if (!isAvailable()) throw unavailable();
+      try {
+        await this.setMode('white');
+      } catch (err) {
+        forceOff();
+        throw err; // no capture without the white illumination
+      }
       steps.push('white on');
-      await this.setMode('white');
-      let result: CaptureResult;
+      let result: CaptureResult | undefined;
+      let captureError: unknown;
       try {
         result = await capture();
         steps.push('capture done');
-      } finally {
-        // Restore IR so the operator can align the next eye without fumbling
-        // in the dark; 'off' stays off.
-        const restore: LedMode = previous === 'off' ? 'off' : 'ir';
+      } catch (err) {
+        captureError = err;
+      }
+      // Restore IR so the operator can align the next eye without fumbling
+      // in the dark; 'off' stays off. Best-effort: a restore failure must
+      // never hide the capture error, and the white LED never stays lit.
+      const restore: LedMode = previous === 'off' ? 'off' : 'ir';
+      try {
         await this.setMode(restore);
         steps.push(`restore ${restore}`);
+      } catch {
+        forceOff();
+        steps.push('restore failed (LEDs off)');
+        if (!captureError) captureError = unavailable('could not restore illumination after capture');
       }
+      if (captureError) throw captureError;
       return { steps, result: result! };
+    },
+
+    async shutdown() {
+      if (isAvailable()) forceOff();
     },
   };
 }

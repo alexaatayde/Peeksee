@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import { createTestContext, insertActiveUser, type TestContext } from './helpers.js';
+import { createTestContext, insertActiveUser, type TestContext, loginPath } from './helpers.js';
 import { createCupsPrinterProvider, type ExecFn } from '../src/services/printerService.js';
 
 /**
@@ -12,14 +12,14 @@ async function setup(overrides: Parameters<typeof createTestContext>[0] = {}) {
   const ctx = await createTestContext(overrides);
   await insertActiveUser(ctx.db, 'healthworker', 'hw@test.local');
   const hw = request.agent(ctx.app);
-  await hw.post('/api/auth/login').send({ email: 'hw@test.local', password: 'password-123' });
+  await hw.post(loginPath('hw@test.local')).send({ email: 'hw@test.local', password: 'password-123' });
   return { ctx, hw };
 }
 
 async function screeningWithReport(hw: ReturnType<typeof request.agent>, ctx: TestContext) {
   await insertActiveUser(ctx.db, 'admin', 'admin@test.local');
   const admin = request.agent(ctx.app);
-  await admin.post('/api/auth/login').send({ email: 'admin@test.local', password: 'password-123' });
+  await admin.post(loginPath('admin@test.local')).send({ email: 'admin@test.local', password: 'password-123' });
   const created = await admin.post('/api/patients').send({ fullName: 'Print Patient', dob: '1950-01-01', gender: 'male' });
   const verified = created; // the Patient ID is assigned at registration
   const session = await hw.post('/api/screenings').send({ patientId: verified.body.patient.id, laterality: 'os' });

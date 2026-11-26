@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import { createTestContext, insertActiveUser, type TestContext } from './helpers.js';
+import { createTestContext, insertActiveUser, type TestContext, loginPath } from './helpers.js';
 
 async function makeVerifiedPatient(admin: ReturnType<typeof request.agent>) {
   const created = await admin.post('/api/patients').send({
@@ -24,8 +24,8 @@ describe('screenings', () => {
     await insertActiveUser(ctx.db, 'healthworker', 'hw@test.local');
     admin = request.agent(ctx.app);
     hw = request.agent(ctx.app);
-    await admin.post('/api/auth/login').send({ email: 'admin@test.local', password: 'password-123' });
-    await hw.post('/api/auth/login').send({ email: 'hw@test.local', password: 'password-123' });
+    await admin.post(loginPath('admin@test.local')).send({ email: 'admin@test.local', password: 'password-123' });
+    await hw.post(loginPath('hw@test.local')).send({ email: 'hw@test.local', password: 'password-123' });
   });
   afterEach(() => ctx.cleanup());
 
@@ -111,13 +111,15 @@ describe('screenings', () => {
   it('finish and cancel stamp total timings and status', async () => {
     const patient = await makeVerifiedPatient(admin);
     const s1 = await hw.post('/api/screenings').send({ patientId: patient.id });
-    const s2 = await hw.post('/api/screenings').send({ patientId: patient.id });
 
     const finished = await hw.post(`/api/screenings/${s1.body.screening.id}/finish`);
     // Results wait for review before the patient can see them.
     expect(finished.body.screening.status).toBe('pending_review');
     const t1 = JSON.parse(finished.body.screening.timings);
     expect(typeof t1.total).toBe('number');
+
+    // One unfinished session per patient (audit B3): the second starts after the first ended.
+    const s2 = await hw.post('/api/screenings').send({ patientId: patient.id });
 
     const cancelled = await hw.post(`/api/screenings/${s2.body.screening.id}/cancel`);
     expect(cancelled.body.screening.status).toBe('cancelled');
@@ -140,7 +142,7 @@ describe('screenings', () => {
       patientA.id,
     );
     const patient = request.agent(ctx.app);
-    await patient.post('/api/auth/login').send({ email: 'pt@test.local', password: 'password-123' });
+    await patient.post(loginPath('pt@test.local')).send({ email: 'pt@test.local', password: 'password-123' });
 
     const mine = await hw.post('/api/screenings').send({ patientId: patientA.id });
     const theirs = await hw.post('/api/screenings').send({ patientId: patientB.id });
@@ -149,6 +151,9 @@ describe('screenings', () => {
     const unreleased = await patient.get(`/api/screenings/${mine.body.screening.id}`);
     expect(unreleased.status).toBe(403);
     expect(unreleased.body.error.code).toBe('RESULTS_NOT_RELEASED');
+    // Release needs a current AI result for the screened eye (audit CR2).
+    await hw.post(`/api/screenings/${mine.body.screening.id}/capture`).send({ eye: 'od' });
+    await hw.post(`/api/screenings/${mine.body.screening.id}/analyze`).send({ eye: 'od' });
     await hw.post(`/api/screenings/${mine.body.screening.id}/finish`);
     await hw.post(`/api/screenings/${mine.body.screening.id}/release`);
     expect((await patient.get(`/api/screenings/${mine.body.screening.id}`)).status).toBe(200);
@@ -160,12 +165,16 @@ describe('screenings', () => {
 
   it("lists patient reports with status counts, search and status filter", async () => {
     const patient = await makeVerifiedPatient(admin);
+    // One unfinished session per patient (audit B3): each session ends before the next starts.
     const s1 = await hw.post("/api/screenings").send({ patientId: patient.id, laterality: "od" });
-    await hw.post("/api/screenings").send({ patientId: patient.id, laterality: "os" });
-    const s3 = await hw.post("/api/screenings").send({ patientId: patient.id, laterality: "od" });
+    // Release needs a current AI result for the screened eye (audit CR2).
+    await hw.post(`/api/screenings/${s1.body.screening.id}/capture`).send({ eye: 'od' });
+    await hw.post(`/api/screenings/${s1.body.screening.id}/analyze`).send({ eye: 'od' });
     await hw.post(`/api/screenings/${s1.body.screening.id}/finish`);
     await hw.post(`/api/screenings/${s1.body.screening.id}/release`);
+    const s3 = await hw.post("/api/screenings").send({ patientId: patient.id, laterality: "od" });
     await hw.post(`/api/screenings/${s3.body.screening.id}/cancel`);
+    expect((await hw.post("/api/screenings").send({ patientId: patient.id, laterality: "os" })).status).toBe(201);
 
     const all = await admin.get("/api/screenings");
     expect(all.status).toBe(200);

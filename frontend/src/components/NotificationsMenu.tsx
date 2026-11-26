@@ -58,7 +58,7 @@ export function NotificationsMenu({
     try {
       const next: NotificationGroup[] = [];
       const [users, patients, stats] = await Promise.all([
-        role === 'superadmin' ? get<UserListResponse>('/api/users?status=pending') : Promise.resolve(null),
+        role === 'superadmin' ? get<UserListResponse>('/api/users?status=pending&scope=staff') : Promise.resolve(null),
         role === 'superadmin' || role === 'admin'
           ? get<PatientListResponse>(`/api/patients?status=pending&pageSize=${GROUP_LIMIT}&sort=created`)
           : Promise.resolve(null),
@@ -69,12 +69,12 @@ export function NotificationsMenu({
           key: 'users',
           label: 'Access requests',
           total: users.total,
-          viewAll: '/users?status=pending',
+          viewAll: '/admin/users?status=pending&scope=staff',
           items: users.users.slice(0, GROUP_LIMIT).map((u) => ({
             key: `user-${u.id}`,
             title: u.fullName,
             detail: `${u.role === 'admin' ? 'Admin' : u.role === 'healthworker' ? 'Healthworker' : u.role} awaiting approval`,
-            to: '/users?status=pending',
+            to: '/admin/users?status=pending&scope=staff',
           })),
         });
       }
@@ -182,7 +182,7 @@ export function NotificationsMenu({
               <section key={group.key} className="py-2 border-b border-slate-100 last:border-b-0">
                 <div className="flex items-center justify-between px-4 py-1">
                   <h3 className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">{group.label}</h3>
-                  <span className="text-[10px] font-bold text-[#185699] bg-sky-50 rounded-full px-2 py-0.5">{group.total}</span>
+                  <span className="text-[10px] font-bold text-[#123A6B] bg-pk-fill rounded-full px-2 py-0.5">{group.total}</span>
                 </div>
                 <ul>
                   {group.items.map((item) => (
@@ -190,9 +190,9 @@ export function NotificationsMenu({
                       <Link
                         to={item.to}
                         onClick={() => setOpen(false)}
-                        className="flex items-start gap-2.5 px-4 py-2 hover:bg-slate-50 focus:outline-none focus-visible:bg-sky-50"
+                        className="flex items-start gap-2.5 px-4 py-2 hover:bg-slate-50 focus:outline-none focus-visible:bg-pk-fill"
                       >
-                        <span className="mt-1.5 w-2 h-2 rounded-full bg-[#185699] shrink-0" aria-hidden="true" />
+                        <span className="mt-1.5 w-2 h-2 rounded-full bg-[#123A6B] shrink-0" aria-hidden="true" />
                         <span className="min-w-0">
                           <span className="block text-xs font-semibold text-slate-800 truncate">{item.title}</span>
                           <span className="block text-[11px] text-slate-500 truncate">{item.detail}</span>
@@ -205,7 +205,7 @@ export function NotificationsMenu({
                   <Link
                     to={group.viewAll}
                     onClick={() => setOpen(false)}
-                    className="block px-4 pt-1 text-[11px] font-semibold text-[#185699] hover:underline"
+                    className="block px-4 pt-1 text-[11px] font-semibold text-[#123A6B] hover:underline"
                   >
                     View all {group.total}
                   </Link>

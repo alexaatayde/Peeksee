@@ -14,7 +14,9 @@ import type { AuditService } from './auditService.js';
 
 export const LINK_CODE_TTL_MINUTES = 15;
 const ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
-const INVALID = 'This code is not valid. Ask the patient to open a new code in the portal.';
+const INVALID = 'This code is not valid. Check it with the patient, or ask them to open a new code in the portal.';
+const EXPIRED = 'This code has expired (codes last 15 minutes). Ask the patient to open a new code in the portal.';
+const USED = 'This code has already been used. Ask the patient to open a new code in the portal.';
 
 /** Upper-case, drop spaces/dashes, map look-alikes (Crockford: I/L→1, O→0). */
 export function normalizeLinkCode(input: string): string {
@@ -58,9 +60,14 @@ export function redeemLinkCode(db: Database.Database, code: string, staffId: num
           | { id: number; user_id: number; expires_at: string; used_at: string | null }
           | undefined)
       : undefined;
+  // Each refusal counts toward the per-staff limit. Expired/used are told
+  // apart so staff know to ask for a new code (a replaced code no longer
+  // exists, so it reads as invalid).
   if (!row || row.used_at || new Date(row.expires_at).getTime() < Date.now()) {
     failures.get(staffId)!.push(Date.now());
-    throw new ApiError(400, 'LINK_CODE_INVALID', INVALID);
+    if (!row) throw new ApiError(400, 'LINK_CODE_INVALID', INVALID);
+    if (row.used_at) throw new ApiError(400, 'LINK_CODE_USED', USED);
+    throw new ApiError(400, 'LINK_CODE_EXPIRED', EXPIRED);
   }
   db.prepare(`UPDATE link_codes SET used_at = datetime('now') WHERE id = ?`).run(row.id);
   return row.user_id;

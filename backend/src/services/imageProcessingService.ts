@@ -3,6 +3,8 @@ import type { AppConfig } from '../config.js';
 import { createFileVault } from '../lib/fileVault.js';
 import { encodePng } from './camera/mockFrames.js';
 import { sidecarPost } from './sidecarClient.js';
+import { ApiError } from '../lib/ApiError.js';
+import { captureCacheKey, sidecarModelHealth } from './inferenceService.js';
 
 /**
  * Image preprocessing provider pair (INFERENCE_MODE selects):
@@ -34,7 +36,7 @@ export interface PreprocessResult {
 export interface ImageProcessingProvider {
   readonly mode: 'mock' | 'onnx';
   preprocess(imagePaths: string[], opts?: { seed?: string }): Promise<PreprocessResult>;
-  health(): Promise<'ok' | { error: string }>;
+  health(): Promise<'ok' | { error: string; code?: string }>;
 }
 
 /* ---------------------------------------------------------------- mock --- */
@@ -114,58 +116,76 @@ export function generateMockProcessedImage(seed: string): Buffer {
 
 /* ---------------------------------------------------------------- onnx --- */
 
+/** Follows `config.INFERENCE_MODE` on every call (runtime switch, see inferenceService). */
 export function createImageProcessingService(
   config: Pick<AppConfig, 'INFERENCE_MODE' | 'SIDECAR_URL' | 'SIDECAR_TIMEOUT_MS' | 'DB_KEY' | 'NODE_ENV'>,
 ): ImageProcessingProvider {
-  if (config.INFERENCE_MODE === 'onnx') {
-    // Captures are encrypted at rest: decrypt in memory and send the bytes,
-    // so the sidecar never needs the key or a plaintext file.
-    const vault = createFileVault(config);
-    return {
-      mode: 'onnx',
-      async preprocess(imagePaths, opts = {}) {
-        const started = Date.now();
-        const seed = createHash('sha256').update(imagePaths.sort().join('|')).digest('hex');
-        const res = await sidecarPost<{
-          processedImage: { b64: string; mime: string; width: number; height: number };
-          elapsedMs: number;
-          meta: { shape: number[]; dtype: string; mean: number[]; std: number[] };
-        }>(
-          config.SIDECAR_URL,
-          '/preprocess',
-          { imagesB64: imagePaths.map((p) => vault.read(p).toString('base64')), seed: opts.seed },
-          config.SIDECAR_TIMEOUT_MS,
-        );
-        return {
-          provider: 'onnx' as const,
-          processedImage: {
-            path: '', // caller persists the b64 PNG and fills the path
-            mime: res.processedImage.mime,
-            width: res.processedImage.width,
-            height: res.processedImage.height,
-            b64: res.processedImage.b64,
-          },
-          elapsedMs: Math.round(Date.now() - started),
-          meta: { ...res.meta, seed },
-        };
-      },
-      async health() {
-        try {
-          await sidecarPost(config.SIDECAR_URL, '/health', {}, config.SIDECAR_TIMEOUT_MS);
-          return 'ok' as const;
-        } catch (err) {
-          return { error: err instanceof Error ? err.message : 'sidecar unreachable' };
-        }
-      },
-    };
-  }
+  let onnx: ImageProcessingProvider | null = null;
+  const mock = createMockImageProcessing();
+  const active = (): ImageProcessingProvider => {
+    if (config.INFERENCE_MODE !== 'onnx') return mock;
+    onnx ??= createOnnxImageProcessing(config);
+    return onnx;
+  };
+  return {
+    get mode() {
+      return active().mode;
+    },
+    preprocess: (paths, opts) => active().preprocess(paths, opts),
+    health: () => active().health(),
+  };
+}
 
+function createOnnxImageProcessing(
+  config: Pick<AppConfig, 'SIDECAR_URL' | 'SIDECAR_TIMEOUT_MS' | 'DB_KEY' | 'NODE_ENV'>,
+): ImageProcessingProvider {
+  // Captures are encrypted at rest: decrypt in memory and send the bytes,
+  // so the sidecar never needs the key or a plaintext file.
+  const vault = createFileVault(config);
+  return {
+    mode: 'onnx',
+    async preprocess(imagePaths) {
+      const started = Date.now();
+      // Shared with the /infer call that follows (sidecar in-memory hand-off).
+      const cacheKey = captureCacheKey(imagePaths);
+      const res = await sidecarPost<{
+        processedImage: { b64: string; mime: string; width: number; height: number };
+        elapsedMs: number;
+        meta: { shape: number[]; dtype: string; mean: number[]; std: number[] };
+      }>(
+        config.SIDECAR_URL,
+        '/preprocess',
+        { imagesB64: imagePaths.map((p) => vault.read(p).toString('base64')), cacheKey },
+        config.SIDECAR_TIMEOUT_MS,
+      );
+      if (!res?.processedImage?.b64 || !res.meta) {
+        throw new ApiError(502, 'SIDECAR_BAD_RESPONSE', 'Vision sidecar returned an unexpected response');
+      }
+      return {
+        provider: 'onnx' as const,
+        processedImage: {
+          path: '', // caller persists the b64 PNG and fills the path
+          mime: res.processedImage.mime,
+          width: res.processedImage.width,
+          height: res.processedImage.height,
+          b64: res.processedImage.b64,
+        },
+        elapsedMs: Math.round(Date.now() - started),
+        meta: { ...res.meta, seed: cacheKey },
+      };
+    },
+    async health() {
+      return sidecarModelHealth(config);
+    },
+  };
+}
+
+function createMockImageProcessing(): ImageProcessingProvider {
   return {
     mode: 'mock',
     async preprocess(imagePaths, opts = {}) {
       const started = Date.now();
-      const seed =
-        opts.seed ?? createHash('sha256').update(imagePaths.sort().join('|')).digest('hex');
+      const seed = opts.seed ?? captureCacheKey(imagePaths);
       const png = generateMockProcessedImage(seed);
       return {
         provider: 'mock' as const,

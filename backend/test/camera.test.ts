@@ -3,7 +3,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import { EventEmitter } from 'node:events';
-import { createTestContext, fetchStream, loginCookie, type TestContext } from './helpers.js';
+import { createTestContext, fetchStream, loginCookie, type TestContext, loginPath } from './helpers.js';
 import { createMockCameraProvider } from '../src/services/camera/mock.js';
 import { createRaspberryPiCameraProvider } from '../src/services/camera/raspberrypi.js';
 import type { CameraProvider } from '../src/services/camera/index.js';
@@ -139,7 +139,7 @@ describe('camera HTTP endpoints (mock mode)', () => {
     ctx = await createTestContext();
     agent = request.agent(ctx.app);
     await agent
-      .post('/api/auth/login')
+      .post(loginPath(ctx.config.SUPERADMIN_EMAIL))
       .send({ email: ctx.config.SUPERADMIN_EMAIL, password: ctx.config.SUPERADMIN_PASSWORD });
   });
   afterEach(() => ctx.cleanup());
@@ -151,6 +151,16 @@ describe('camera HTTP endpoints (mock mode)', () => {
     expect(res.headers['content-type']).toContain('multipart/x-mixed-replace');
     expect(res.body.includes(Buffer.from('--peeksee-frame'))).toBe(true);
     expect(res.body.includes(Buffer.from('image/png'))).toBe(true);
+  });
+
+  it('GET /api/camera/preview?transport=fetch streams the same framed parts as an opaque byte stream (Safari fetch)', async () => {
+    const cookie = await loginCookie(ctx.app, ctx.config.SUPERADMIN_EMAIL, ctx.config.SUPERADMIN_PASSWORD);
+    const res = await fetchStream(ctx.port, '/api/camera/preview?transport=fetch', cookie, 12000);
+    expect(res.status).toBe(200);
+    expect(res.headers['content-type']).toBe('application/octet-stream');
+    expect(res.headers['x-content-type-options']).toBe('nosniff');
+    expect(res.body.includes(Buffer.from('--peeksee-frame'))).toBe(true);
+    expect(/Content-Length: \d+\r\n\r\n/.test(res.body.toString('latin1'))).toBe(true);
   });
 
   it('POST /api/camera/capture writes the image + meta sidecar and audits it', async () => {

@@ -1,8 +1,13 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
+import { Link } from 'react-router-dom';
 import { IconCheck, IconShield, IconUser } from '../../components/patient/icons';
 import { SettingsHeading } from '../../components/patient/SettingsHeading';
+import { AccountLinkPanel } from '../../components/patient/AccountLinkPanel';
+import { ConsentPrivacyPanel } from '../../components/patient/ConsentPrivacyPanel';
+import { EmailChangeRow } from '../../components/patient/EmailChangeRow';
 import {
   Avatar,
+  Chip,
   DarkButton,
   ErrorBanner,
   IconCircle,
@@ -12,11 +17,9 @@ import {
   PanelHeader,
   PrimaryCTA,
   SuccessBanner,
-  Switch,
 } from '../../components/patient/ui';
 import { ApiError } from '../../lib/api';
-import { changePassword, getSecurityPrefs, updateProfile, updateSecurityPrefs } from '../../lib/patientApi';
-import type { SecurityPrefs } from '../../lib/patientTypes';
+import { changePassword, updateProfile } from '../../lib/patientApi';
 import { useAuth } from '../../stores/auth';
 
 const FROW = 'flex flex-wrap items-center gap-x-6 gap-y-2 py-3.5 px-5 border-t border-[#E9F0FA] first:border-t-0';
@@ -28,7 +31,6 @@ function ProfilePanel() {
   const user = useAuth((s) => s.user);
   const setUser = useAuth((s) => s.setUser);
   const [fullName, setFullName] = useState(user?.fullName ?? '');
-  const [email, setEmail] = useState(user?.email ?? '');
   const [phone, setPhone] = useState(user?.phone ?? '');
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -40,8 +42,9 @@ function ProfilePanel() {
     setSaved(false);
     setError(null);
     try {
-      // Updates the login account only; the clinical record is unchanged.
-      setUser(await updateProfile({ fullName, email, phone }));
+      // Updates the login account only; the clinical record is unchanged. The
+      // email is not edited here: it changes through confirmation (EmailChangeRow).
+      setUser(await updateProfile({ fullName, email: user?.email ?? '', phone }));
       setSaved(true);
     } catch (err) {
       setError(message(err, 'Unable to save your changes.'));
@@ -82,12 +85,7 @@ function ProfilePanel() {
           </label>
           <input id="nm" className={INPUT_CLASS} type="text" autoComplete="name" value={fullName} onChange={(e) => setFullName(e.target.value)} />
         </div>
-        <div className={FROW}>
-          <label className={FLBL} htmlFor="em">
-            Email
-          </label>
-          <input id="em" className={INPUT_CLASS} type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} />
-        </div>
+        <EmailChangeRow />
         <div className={FROW}>
           <label className={FLBL} htmlFor="ph">
             Phone Number
@@ -99,24 +97,31 @@ function ProfilePanel() {
   );
 }
 
+/**
+ * Security features PeekSee does not have yet (audit H5). Shown as plainly
+ * unavailable — no switch, nothing stored — so patients are never told a
+ * protection is on when it is not.
+ */
+const UNAVAILABLE_FEATURES = [
+  {
+    id: 'tfa',
+    title: 'Two-Factor Authentication',
+    text: 'Not available yet. Your account is protected by your password, so keep it private.',
+  },
+  {
+    id: 'lia',
+    title: 'Log-In Alert Notification',
+    text: 'Not available yet. You can see where you are signed in, and sign out other devices, under',
+    link: { to: '/patient/settings/devices', label: 'Devices' },
+  },
+] as const;
+
 function SecurityPanel() {
-  const [prefs, setPrefs] = useState<SecurityPrefs | null>(null);
   const [oldPassword, setOldPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    void getSecurityPrefs().then(setPrefs);
-  }, []);
-
-  const toggle = (key: keyof SecurityPrefs, value: boolean) => {
-    setPrefs((p) => (p ? { ...p, [key]: value } : p));
-    updateSecurityPrefs({ [key]: value })
-      .then(setPrefs)
-      .catch(() => setPrefs((p) => (p ? { ...p, [key]: !value } : p)));
-  };
 
   const savePassword = async (e: FormEvent) => {
     e.preventDefault();
@@ -146,27 +151,31 @@ function SecurityPanel() {
         }
         title="Security"
         titleId="sec"
-        subtitle="Keep your account secure with extra authentication and alerts"
+        subtitle="Change your password and see which account protections are available"
       />
       <InnerCard>
-        <div className={FROW}>
-          <div className="flex-[1_1_300px]">
-            <div id="tfa" className="text-[15px] font-medium">
-              Two-Factor Authentication
+        {UNAVAILABLE_FEATURES.map((f) => (
+          <div key={f.id} className={FROW} data-testid={`unavailable-${f.id}`}>
+            <div className="flex-[1_1_300px]">
+              <div id={f.id} className="text-[15px] font-medium">
+                {f.title}
+              </div>
+              <div className="text-[13px] text-pk-muted mt-0.5">
+                {f.text}
+                {'link' in f && (
+                  <>
+                    {' '}
+                    <Link to={f.link.to} className="text-pk-link font-medium">
+                      {f.link.label}
+                    </Link>
+                    .
+                  </>
+                )}
+              </div>
             </div>
-            <div className="text-[13px] text-pk-muted mt-0.5">Add an extra layer of protection to your account</div>
+            <Chip>Not available</Chip>
           </div>
-          <Switch checked={prefs?.twoFactor ?? false} disabled={!prefs} labelledBy="tfa" onChange={(v) => toggle('twoFactor', v)} />
-        </div>
-        <div className={FROW}>
-          <div className="flex-[1_1_300px]">
-            <div id="lia" className="text-[15px] font-medium">
-              Log-In Alert Notification
-            </div>
-            <div className="text-[13px] text-pk-muted mt-0.5">Get notified when your account is accessed from a new device.</div>
-          </div>
-          <Switch checked={prefs?.loginAlerts ?? true} disabled={!prefs} labelledBy="lia" onChange={(v) => toggle('loginAlerts', v)} />
-        </div>
+        ))}
         <form className={`${FROW} !block pb-5`} onSubmit={savePassword} noValidate>
           <div className="text-[15px] font-medium mb-3">Password Management</div>
           {saved && <SuccessBanner className="mb-3.5 px-4 py-3 rounded-pk-row">Password updated.</SuccessBanner>}
@@ -214,6 +223,8 @@ export function SettingsAccount() {
       <SettingsHeading active="account" />
       <main className="flex flex-col gap-6 max-w-[1100px]">
         <ProfilePanel />
+        <AccountLinkPanel />
+        <ConsentPrivacyPanel />
         <SecurityPanel />
       </main>
     </>

@@ -1,62 +1,26 @@
 import fs from 'node:fs';
-import { inflateSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import { createTestContext, insertActiveUser, readTestFile, type TestContext } from './helpers.js';
+import { createTestContext, extractPdfText, insertActiveUser, readTestFile, loginPath } from './helpers.js';
 
 /**
  * Report generation (Increment 3): PDFKit Provider Medical Chart + Patient
  * Information Sheet, both carrying the patient ID and the report reference
- * number, versioned regenerations, preview/download, pairing tokens, audit.
+ * number, versioned regenerations, preview/download, audit. The patient
+ * sheet carries no QR or pairing token (audit M5).
  */
 
-/** Minimal PDF text extraction: inflate content streams, pull Tj/TJ strings
- *  (PDFKit writes them as hex strings — <5045454b…> — as well as literals). */
-function extractPdfText(file: string): string {
-  const buf = readTestFile(file); // PDFs are encrypted at rest
-  const text: string[] = [];
-  const decode = (s: string): string => {
-    if (s.startsWith('<')) {
-      const hex = s.slice(1, -1);
-      let out = '';
-      for (let i = 0; i + 1 < hex.length; i += 2) out += String.fromCharCode(parseInt(hex.slice(i, i + 2), 16));
-      return out;
-    }
-    return s.replace(/\\([()\\])/g, '$1');
-  };
-  const stringRe = /(?:\(((?:[^()\\]|\\.)*)\)|<([0-9a-fA-F]+)>)/g;
-  const streamRe = /stream\r?\n([\s\S]*?)endstream/g;
-  let m: RegExpExecArray | null;
-  while ((m = streamRe.exec(buf.toString('latin1')))) {
-    let data: Buffer;
-    try {
-      data = inflateSync(Buffer.from(m[1], 'latin1'));
-    } catch {
-      continue;
-    }
-    const content = data.toString('latin1');
-    for (const s of content.matchAll(new RegExp(`${stringRe.source}\\s*Tj`, 'g'))) {
-      text.push(decode(s[0]));
-    }
-    for (const arr of content.matchAll(/\[((?:[^[\]]|\\.)*)\]\s*TJ/g)) {
-      for (const part of arr[1].matchAll(stringRe)) {
-        text.push(decode(part[0]));
-      }
-    }
-  }
-  return text.join(' ');
-}
 
 async function setup() {
   const ctx = await createTestContext();
   await insertActiveUser(ctx.db, 'admin', 'admin@test.local');
   await insertActiveUser(ctx.db, 'healthworker', 'hw@test.local');
   const admin = request.agent(ctx.app);
-  await admin.post('/api/auth/login').send({ email: 'admin@test.local', password: 'password-123' });
+  await admin.post(loginPath('admin@test.local')).send({ email: 'admin@test.local', password: 'password-123' });
   const created = await admin.post('/api/patients').send({ fullName: 'Report Patient', dob: '1948-02-02', gender: 'female' });
   const verified = created; // the Patient ID is assigned at registration
   const hw = request.agent(ctx.app);
-  await hw.post('/api/auth/login').send({ email: 'hw@test.local', password: 'password-123' });
+  await hw.post(loginPath('hw@test.local')).send({ email: 'hw@test.local', password: 'password-123' });
   const session = await hw.post('/api/screenings').send({ patientId: verified.body.patient.id, laterality: 'od' });
   const id = session.body.screening.id as number;
   await hw.post(`/api/screenings/${id}/capture`).send({ eye: 'od' });
@@ -118,15 +82,47 @@ describe('reports', () => {
     );
   });
 
-  it('the patient sheet mints a hashed pairing token (raw token only on paper)', async () => {
-    const { ctx, hw, screeningId } = state;
-    await hw.post(`/api/screenings/${screeningId}/reports/patient_sheet/generate`);
-    const tokens = ctx.db
-      .prepare(`SELECT token_hash, expires_at FROM pairing_tokens WHERE screening_id = ?`)
-      .all(screeningId) as { token_hash: string; expires_at: string }[];
-    expect(tokens.length).toBe(1);
-    expect(tokens[0].token_hash).toMatch(/^[0-9a-f]{64}$/); // SHA-256, not the raw token
-    expect(new Date(tokens[0].expires_at).getTime()).toBeGreaterThan(Date.now());
+  /*
+   * Audit M5: the sheet used to print a "Follow your screening live" QR for a
+   * "PeekSee patient app" that does not exist, encoding a pairing token that
+   * no endpoint could redeem. It is removed; nothing on the sheet points
+   * anywhere and no token is minted.
+   */
+  it('the patient sheet makes no live-update / app / QR promise and mints no pairing token', async () => {
+    const { ctx, hw, screeningId, patient } = state;
+    const gen = await hw.post(`/api/screenings/${screeningId}/reports/patient_sheet/generate`);
+    expect(gen.status).toBe(201);
+    const pdfPath = gen.body.report.pdf_path as string;
+    const squashed = extractPdfText(pdfPath).replace(/\s+/g, '').toLowerCase();
+    for (const claim of ['followyourscreeninglive', 'patientapp', 'real-time', 'realtime', 'scanthiscode', 'worksonce', 'qr']) {
+      expect(squashed).not.toContain(claim);
+    }
+    // No image at all on the sheet (the QR was its only one) and no link of any kind.
+    const raw = readTestFile(pdfPath).toString('latin1');
+    expect(raw).not.toMatch(/\/Subtype\s*\/Image/);
+    expect(raw).not.toMatch(/\/URI|https?:\/\//i);
+    expect(raw).not.toContain('peeksee-pairing');
+    // Nothing minted: no unredeemable token sits in the database.
+    expect((ctx.db.prepare(`SELECT count(*) AS n FROM pairing_tokens`).get() as { n: number }).n).toBe(0);
+    expect((gen.body.report as { pairing_token_hash: string | null }).pairing_token_hash).toBeNull();
+    // Still the patient's sheet: identity, result section, next step, disclaimer.
+    expect(squashed).toContain('patientinformationsheet');
+    expect(squashed).toContain(patient.full_name.replace(/\s+/g, '').toLowerCase());
+    expect(squashed).toContain(patient.patient_code.toLowerCase());
+    expect(squashed).toContain('righteye');
+    expect(squashed).toContain('notadiagnosis');
+  });
+
+  it('the provider chart (Screening Report) is unaffected: images, findings and classification still render', async () => {
+    const { hw, screeningId } = state;
+    const gen = await hw.post(`/api/screenings/${screeningId}/reports/provider_chart/generate`);
+    expect(gen.status).toBe(201);
+    const raw = readTestFile(gen.body.report.pdf_path as string).toString('latin1');
+    expect(raw).toMatch(/\/Subtype\s*\/Image/); // fundus capture still embedded
+    const squashed = extractPdfText(gen.body.report.pdf_path as string).replace(/\s+/g, '').toLowerCase();
+    expect(squashed).toContain('righteye');
+    expect(squashed).toContain('confidence');
+    expect(squashed).not.toContain('followyourscreeninglive');
   });
 
   it('regenerate bumps the version and re-renders; generate is idempotent', async () => {
@@ -166,25 +162,23 @@ describe('reports', () => {
     expect(actions).toContain('report.exported');
   });
 
-  it('fills the other eye column from a sibling-eye screening (Stitch two-column layout)', async () => {
-    const { ctx, hw, screeningId, patient } = state;
-    // Screen the other eye in a sibling session for the same patient.
-    const sibling = await hw.post('/api/screenings').send({ patientId: patient.id, laterality: 'os' });
-    await hw.post(`/api/screenings/${sibling.body.screening.id}/capture`).send({ eye: 'os' });
-    await hw.post(`/api/screenings/${sibling.body.screening.id}/analyze`).send({ eye: 'os' });
-    await hw.post(`/api/screenings/${sibling.body.screening.id}/finish`);
-    // Only a released sibling fills the other eye column.
-    await hw.post(`/api/screenings/${sibling.body.screening.id}/release`);
+  it('never fills the other eye column from a separate screening of the same patient', async () => {
+    const { hw, screeningId, patient } = state;
+    // The left eye screened in its own released session: unrelated to this
+    // OD screening (no visit link), so it must not appear in its report.
+    // One unfinished session per patient (audit B3): this OD session ends first.
+    expect((await hw.post(`/api/screenings/${screeningId}/finish`)).status).toBe(200);
+    const other = await hw.post('/api/screenings').send({ patientId: patient.id, laterality: 'os' });
+    await hw.post(`/api/screenings/${other.body.screening.id}/capture`).send({ eye: 'os' });
+    await hw.post(`/api/screenings/${other.body.screening.id}/analyze`).send({ eye: 'os' });
+    await hw.post(`/api/screenings/${other.body.screening.id}/finish`);
+    await hw.post(`/api/screenings/${other.body.screening.id}/release`);
 
     const gen = await hw.post(`/api/screenings/${screeningId}/reports/provider_chart/generate`);
     expect(gen.status).toBe(201);
     const text = extractPdfText(gen.body.report.pdf_path).replace(/\s+/g, '');
-    // Both eye columns carry a classification (the sibling's result appears
-    // under LEFT EYE (os) while this screening's od result sits under RIGHT EYE).
-    expect(text).toContain('LEFTEYE');
-    expect(text).toContain('RIGHTEYE');
-    expect((text.match(/ConfidenceScore/g) ?? []).length).toBe(2);
-    void ctx;
+    expect((text.match(/ConfidenceScore/g) ?? []).length).toBe(1);
+    expect(text.toLowerCase()).toContain('thelefteyewasnotscreenedinthissession');
   });
 
   it('labels OD as the right eye and OS as the left eye', async () => {
@@ -196,8 +190,8 @@ describe('reports', () => {
     const text = extractPdfText(gen.body.report.pdf_path).replace(/\s+/g, '');
     expect(text.indexOf('RIGHTEYE')).toBeGreaterThan(-1);
     expect(text.indexOf('RIGHTEYE')).toBeLessThan(text.indexOf('LEFTEYE'));
-    expect(text.toLowerCase()).toContain('noaiscreeningresultwasrecordedforthelefteye');
-    expect(text.toLowerCase()).not.toContain('noaiscreeningresultwasrecordedfortherighteye');
+    expect(text.toLowerCase()).toContain('thelefteyewasnotscreenedinthissession');
+    expect(text.toLowerCase()).not.toContain('therighteyewasnotscreenedinthissession');
   });
 
   it('404s on unknown report type and missing pdf file', async () => {
@@ -213,7 +207,7 @@ describe('reports', () => {
       .prepare(`UPDATE patients SET user_id = (SELECT id FROM users WHERE email = 'rp@test.local'), verified_at = datetime('now') WHERE uuid = ?`)
       .run(patient.id);
     const pt = request.agent(ctx.app);
-    await pt.post('/api/auth/login').send({ email: 'rp@test.local', password: 'password-123' });
+    await pt.post(loginPath('rp@test.local')).send({ email: 'rp@test.local', password: 'password-123' });
 
     await admin.post(`/api/screenings/${screeningId}/reports/patient_sheet/generate`);
     // Not before the results are released.
@@ -226,7 +220,7 @@ describe('reports', () => {
     // A different patient cannot.
     await insertActiveUser(ctx.db, 'patient', 'rp2@test.local');
     const pt2 = request.agent(ctx.app);
-    await pt2.post('/api/auth/login').send({ email: 'rp2@test.local', password: 'password-123' });
+    await pt2.post(loginPath('rp2@test.local')).send({ email: 'rp2@test.local', password: 'password-123' });
     expect((await pt2.get(`/api/screenings/${screeningId}/reports/patient_sheet/pdf`)).status).toBe(403);
   });
 });

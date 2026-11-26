@@ -3,6 +3,8 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { AuthChrome } from '../components/AuthChrome';
 import { Logo } from '../components/Logo';
 import { Field, PasswordField, SelectField, SubmitButton } from '../components/form';
+import { useMeta } from '../stores/meta';
+import { ConsentNotice, usePublishedNotice, type ConsentChoice } from '../components/patient/ConsentNotice';
 import { ApiError, get } from '../lib/api';
 import type { EmailDelivery } from '../lib/types';
 import { portalForRole, portalHome, useAuth, type Portal } from '../stores/auth';
@@ -53,6 +55,10 @@ export function Register() {
   const [facilityCode, setFacilityCode] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  // Patients agree to the notice published by the SuperAdmin (care required, research optional).
+  const { notice, failed: noticeFailed } = usePublishedNotice();
+  const patientSignup = useMeta((s) => s.patientSignup);
+  const [consent, setConsent] = useState<ConsentChoice>({ care: false, research: false });
 
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
@@ -124,9 +130,9 @@ export function Register() {
   const portalMismatch = status === 'signedIn' && sessionPortal !== null && sessionPortal !== role;
   useEffect(() => {
     if (status === 'signedIn' && sessionPortal === role) {
-      navigate(portalHome(sessionPortal, patientId), { replace: true });
+      navigate(portalHome(sessionPortal, patientId, user?.role), { replace: true });
     }
-  }, [status, sessionPortal, role, patientId, navigate]);
+  }, [status, sessionPortal, role, patientId, navigate, user?.role]);
 
   function validate(): Record<string, string> {
     const errs: Record<string, string> = {};
@@ -140,6 +146,7 @@ export function Register() {
       if (!phone.trim()) errs.phone = 'Mobile phone number is required';
       if (!facilityCode) errs.facilityCode = 'Select your station / facility';
     }
+    if (role === 'patient' && notice && !consent.care) errs.consent = 'Consent to screening and care is required to register';
     if (password.length < 8) errs.password = 'Password must be at least 8 characters';
     if (confirmPassword !== password) errs.confirmPassword = 'Passwords do not match';
     return errs;
@@ -169,6 +176,9 @@ export function Register() {
           dob: role === 'patient' ? dob : undefined,
           gender: role === 'patient' ? gender : undefined,
           address: role === 'patient' ? address || undefined : undefined,
+          // Sent with the version shown; the server refuses an outdated notice.
+          consent:
+            role === 'patient' && notice ? { noticeVersion: notice.version, care: consent.care, research: consent.research } : undefined,
         }),
       });
       const body = (await res.json()) as {
@@ -366,6 +376,11 @@ export function Register() {
                 </p>
               </div>
             </div>
+          ) : role === 'patient' && patientSignup === false ? (
+            // System Settings → "Allow patient self sign-up" is off (the server refuses it too).
+            <p role="status" className="text-sm text-slate-700 bg-sky-50 border border-sky-200 rounded-xl px-4 py-3">
+              Online sign-up is turned off. Please register at the health center.
+            </p>
           ) : (
             <form className="space-y-3.5" onSubmit={(e) => void onSubmit(e)} noValidate>
               <Field
@@ -501,6 +516,16 @@ export function Register() {
                 error={fieldErrors.confirmPassword}
                 disabled={loading}
               />
+              {role === 'patient' && (
+                <ConsentNotice
+                  notice={notice}
+                  failed={noticeFailed}
+                  value={consent}
+                  onChange={setConsent}
+                  error={fieldErrors.consent}
+                  disabled={loading}
+                />
+              )}
               <SubmitButton loading={loading} disabled={loading}>
                 <span>
                   {role === 'patient' ? 'Register Patient' : role === 'admin' ? 'Create Account' : 'Create Account'}

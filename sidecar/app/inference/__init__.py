@@ -1,5 +1,5 @@
-"""ONNX Runtime inference: INT8 session + budget-gated Grad-CAM."""
+"""ONNX Runtime inference: cached session + budget-gated Grad-CAM."""
 
-from .session import InferenceSession, ModelUnavailableError
+from .session import InferenceError, InferenceSession, ModelUnavailableError, clear_session_cache, get_session
 
-__all__ = ["InferenceSession", "ModelUnavailableError"]
+__all__ = ["InferenceError", "InferenceSession", "ModelUnavailableError", "clear_session_cache", "get_session"]

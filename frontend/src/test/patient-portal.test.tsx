@@ -3,9 +3,21 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { App } from '../App';
 import { canCancel } from '../lib/patientApi';
-import { mockCancelAppointment, mockListAppointments, resetPatientMocks } from '../lib/patientMocks';
-import type { Patient } from '../lib/patientTypes';
+import { clinicToday, DEFAULT_CLINIC_TIMEZONE } from '../lib/clinicTime';
+import type { Appointment } from '../lib/patientTypes';
+import type { AppointmentRow, AppointmentStatus } from '../lib/types';
 import { useAuth, type AuthUser } from '../stores/auth';
+
+const live = vi.hoisted(() => ({ handlers: [] as ((u: unknown) => void)[] }));
+vi.mock('../lib/liveUpdates', () => ({
+  subscribePatientUpdates: () => () => undefined,
+  subscribeAppointmentUpdates: (h: (u: unknown) => void) => {
+    live.handlers.push(h);
+    return () => {
+      live.handlers = live.handlers.filter((x) => x !== h);
+    };
+  },
+}));
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -58,11 +70,63 @@ const screening = (id: number, status: string) => ({
   created_at: '2026-08-02 02:30:00',
 });
 
-function stubApi({ user = PATIENT_USER, code = 'P042' as string | null } = {}) {
-  vi.stubGlobal(
-    'fetch',
-    vi.fn((input: RequestInfo | URL) => {
+/** A CLINIC wall-clock time (Asia/Manila, UTC+8, no DST) `days` clinic days from today, as a UTC ISO
+ *  instant — appointment times are clinic times whatever the browser's zone (audit B2). */
+function at(days: number, h: number, m = 0): string {
+  const today = clinicToday(DEFAULT_CLINIC_TIMEZONE);
+  return new Date(Date.UTC(today.getFullYear(), today.getMonth(), today.getDate() + days, h - 8, m)).toISOString();
+}
+
+function apptRow(id: number, status: AppointmentStatus, start: string): AppointmentRow {
+  return {
+    id,
+    patientId: '42424242-0000-4000-8000-000000000042',
+    patientCode: 'P042',
+    patientName: 'Anthony Edward Stark',
+    scheduledAt: start,
+    endsAt: new Date(new Date(start).getTime() + 3600_000).toISOString(),
+    status,
+    notes: null,
+    healthWorker: status === 'confirmed' ? { name: 'Jean Grey', role: 'Health worker' } : null,
+    createdAt: '2026-01-01 00:00:00',
+    updatedAt: '2026-01-01 00:00:00',
+  };
+}
+
+function seedAppointments(): AppointmentRow[] {
+  return [
+    apptRow(1, 'confirmed', at(3, 10, 0)),
+    apptRow(2, 'pending', at(6, 13, 0)),
+    apptRow(3, 'cancelled', at(-2, 10, 0)),
+    apptRow(4, 'declined', at(10, 10, 0)),
+    apptRow(5, 'completed', at(-21, 10, 0)),
+  ];
+}
+
+function stubApi({
+  user = PATIENT_USER,
+  code = 'P042' as string | null,
+  book = (_body: { start: string; clientUuid?: string }) => json({ appointment: apptRow(99, 'pending', at(1, 10, 0)) }, 201),
+} = {}) {
+  const appointments = code ? seedAppointments() : [];
+  const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (url.startsWith('/api/appointments/slots')) {
+        return Promise.resolve(
+          json({ slots: [{ start: at(1, 10, 0), end: at(1, 11, 0), period: 'morning', available: true }] }),
+        );
+      }
+      const cancel = /^\/api\/appointments\/(\d+)\/cancel$/.exec(url);
+      if (cancel && method === 'POST') {
+        const row = appointments.find((a) => a.id === Number(cancel[1]))!;
+        row.status = 'cancelled';
+        return Promise.resolve(json({ appointment: row }));
+      }
+      if (url === '/api/appointments' && method === 'POST') return Promise.resolve(book(JSON.parse(String(init?.body))));
+      if (url.startsWith('/api/appointments')) {
+        return Promise.resolve(json({ appointments, total: appointments.length, page: 1, pageSize: 100 }));
+      }
       if (url === '/api/auth/me') return Promise.resolve(json({ user, portal: user.role === 'patient' ? 'patient' : 'admin', patientId: 42 }));
       if (url === '/api/meta') return Promise.resolve(json({ modes: {} }));
       if (url === '/api/patients/me') return Promise.resolve(json({ patient: patientRow(code) }));
@@ -72,10 +136,11 @@ function stubApi({ user = PATIENT_USER, code = 'P042' as string | null } = {}) {
       if (url === '/api/screenings/2/reports') {
         return Promise.resolve(json({ reports: [{ id: 5, screening_id: 2, report_type: 'provider_chart', pdf_path: '/data/x.pdf' }] }));
       }
-      if (url === '/api/dashboard/stats') return Promise.resolve(json({ recentScreenings: [], activeSessions: 0 }));
+      if (url === '/api/dashboard/stats') return Promise.resolve(json({ recentScreenings: [], activeSessions: 0, monthly: {}, screeningDays: {}, ageDistribution: [], trends: { patients: { current: 0, previous: 0 }, sessions: { current: 0, previous: 0 }, completed: { current: 0, previous: 0 } } }));
       return Promise.resolve(json({}, 404));
-    }),
-  );
+    });
+  vi.stubGlobal('fetch', fetchMock);
+  return fetchMock;
 }
 
 function Where() {
@@ -93,7 +158,6 @@ function renderAt(path: string) {
 
 describe('patient portal', () => {
   beforeEach(() => {
-    resetPatientMocks();
     // As on a real page load: the session probe (/api/auth/me) is in flight.
     useAuth.setState({ user: null, status: 'loading', sessionExpired: false, portal: null, patientId: null });
   });
@@ -115,6 +179,37 @@ describe('patient portal', () => {
     expect(screen.getByText('Pending Results')).toBeInTheDocument();
     // Cancelled screenings are not listed; only one row has a View details action.
     expect(screen.getAllByText('View details')).toHaveLength(1);
+  });
+
+  it('security settings never show 2FA or login alerts as working (audit H5); password change stays real', async () => {
+    const fetchMock = stubApi();
+    const setItem = vi.spyOn(Storage.prototype, 'setItem');
+    renderAt('/patient/settings');
+    const tfa = await screen.findByTestId('unavailable-tfa');
+    const alerts = screen.getByTestId('unavailable-lia');
+    for (const row of [tfa, alerts]) {
+      expect(within(row).getByText('Not available')).toBeInTheDocument();
+      expect(within(row).getByText(/Not available yet/)).toBeInTheDocument();
+      expect(within(row).queryByRole('switch')).toBeNull();
+      expect(within(row).queryByRole('checkbox')).toBeNull();
+      expect(within(row).queryByRole('button')).toBeNull();
+    }
+    expect(within(tfa).getByText('Two-Factor Authentication')).toBeInTheDocument();
+    expect(within(alerts).getByRole('link', { name: 'Devices' })).toHaveAttribute('href', '/patient/settings/devices');
+    // No switch anywhere on the page claims a protection is on.
+    expect(screen.queryAllByRole('switch')).toHaveLength(0);
+
+    // The real setting still works: password change goes to the API.
+    fireEvent.change(screen.getByLabelText('Old Password'), { target: { value: 'old-password-1' } });
+    fireEvent.change(screen.getByLabelText('New Password'), { target: { value: 'new-password-12' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Password' }));
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith('/api/settings/password', expect.objectContaining({ method: 'PATCH' })),
+    );
+    // Nothing about security preferences is requested or stored in the browser.
+    expect(fetchMock.mock.calls.map(([u]) => String(u)).filter((u) => /security|2fa|two.?factor|alert/i.test(u))).toEqual([]);
+    expect(setItem.mock.calls.filter(([k]) => /security|factor|alert/i.test(String(k)))).toEqual([]);
+    setItem.mockRestore();
   });
 
   it('marks the current page in the nav and uses ink text on the primary action', async () => {
@@ -172,28 +267,63 @@ describe('patient portal', () => {
   });
 });
 
-describe('appointment cancel rule (mock API)', () => {
-  const patient: Patient = {
-    recordId: '42424242-0000-4000-8000-000000000042',
-    id: 'P042',
-    fullName: 'Tony Stark',
-    dob: '1970-05-29',
-    gender: 'male',
-    age: 56,
-    contact: null,
-    address: null,
-  };
+describe('appointment booking (real API)', () => {
+  beforeEach(() => {
+    live.handlers = [];
+    useAuth.setState({ user: null, status: 'loading', sessionExpired: false, portal: null, patientId: null });
+  });
+  afterEach(() => vi.unstubAllGlobals());
 
-  beforeEach(() => resetPatientMocks());
-
-  it('allows Pending and Confirmed only', async () => {
-    const list = await mockListAppointments(patient);
-    for (const appt of list) {
-      expect(canCancel(appt)).toBe(appt.status === 'pending' || appt.status === 'confirmed');
+  async function pickSlotAndBook() {
+    renderAt('/patient/appointments/book');
+    // Tomorrow (clinic calendar) is always selectable (today may be the last day of the month view).
+    const today = clinicToday(DEFAULT_CLINIC_TIMEZONE);
+    const tomorrow = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1);
+    const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+    if (tomorrow.getMonth() !== today.getMonth()) {
+      fireEvent.click(await screen.findByRole('button', { name: 'Next month' }));
     }
-    const completed = list.find((a) => a.status === 'completed')!;
-    await expect(mockCancelAppointment(patient, completed.id)).rejects.toMatchObject({ status: 409 });
-    const pending = list.find((a) => a.status === 'pending')!;
-    await expect(mockCancelAppointment(patient, pending.id)).resolves.toMatchObject({ status: 'cancelled' });
+    fireEvent.click(await screen.findByRole('button', { name: `${months[tomorrow.getMonth()]} ${tomorrow.getDate()}` }));
+    const slotButton = await screen.findByRole('button', { pressed: false, name: /10:00/ });
+    fireEvent.click(slotButton);
+    fireEvent.click(screen.getByRole('button', { name: /Book Appointment/ }));
+  }
+
+  it('posts the booking to the API with an idempotency key and confirms only after it is saved', async () => {
+    const fetchMock = stubApi();
+    await pickSlotAndBook();
+    expect(await screen.findByText(/Appointment requested/)).toBeInTheDocument();
+    const call = fetchMock.mock.calls.find(([u, init]) => u === '/api/appointments' && init?.method === 'POST')!;
+    const body = JSON.parse(String(call[1]!.body)) as { start: string; clientUuid: string };
+    expect(body.start).toBe(at(1, 10, 0));
+    expect(body.clientUuid).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  it('shows the server error and no success message when the slot was taken', async () => {
+    stubApi({
+      book: () => json({ error: { code: 'SLOT_TAKEN', message: 'That time was just taken. Please pick another time.' } }, 409),
+    });
+    await pickSlotAndBook();
+    expect(await screen.findByText('That time was just taken. Please pick another time.')).toBeInTheDocument();
+    expect(screen.queryByText(/Appointment requested/)).not.toBeInTheDocument();
+  });
+
+  it('refreshes My Appointments when staff change a status', async () => {
+    const fetchMock = stubApi();
+    renderAt('/patient/appointments');
+    await screen.findByRole('button', { name: /View details for .*Pending/ });
+    const before = fetchMock.mock.calls.filter(([u]) => String(u).startsWith('/api/appointments?')).length;
+    live.handlers.forEach((h) => h({ appointmentId: 2, status: 'confirmed', action: 'updated' }));
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.filter(([u]) => String(u).startsWith('/api/appointments?')).length).toBeGreaterThan(before),
+    );
+  });
+
+  it('allows cancelling Pending and Confirmed only', () => {
+    const base = { id: '1', patientId: 'P042', patientName: 'T', type: 'x', start: '', end: '' };
+    const statuses: AppointmentStatus[] = ['pending', 'confirmed', 'completed', 'declined', 'cancelled'];
+    for (const status of statuses) {
+      expect(canCancel({ ...base, status } as Appointment)).toBe(status === 'pending' || status === 'confirmed');
+    }
   });
 });

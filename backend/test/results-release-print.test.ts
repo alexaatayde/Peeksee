@@ -1,8 +1,7 @@
-import fs from 'node:fs';
 import { inflateSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import { createTestContext, insertActiveUser, readTestFile, type TestContext } from './helpers.js';
+import { createTestContext, insertActiveUser, readTestFile, type TestContext, loginPath } from './helpers.js';
 
 /** Text of a PDFKit file (enough to look for the eye-column labels). */
 function pdfText(file: string): string {
@@ -31,7 +30,7 @@ describe('printing / downloading reports before release', () => {
     ctx = await createTestContext();
     await insertActiveUser(ctx.db, 'healthworker', 'hw@test.local');
     hw = request.agent(ctx.app);
-    await hw.post('/api/auth/login').send({ email: 'hw@test.local', password: 'password-123' });
+    await hw.post(loginPath('hw@test.local')).send({ email: 'hw@test.local', password: 'password-123' });
     patientId = (await hw.post('/api/patients').send({ fullName: 'Print Gate', dob: '1955-01-01', gender: 'male' })).body.patient.id;
   });
   afterEach(() => ctx.cleanup());
@@ -70,21 +69,21 @@ describe('printing / downloading reports before release', () => {
     expect(print.status).toBe(201);
   });
 
-  it('never fills the other eye from an unreleased sibling screening', async () => {
+  it('never fills the other eye from another screening, released or not', async () => {
     const od = await analyzedSession('od');
     await hw.post(`/api/screenings/${od}/finish`);
     const os = await analyzedSession('os');
     await hw.post(`/api/screenings/${os}/finish`);
     await hw.post(`/api/screenings/${os}/release`);
 
-    // OS released, OD (sibling) still pending review: OS report has no OD result.
+    // OS released, OD still pending review: OS report has only its OS result.
     const gen = await hw.post(`/api/screenings/${os}/reports/provider_chart/generate`);
     const resultBlocks = (file: string) => (pdfText(file).match(/ConfidenceScore/g) ?? []).length;
     expect(resultBlocks(gen.body.report.pdf_path)).toBe(1);
 
-    // Once OD is released too, a regenerated OS report includes it.
+    // Releasing OD does not change that: separate screenings are separate reports.
     await hw.post(`/api/screenings/${od}/release`);
     const regen = await hw.post(`/api/screenings/${os}/reports/provider_chart/regenerate`);
-    expect(resultBlocks(regen.body.report.pdf_path)).toBe(2);
+    expect(resultBlocks(regen.body.report.pdf_path)).toBe(1);
   });
 });

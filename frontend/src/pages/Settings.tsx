@@ -1,20 +1,29 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ApiError, get, patch, post } from '../lib/api';
 import { useAuth } from '../stores/auth';
+import { IcKey, IcMonitor, IcShield, IcUser } from '../components/admin/icons';
+import { Note, Panel, PanelHeader, roleLabel } from '../components/admin/ui';
+import { Avatar, EmptyState, PageHead } from '../components/hw/ui';
+import { rewrapOfflineKey } from '../lib/offline/store';
+import '../styles/hw.css';
 
 /**
- * Settings page (Increment 4) — Stitch "Account & Profile" / "Session &
- * Device" layout. Profile and password are live; the 2FA and Log-In Alert
- * toggles render per Stitch but are decorative (decided: neither is
- * practical offline); the device list shows the real sessions with a
- * "Sign out other devices" action.
+ * Account settings (operators; SuperAdmins reach it as /admin/profile).
+ * Profile and password are live. 2FA and log-in alerts are not built
+ * (decided: neither is practical offline), so they are shown as "Not
+ * available" rather than as switches. The device list shows the real
+ * sessions with a "Sign out other devices" action.
  */
 
 type Tab = 'profile' | 'sessions';
 
+/** GET /api/settings/sessions: live sessions only (audit M2). */
 interface SessionInfo {
-  id: string;
-  createdAt: string;
+  id: number;
+  browser: string | null;
+  os: string | null;
+  signedInAt: string;
+  lastActiveAt: string;
   expiresAt: string;
   current: boolean;
 }
@@ -28,35 +37,26 @@ export function Settings() {
   const [tab, setTab] = useState<Tab>('profile');
 
   return (
-    <div className="mx-auto space-y-4 w-full max-w-5xl">
-      <div className="bg-white shadow-soft-card border border-slate-200/80 rounded-2xl p-6">
-        <div className="flex items-center justify-between flex-wrap gap-3 pb-4 border-b border-slate-100">
-          <h1 className="text-lg font-bold text-slate-900">Settings</h1>
-          <p className="text-xs text-slate-500">
-            {user?.fullName} · <span className="capitalize">{user?.role}</span>
-          </p>
-        </div>
-        <div className="flex gap-6 pt-3" role="tablist" aria-label="Settings sections">
-          {(
-            [
-              ['profile', 'Account & Profile'],
-              ['sessions', 'Session / Device'],
-            ] as const
-          ).map(([key, label]) => (
-            <button
-              key={key}
-              role="tab"
-              aria-selected={tab === key}
-              type="button"
-              onClick={() => setTab(key)}
-              className={`pb-2 text-sm font-semibold transition border-b-2 touch-target ${
-                tab === key ? 'border-[#185699] text-[#185699]' : 'border-transparent text-slate-500 hover:text-slate-800'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+    <div className="hw-page" style={{ maxWidth: 1040 }}>
+      <PageHead
+        title="Settings"
+        sub={
+          <>
+            {user?.fullName} · {roleLabel(user?.role)}
+          </>
+        }
+      />
+      <div className="seg" role="tablist" aria-label="Settings sections" style={{ alignSelf: 'flex-start' }}>
+        {(
+          [
+            ['profile', 'Account & Profile'],
+            ['sessions', 'Session / Device'],
+          ] as const
+        ).map(([key, label]) => (
+          <button key={key} role="tab" aria-selected={tab === key} type="button" onClick={() => setTab(key)}>
+            {label}
+          </button>
+        ))}
       </div>
 
       {tab === 'profile' ? <ProfileTab /> : <SessionsTab />}
@@ -105,6 +105,8 @@ function ProfileTab() {
     setPwSaved(false);
     try {
       await patch('/api/settings/password', { oldPassword, newPassword });
+      // Keep this account's offline queue reachable with the new password (audit M3.1).
+      await rewrapOfflineKey(newPassword).catch(() => {});
       setOldPassword('');
       setNewPassword('');
       setPwSaved(true);
@@ -116,86 +118,37 @@ function ProfileTab() {
   }
 
   return (
-    <div className="space-y-4">
-      {/* Profile Information */}
-      <div className="bg-white shadow-soft-card border border-slate-200/80 rounded-2xl p-6 space-y-4">
-        <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-          <h2 className="text-sm font-bold text-slate-900">Profile Information</h2>
-          <button
-            type="button"
-            disabled={saving}
-            onClick={() => void saveProfile()}
-            className="px-3.5 py-2 bg-[#185699] hover:bg-[#154c84] disabled:opacity-60 text-white text-xs font-semibold rounded-xl shadow-sm transition touch-target"
-          >
+    <>
+      <Panel labelledBy="set-profile">
+        <PanelHeader id="set-profile" icon={<IcUser />} title="Profile Information">
+          <button type="button" disabled={saving} onClick={() => void saveProfile()} className="btn3">
             {saving ? 'Saving…' : 'Save Changes'}
           </button>
+        </PanelHeader>
+        <div className="cell2" style={{ marginBottom: 20 }}>
+          <Avatar name={user?.fullName ?? ''} size="md" />
+          <span className="t2">Profile pictures use your initials.</span>
         </div>
-        <div className="flex items-center gap-4">
-          <div className="w-14 h-14 rounded-full bg-gradient-to-tr from-sky-100 to-indigo-100 flex items-center justify-center text-base font-bold text-sky-800 ring-1 ring-white shadow-inner shrink-0">
-            {(user?.fullName ?? '')
-              .split(/\s+/)
-              .slice(0, 2)
-              .map((s) => s[0]?.toUpperCase() ?? '')
-              .join('')}
-          </div>
-          <div className="flex gap-2">
-            {/* Stitch renders Delete/Update picture buttons — decorative only
-                (decided: no uploads on the Pi; avatars are initials). */}
-            <button type="button" aria-disabled="true" className="text-xs font-semibold text-slate-400 cursor-not-allowed">
-              Delete
-            </button>
-            <button type="button" aria-disabled="true" className="text-xs font-semibold text-[#185699] cursor-not-allowed">
-              Update
-            </button>
-          </div>
-        </div>
-        <div className="grid sm:grid-cols-2 gap-4">
+        <div className="form">
           <Field label="Name" id="settings-name" value={fullName} onChange={setFullName} />
           <Field label="Email" id="settings-email" type="email" value={email} onChange={setEmail} />
           <Field label="Phone Number" id="settings-phone" value={phone} onChange={setPhone} />
         </div>
         {error && (
-          <p role="alert" className="text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2.5">
-            {error}
-          </p>
+          <div style={{ marginTop: 16 }}>
+            <Note role="alert">{error}</Note>
+          </div>
         )}
         {saved && (
-          <p role="status" className="text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2.5">
+          <p role="status" className="bd b-ok" style={{ marginTop: 16 }}>
             Profile updated.
           </p>
         )}
-      </div>
+      </Panel>
 
-      {/* Security */}
-      <div className="bg-white shadow-soft-card border border-slate-200/80 rounded-2xl p-6 space-y-4">
-        <h2 className="text-sm font-bold text-slate-900 pb-3 border-b border-slate-100">Security</h2>
-        <div className="space-y-3">
-          {(
-            [
-              ['Two-Factor Authentication', true],
-              ['Log-In Alert Notification', true],
-            ] as const
-          ).map(([label, on]) => (
-            <div key={label} className="flex items-center justify-between gap-4">
-              <span className="text-xs font-semibold text-slate-700">{label}</span>
-              <span
-                role="switch"
-                aria-checked={on}
-                aria-disabled="true"
-                title="Not available offline — decorative only (per Stitch)"
-                className={`relative inline-flex h-6 w-11 items-center rounded-full transition ${on ? 'bg-[#185699]' : 'bg-slate-200'} opacity-70`}
-              >
-                <span className={`inline-block h-5 w-5 transform rounded-full bg-white transition ${on ? 'translate-x-5' : 'translate-x-0.5'}`} />
-              </span>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      {/* Password Management */}
-      <div className="bg-white shadow-soft-card border border-slate-200/80 rounded-2xl p-6 space-y-4">
-        <h2 className="text-sm font-bold text-slate-900 pb-3 border-b border-slate-100">Password Management</h2>
-        <div className="grid sm:grid-cols-2 gap-4">
+      <Panel labelledBy="set-password">
+        <PanelHeader id="set-password" icon={<IcKey />} orange title="Password Management" />
+        <div className="form">
           <Field
             label="Old Password"
             id="settings-old-password"
@@ -211,29 +164,46 @@ function ProfileTab() {
             autoComplete="new-password"
             value={newPassword}
             onChange={setNewPassword}
+            hint="At least 8 characters."
           />
         </div>
-        <p className="text-[11px] text-slate-500">Changing the password signs out every other device.</p>
+        <p className="t2" style={{ margin: '14px 0 0' }}>
+          Changing the password signs out every other device.
+        </p>
         {pwError && (
-          <p role="alert" className="text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2.5">
-            {pwError}
-          </p>
+          <div style={{ marginTop: 16 }}>
+            <Note role="alert">{pwError}</Note>
+          </div>
         )}
         {pwSaved && (
-          <p role="status" className="text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2.5">
+          <p role="status" className="bd b-ok" style={{ marginTop: 16 }}>
             Password updated.
           </p>
         )}
-        <button
-          type="button"
-          disabled={pwSaving || !oldPassword || newPassword.length < 8}
-          onClick={() => void savePassword()}
-          className="px-3.5 py-2 bg-[#185699] hover:bg-[#154c84] disabled:opacity-60 text-white text-xs font-semibold rounded-xl shadow-sm transition touch-target"
-        >
-          {pwSaving ? 'Saving…' : 'Save Password'}
-        </button>
-      </div>
-    </div>
+        <div style={{ marginTop: 18 }}>
+          <button
+            type="button"
+            disabled={pwSaving || !oldPassword || newPassword.length < 8}
+            onClick={() => void savePassword()}
+            className="btn3"
+          >
+            {pwSaving ? 'Saving…' : 'Save Password'}
+          </button>
+        </div>
+      </Panel>
+
+      <Panel labelledBy="set-security">
+        <PanelHeader id="set-security" icon={<IcShield />} title="Security" />
+        {['Two-Factor Authentication', 'Log-In Alert Notification'].map((label) => (
+          <div key={label} className="sw">
+            <span className="t1">{label}</span>
+            <span className="bd b-mute" title="Not available on offline PeekSee units">
+              Not available
+            </span>
+          </div>
+        ))}
+      </Panel>
+    </>
   );
 }
 
@@ -271,59 +241,56 @@ function SessionsTab() {
   }
 
   return (
-    <div className="bg-white shadow-soft-card border border-slate-200/80 rounded-2xl p-6 space-y-4">
-      <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-        <div>
-          <h2 className="text-sm font-bold text-slate-900">Manage Devices</h2>
-          <p className="text-xs text-slate-500 mt-0.5">Sessions signed in to this PeekSee device.</p>
-        </div>
+    <Panel labelledBy="set-devices">
+      <PanelHeader id="set-devices" icon={<IcMonitor />} title="Manage Devices">
         <button
           type="button"
           disabled={revoking || (sessions?.filter((s) => !s.current).length ?? 0) === 0}
           onClick={() => void revokeOthers()}
-          className="px-3.5 py-2 border border-sky-300 text-sky-700 hover:bg-sky-50 disabled:opacity-50 text-xs font-semibold rounded-xl transition touch-target"
+          className="btn2"
         >
           {revoking ? 'Signing out…' : 'Sign out other devices'}
         </button>
-      </div>
+      </PanelHeader>
+      <p className="ps">Sessions signed in to this PeekSee device.</p>
 
       {error && (
-        <p role="alert" className="text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2.5">
-          {error}
-        </p>
+        <div style={{ marginBottom: 14 }}>
+          <Note role="alert">{error}</Note>
+        </div>
       )}
       {revoked && (
-        <p role="status" className="text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2.5">
+        <p role="status" className="bd b-ok" style={{ marginBottom: 14 }}>
           Other devices signed out.
         </p>
       )}
 
-      {!sessions && <p className="text-xs text-slate-400">Loading devices…</p>}
-      {sessions?.length === 0 && <p className="text-xs text-slate-400">No active sessions.</p>}
-      <div className="space-y-2">
+      {!sessions && <EmptyState title="Loading devices…" role="status" />}
+      {sessions?.length === 0 && <EmptyState title="No active sessions." />}
+      <div className="stack tight">
         {sessions?.map((session) => (
-          <div key={session.id} className="flex items-center justify-between gap-4 p-3 rounded-xl border border-slate-200/80">
-            <div className="flex items-center gap-3 min-w-0">
-              <span className="material-symbols-outlined text-[20px] text-slate-500" aria-hidden>
-                monitor
+          <div key={session.id} className="lrow">
+            <div className="cell2">
+              <span className="ph-i" aria-hidden="true">
+                <IcMonitor />
               </span>
-              <div className="min-w-0">
-                <p className="text-xs font-semibold text-slate-800 truncate">
-                  PeekSee session <span className="font-mono text-[10px] text-slate-400">{session.id.slice(0, 8)}</span>
+              <div style={{ minWidth: 0 }}>
+                <p className="t1" style={{ margin: 0 }}>
+                  {session.browser && session.os
+                    ? `${session.browser} on ${session.os}`
+                    : (session.browser ?? session.os ?? 'Unknown device')}
                 </p>
-                <p className="text-[10px] text-slate-400 mt-0.5">Signed in {fmtDate(session.createdAt)}</p>
+                <p className="t2" style={{ margin: 0 }}>
+                  Signed in {fmtDate(session.signedInAt)}
+                  {!session.current && <> · Last active {fmtDate(session.lastActiveAt)}</>}
+                </p>
               </div>
             </div>
-            {session.current && (
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 leading-none shrink-0">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                This Device
-              </span>
-            )}
+            {session.current && <span className="bd b-ok">This Device</span>}
           </div>
         ))}
       </div>
-    </div>
+    </Panel>
   );
 }
 
@@ -334,6 +301,7 @@ function Field({
   onChange,
   type = 'text',
   autoComplete,
+  hint,
 }: {
   label: string;
   id: string;
@@ -341,20 +309,13 @@ function Field({
   onChange: (value: string) => void;
   type?: string;
   autoComplete?: string;
+  hint?: string;
 }) {
   return (
-    <div>
-      <label htmlFor={id} className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
-        {label}
-      </label>
-      <input
-        id={id}
-        type={type}
-        autoComplete={autoComplete}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        className="w-full px-3.5 py-2.5 bg-slate-50 text-sm font-normal text-slate-900 placeholder-slate-400 border border-slate-200/80 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 transition shadow-[inset_0_1px_2px_rgba(0,0,0,0.03)]"
-      />
+    <div className="fld">
+      <label htmlFor={id}>{label}</label>
+      <input id={id} className="inp" type={type} autoComplete={autoComplete} value={value} onChange={(e) => onChange(e.target.value)} />
+      {hint && <span className="hint">{hint}</span>}
     </div>
   );
 }

@@ -42,3 +42,27 @@ export function emitUserEvent(userId: number | null | undefined, event: string, 
     ...payload,
   });
 }
+
+/** Room every signed-in operator (healthworker/admin/superadmin) joins. */
+export const STAFF_ROOM = 'staff';
+
+/** Emit to all signed-in operators (Appointments page, shell). */
+export function emitStaffEvent(event: string, payload: Record<string, unknown> = {}): void {
+  if (!io) return;
+  io.to(STAFF_ROOM).emit(event, {
+    eventId: randomUUID(),
+    at: new Date().toISOString(),
+    ...payload,
+  });
+}
+
+/** Room holding the sockets opened by one login session (JWT jti). */
+export function sessionRoom(jti: string): string {
+  return `session:${jti}`;
+}
+
+/** Drops the live connections of ended sessions (SuperAdmin Sessions screen). */
+export function disconnectSessions(jtis: string[]): void {
+  if (!io) return;
+  for (const jti of jtis) io.in(sessionRoom(jti)).disconnectSockets(true);
+}

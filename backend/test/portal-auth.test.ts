@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import { createTestContext, insertActiveUser, type TestContext } from './helpers.js';
+import { createTestContext, insertActiveUser, type TestContext, loginPath } from './helpers.js';
 
 /**
  * Portal isolation (auth hardening): each Stitch portal accepts only its own
@@ -251,13 +251,11 @@ describe('portal authentication', () => {
     expect(res.body.error.code).toBe('VALIDATION');
   });
 
-  it('legacy /api/auth/login still works and derives the portal from the account role', async () => {
+  it('the retired legacy /api/auth/login signs no one in (audit H6)', async () => {
     const res = await request(ctx.app)
       .post('/api/auth/login')
       .send({ email: emails().patient, password: passwords.patient });
-    expect(res.status).toBe(200);
-    expect(res.body.portal).toBe('patient');
-    const me = await request(ctx.app).get('/api/auth/me').set('Cookie', res.headers['set-cookie'][0].split(';')[0]);
-    expect(me.body.portal).toBe('patient');
+    expect(res.status).toBe(404);
+    expect(res.headers['set-cookie']).toBeUndefined();
   });
 });

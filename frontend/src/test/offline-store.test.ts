@@ -8,7 +8,7 @@ import {
   pendingWritesFor,
   queueWrite,
   removeWrite,
-  setSessionKeyFromPassword,
+  unlockOfflineState,
   wipeOfflineState,
 } from '../lib/offline/store';
 import type { Patient } from '../lib/types';
@@ -45,7 +45,7 @@ describe('offline crypto', () => {
 
 describe('offline store', () => {
   beforeEach(async () => {
-    await setSessionKeyFromPassword('session-password-123');
+    await unlockOfflineState(1, 'session-password-123');
   });
   afterEach(async () => {
     await wipeOfflineState();

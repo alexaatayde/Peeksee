@@ -11,6 +11,7 @@ run + overlay would exceed it, no heatmap is produced and the UI hides the
 section (per the locked heatmap policy).
 """
 
+import threading
 import time
 from pathlib import Path
 
@@ -18,6 +19,8 @@ import cv2
 import numpy as np
 import onnx
 import onnxruntime as ort
+
+from ..preprocess.pipeline import encode_png_rgb
 
 _HEATMAP_CMAP = cv2.COLORMAP_JET
 
@@ -86,40 +89,73 @@ def build_truncated_model(model_path: Path) -> tuple[bytes, np.ndarray, str, str
     return truncated.SerializeToString(), weights, conv_output, input_name
 
 
-def _overlay(original_bgr: np.ndarray, heat: np.ndarray, alpha: float = 0.4) -> np.ndarray:
-    """Resizes the heatmap to the original frame and overlays it."""
+_truncated_cache: dict[str, tuple[tuple[int, int], tuple[ort.InferenceSession, np.ndarray, str, str]]] = {}
+_truncated_lock = threading.Lock()
+
+
+def get_truncated(model_path: Path) -> tuple[ort.InferenceSession, np.ndarray, str, str]:
+    """Cached (truncated session, head weights, conv output, input name) per
+    model file — built once (in memory), rebuilt when the file changes.
+    Raises GradCamUnavailable when the model has no GAP→linear head."""
+    stat = Path(model_path).stat()
+    fingerprint = (stat.st_size, stat.st_mtime_ns)
+    key = str(model_path)
+    with _truncated_lock:
+        cached = _truncated_cache.get(key)
+        if cached and cached[0] == fingerprint:
+            return cached[1]
+    model_bytes, weights, conv_output, input_name = build_truncated_model(Path(model_path))
+    # Loaded from memory: nothing is written to disk (no temp model file).
+    truncated = ort.InferenceSession(model_bytes, providers=["CPUExecutionProvider"])
+    entry = (truncated, weights, conv_output, input_name)
+    with _truncated_lock:
+        _truncated_cache[key] = (fingerprint, entry)
+    return entry
+
+
+def _overlay(original_rgb: np.ndarray, heat: np.ndarray, alpha: float = 0.4) -> np.ndarray:
+    """Resizes the heatmap to the original frame and overlays it (RGB in/out)."""
     heat_u8 = np.uint8(255 * heat)
-    colored = cv2.applyColorMap(heat_u8, _HEATMAP_CMAP)
-    colored = cv2.resize(colored, (original_bgr.shape[1], original_bgr.shape[0]))
-    return cv2.addWeighted(original_bgr, 1.0 - alpha, colored, alpha, 0)
+    colored = cv2.cvtColor(cv2.applyColorMap(heat_u8, _HEATMAP_CMAP), cv2.COLOR_BGR2RGB)
+    colored = cv2.resize(colored, (original_rgb.shape[1], original_rgb.shape[0]))
+    return cv2.addWeighted(original_rgb, 1.0 - alpha, colored, alpha, 0)
 
 
 def compute_gradcam(
-    session: "object",  # InferenceSession-like (run_raw)
+    session: "object",  # InferenceSession (prepare_input)
     tensor: np.ndarray,
-    original_bgr: np.ndarray,
+    original_rgb: np.ndarray,
     model_path: Path,
     predicted_class_idx: int,
     budget_ms: float,
+    sign: float = 1.0,
 ) -> dict | None:
     """Returns {b64, mime, width, height} when Grad-CAM fits the budget,
-    else None (the UI hides the heatmap section)."""
+    else None (the UI hides the heatmap section). `sign` = -1 explains the
+    negative class of a single-output (sigmoid) head."""
     started = time.perf_counter()
     try:
-        model_bytes, weights, conv_output, input_name = build_truncated_model(model_path)
-    except GradCamUnavailable:
+        truncated, weights, conv_output, input_name = get_truncated(model_path)
+    except (GradCamUnavailable, OSError):
         return None
 
-    # Loaded from memory: nothing is written to disk (no temp model file).
-    truncated = ort.InferenceSession(model_bytes, providers=["CPUExecutionProvider"])
-    activations = truncated.run([conv_output], {input_name: tensor})[0]  # (1, C, h, w)
+    feed = session.prepare_input(tensor) if hasattr(session, "prepare_input") else tensor
+    activations = np.asarray(truncated.run([conv_output], {input_name: feed})[0], dtype=np.float32)
 
     spent = (time.perf_counter() - started) * 1000.0
     if spent >= budget_ms:
         return None  # over budget — omit (policy)
 
-    acts = np.asarray(activations, dtype=np.float32)[0]  # (C, h, w)
-    class_weights = weights[predicted_class_idx]  # (C,)
+    if activations.ndim != 4 or predicted_class_idx >= weights.shape[0]:
+        return None
+    channels = weights.shape[1]
+    if activations.shape[1] == channels:
+        acts = activations[0]  # (C, h, w)
+    elif activations.shape[3] == channels:
+        acts = np.transpose(activations[0], (2, 0, 1))  # NHWC feature maps
+    else:
+        return None
+    class_weights = weights[predicted_class_idx] * sign  # (C,)
     heat = np.tensordot(class_weights, acts, axes=(0, 0))  # (h, w)
     heat = np.maximum(heat, 0)
     if float(heat.max()) <= 1e-9:
@@ -127,15 +163,12 @@ def compute_gradcam(
     heat = heat / heat.max()
     heat = cv2.resize(heat, (224, 224))
 
-    overlay = _overlay(original_bgr, heat)
-    ok, encoded = cv2.imencode(".png", overlay)
-    if not ok:
-        return None
+    overlay = _overlay(original_rgb, heat)
     import base64
 
     return {
-        "b64": base64.b64encode(encoded.tobytes()).decode("ascii"),
+        "b64": base64.b64encode(encode_png_rgb(overlay)).decode("ascii"),
         "mime": "image/png",
-        "width": int(original_bgr.shape[1]),
-        "height": int(original_bgr.shape[0]),
+        "width": int(original_rgb.shape[1]),
+        "height": int(original_rgb.shape[0]),
     }

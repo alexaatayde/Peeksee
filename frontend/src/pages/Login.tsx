@@ -101,9 +101,9 @@ export function Login() {
   const portalMismatch = status === 'signedIn' && sessionPortal !== null && sessionPortal !== role;
   useEffect(() => {
     if (status === 'signedIn' && sessionPortal === role) {
-      navigate(portalHome(sessionPortal, patientId), { replace: true });
+      navigate(portalHome(sessionPortal, patientId, user?.role), { replace: true });
     }
-  }, [status, sessionPortal, role, patientId, navigate]);
+  }, [status, sessionPortal, role, patientId, navigate, user?.role]);
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
@@ -125,7 +125,7 @@ export function Login() {
     try {
       await login(email, password, role);
       const state = useAuth.getState();
-      navigate(portalHome(state.portal ?? role, state.patientId));
+      navigate(portalHome(state.portal ?? role, state.patientId, state.user?.role));
     } catch (err) {
       // Show the SERVER's message verbatim (Stitch error style below). The
       // code drives the extra unverified-email resend affordance.
@@ -249,7 +249,7 @@ export function Login() {
             <div className="flex items-center justify-between text-xs pt-0.5">
               <span />
               <Link
-                to="/forgot-password"
+                to={role === 'patient' ? '/forgot-password/patient' : '/forgot-password'}
                 className="text-xs font-medium text-sky-700 hover:text-sky-800 hover:underline transition-colors"
               >
                 Forgot password?

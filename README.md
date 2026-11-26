@@ -24,7 +24,7 @@ diagnosis** — results must be reviewed by an ophthalmologist.
 - **Camera**: libcamera-vid MJPEG preview (15 fps) and libcamera-still
   captures (3280×2464), triple-shot temporal averaging.
 - **PDF/print**: PDFKit reports (Provider Medical Chart + Patient
-  Information Sheet with pairing QR), CUPS printing via `lp`.
+  Information Sheet), CUPS printing via `lp`.
 - **Tests**: Vitest + Supertest (backend), Vitest (frontend), pytest
   (sidecar), Playwright (workflows, viewports, axe-core, offline sync).
 
@@ -78,7 +78,7 @@ See `.env.example` for the full annotated list. The important ones:
 | `DB_KEY` | SQLCipher key (required, ≥16 chars) |
 | `JWT_SECRET` | session signing secret (required, ≥16 chars) |
 | `SUPERADMIN_EMAIL` / `SUPERADMIN_PASSWORD` | seeded SuperAdmin bootstrap |
-| `HARDWARE_MODE` | `mock` \| `raspberrypi` |
+| `HARDWARE_MODE` | `mock` \| `raspberrypi` (IMX219 + LEDs; needs `GPIO_MODE=raspberrypi`) \| `pi-camera-only` (real IMX219 without the illumination hardware; needs `GPIO_MODE=mock`, never drives GPIO, every capture is "Development / Not for clinical use" and can't be released) |
 | `INFERENCE_MODE` | `mock` \| `onnx` |
 | `PRINTER_MODE` | `mock` \| `cups` |
 | `GPIO_MODE` | `mock` \| `raspberrypi` |

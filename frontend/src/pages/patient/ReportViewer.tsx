@@ -32,13 +32,30 @@ const SCREENING_TYPE = 'Cataract Eye Fundus Screening';
  *  not in the API yet, so the "[Referred Facility]" part is left out. */
 function RemarksText({ report }: { report: Report }) {
   const referral = report.aiResult === 'referral_needed';
+  // Same labels as the PDF; no current AI result → no result is shown.
+  const label =
+    report.aiResult === 'referral_needed'
+      ? 'Referral Needed'
+      : report.aiResult === 'inconclusive'
+        ? 'Inconclusive'
+        : report.aiResult === 'normal'
+          ? 'Normal'
+          : null;
   return (
     <p className="m-0 text-sm leading-[1.65] text-pk-text2">
       Screening completed following standard protocol. Fundus image(s) captured and processed by the AI-assisted
       screening system.
       <br />
-      AI Result: <strong className="text-pk-ink font-semibold">{referral ? 'Referral Needed' : 'Normal'}</strong>
+      {label ? (
+        <>
+          AI Result: <strong className="text-pk-ink font-semibold">{label}</strong>
+        </>
+      ) : (
+        'No AI result is available for this screening.'
+      )}
       {referral && ' — further evaluation recommended.'}
+      {report.aiResult === 'inconclusive' &&
+        ' — the images were insufficient for a reliable assessment; a repeat screening is recommended.'}
       {referral && (
         <>
           <br />

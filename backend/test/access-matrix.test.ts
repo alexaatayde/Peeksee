@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import { createTestContext, fetchStream, insertActiveUser, loginCookie, type TestContext } from './helpers.js';
+import { createTestContext, fetchStream, insertActiveUser, loginCookie, type TestContext, loginPath } from './helpers.js';
 
 /**
  * Exit criterion: unauthorized API calls return 401 or 403 — verified per role
@@ -42,7 +42,7 @@ describe('access matrix', () => {
     const agent = request.agent(ctx.app);
     if (role && role !== 'anonymous') {
       const res = await agent
-        .post('/api/auth/login')
+        .post(loginPath(emails()[role]))
         .send({ email: emails()[role], password: passwords[role] });
       expect(res.status).toBe(200);
     }

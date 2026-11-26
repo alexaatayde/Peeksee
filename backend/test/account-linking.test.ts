@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import { createTestContext, insertActiveUser, type TestContext } from './helpers.js';
+import { createTestContext, insertActiveUser, type TestContext, loginPath } from './helpers.js';
 import { resetLinkCodeThrottle } from '../src/services/linkCodes.js';
 
 /**
@@ -57,7 +57,7 @@ beforeEach(async () => {
   ctx = await createTestContext();
   hwId = await insertActiveUser(ctx.db, 'healthworker', 'hw@test.local');
   hw = request.agent(ctx.app);
-  await hw.post('/api/auth/login').send({ email: 'hw@test.local', password: 'password-123' });
+  await hw.post(loginPath('hw@test.local')).send({ email: 'hw@test.local', password: 'password-123' });
 });
 afterEach(() => ctx.cleanup());
 
@@ -164,7 +164,7 @@ describe('link codes', () => {
     expect((await hw.post(`/api/patients/${pt.recordId}/link-account`).send({ code })).status).toBe(200);
     const again = await hw.post(`/api/patients/${pt.recordId}/link-account`).send({ code });
     expect(again.status).toBe(400);
-    expect(again.body.error.code).toBe('LINK_CODE_INVALID');
+    expect(again.body.error.code).toBe('LINK_CODE_USED');
   });
 
   it('expires', async () => {
@@ -173,7 +173,7 @@ describe('link codes', () => {
     ctx.db.prepare(`UPDATE link_codes SET expires_at = ?`).run(new Date(Date.now() - 1000).toISOString());
     const res = await hw.post(`/api/patients/${pt.recordId}/link-account`).send({ code });
     expect(res.status).toBe(400);
-    expect(res.body.error.code).toBe('LINK_CODE_INVALID');
+    expect(res.body.error.code).toBe('LINK_CODE_EXPIRED');
   });
 
   it('a new code replaces the previous one', async () => {
@@ -246,5 +246,87 @@ describe('email reassignment (staff, after an ID check)', () => {
     expect((await hw.post(`/api/patients/${pt.recordId}/reassign-email`).send({ email: 'two@test.local' })).status).toBe(409);
     const walkIn = (await hw.post('/api/patients').send({ fullName: 'No Account', dob: '1950-01-01', gender: 'male' })).body.patient;
     expect((await hw.post(`/api/patients/${walkIn.id}/reassign-email`).send({ email: 'z@test.local' })).status).toBe(409);
+  });
+});
+
+describe('account linking UI contract (audit H1)', () => {
+  it('the patient record shows the link state the portal uses (verified_at), before and after linking', async () => {
+    const pt = await registeredPatient('ui.state@test.local');
+    expect((await pt.agent.get('/api/patients/me')).body.patient.verified_at).toBeNull();
+    await hw.post(`/api/patients/${pt.recordId}/link-account`).send({ code: await linkCode(pt.agent) });
+    const me = (await pt.agent.get('/api/patients/me')).body.patient;
+    expect(me.verified_at).toBeTruthy();
+    expect(me.id).toBe(pt.recordId);
+  });
+
+  it('a linked account is never moved or re-linked silently', async () => {
+    const pt = await registeredPatient('linked.once@test.local');
+    await hw.post(`/api/patients/${pt.recordId}/link-account`).send({ code: await linkCode(pt.agent) });
+
+    // Same record again: refused, and the code is not used up.
+    const code = await linkCode(pt.agent);
+    const again = await hw.post(`/api/patients/${pt.recordId}/link-account`).send({ code });
+    expect(again.status).toBe(409);
+    expect(again.body.error.code).toBe('ALREADY_LINKED');
+
+    // Another (empty walk-in) record: refused — the linked record is not retired.
+    const walkIn = (await hw.post('/api/patients').send({ fullName: 'Walk In Two', dob: '1958-08-08', gender: 'female' })).body.patient;
+    const moved = await hw.post(`/api/patients/${walkIn.id}/link-account`).send({ code });
+    expect(moved.status).toBe(409);
+    expect(moved.body.error.code).toBe('ALREADY_LINKED');
+    const original = ctx.db.prepare(`SELECT deleted_at, user_id FROM patients WHERE uuid = ?`).get(pt.recordId) as {
+      deleted_at: string | null;
+      user_id: number | null;
+    };
+    expect(original).toEqual({ deleted_at: null, user_id: pt.userId });
+    expect((ctx.db.prepare(`SELECT used_at FROM link_codes`).get() as { used_at: string | null }).used_at).toBeNull();
+    expect(audit('patient.account_linked')).toHaveLength(1);
+  });
+
+  it('released reports become visible only after linking; unreleased stay hidden; other records stay off-limits', async () => {
+    const pt = await registeredPatient('visibility@test.local');
+    const released = await releasedScreening(pt.recordId);
+    // An unreleased (pending review) screening on the same record.
+    const pending = (await hw.post('/api/screenings').send({ patientId: pt.recordId, laterality: 'od' })).body.screening.id as number;
+    await hw.post(`/api/screenings/${pending}/capture`).send({ eye: 'od' });
+    await hw.post(`/api/screenings/${pending}/analyze`).send({ eye: 'od' });
+    await hw.post(`/api/screenings/${pending}/finish`);
+    await hw.post(`/api/screenings/${released}/reports/provider_chart/generate`);
+    const other = (await hw.post('/api/patients').send({ fullName: 'Someone Else', dob: '1970-01-01', gender: 'male' })).body.patient;
+    const otherScreening = await releasedScreening(other.id);
+
+    const reportUrl = `/api/screenings/${released}/reports/provider_chart/pdf`;
+    expect((await pt.agent.get(reportUrl)).status).toBe(403);
+
+    await hw.post(`/api/patients/${pt.recordId}/link-account`).send({ code: await linkCode(pt.agent) });
+
+    expect((await pt.agent.get(`/api/screenings/${released}/reports`)).status).toBe(200);
+    expect((await pt.agent.get(reportUrl)).status).toBe(200);
+    const stillPending = await pt.agent.get(`/api/screenings/${pending}`);
+    expect(stillPending.status).toBe(403);
+    expect(stillPending.body.error.code).toBe('RESULTS_NOT_RELEASED');
+    // Changing identifiers never reaches another patient's data.
+    expect((await pt.agent.get(`/api/patients/${other.id}`)).status).toBe(403);
+    expect((await pt.agent.get(`/api/screenings/${otherScreening}`)).status).toBe(403);
+  });
+
+  it('only staff may link; the patient cannot link their own code', async () => {
+    const pt = await registeredPatient('nolink@test.local');
+    const code = await linkCode(pt.agent);
+    expect((await pt.agent.post(`/api/patients/${pt.recordId}/link-account`).send({ code })).status).toBe(403);
+    expect((await request(ctx.app).post(`/api/patients/${pt.recordId}/link-account`).send({ code })).status).toBe(401);
+    expect((await hw.get(`/api/patients/${pt.recordId}`)).body.account.linked).toBe(false);
+  });
+
+  it('every refusal reason counts toward the per-staff limit', async () => {
+    const pt = await registeredPatient('limit2@test.local');
+    const used = await linkCode(pt.agent);
+    ctx.db.prepare(`UPDATE link_codes SET expires_at = ?`).run(new Date(Date.now() - 1000).toISOString());
+    for (let i = 0; i < 10; i++) {
+      const res = await hw.post(`/api/patients/${pt.recordId}/link-account`).send({ code: used });
+      expect(res.body.error.code).toBe('LINK_CODE_EXPIRED');
+    }
+    const blocked = await hw.post(`/api/patients/${pt.recordId}/link-account`).send({ code: await linkCode(pt.agent) });
+    expect(blocked.status).toBe(429);
   });
 });

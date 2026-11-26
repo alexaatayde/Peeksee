@@ -56,7 +56,7 @@ describe('eye laterality (OD = right, OS = left)', () => {
       fireEvent.click(await screen.findByRole('button', { name: new RegExp(label) }));
       fireEvent.click(screen.getByRole('button', { name: /Start Session/ }));
       await waitFor(() => expect(screen.getByText('session page')).toBeTruthy());
-      expect(posts.at(-1)).toEqual({ patientId: PID, laterality: code });
+      expect(posts.at(-1)).toEqual({ patientId: PID, laterality: code, requestId: expect.any(String) }); // + B3 idempotency key
       view.unmount();
     }
   });

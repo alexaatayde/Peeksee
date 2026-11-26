@@ -3,8 +3,44 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3-multiple-ciphers';
-import { openDatabase } from '../src/db/index.js';
+import { execFileSync } from 'node:child_process';
+import { migrate, openDatabase } from '../src/db/index.js';
 import { makeTestConfig } from './helpers.js';
+
+const hasSqlcipherCli = (() => {
+  try {
+    execFileSync('sqlcipher', ['-version'], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+})();
+
+/** True if the file opens with the sqlcipher codec at this legacy level. */
+function openRaw(dbPath: string, key: string, legacy: number): boolean {
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    db.pragma('cipher = sqlcipher');
+    db.pragma(`legacy = ${legacy}`);
+    db.pragma(`key = '${key}'`);
+    db.prepare('SELECT count(*) FROM sqlite_master').get();
+    return true;
+  } catch {
+    return false;
+  } finally {
+    db.close();
+  }
+}
+
+/** Runs migrations on an old-format (legacy = 0) file without converting it. */
+function openRawMigrate(config: { DB_PATH: string; DB_KEY: string }): void {
+  const db = new Database(config.DB_PATH);
+  db.pragma('cipher = sqlcipher');
+  db.pragma('legacy = 0');
+  db.pragma(`key = '${config.DB_KEY}'`);
+  migrate(db);
+  db.close();
+}
 
 describe('SQLCipher database', () => {
   it('applies migrations idempotently and stores data encrypted', () => {
@@ -34,6 +70,19 @@ describe('SQLCipher database', () => {
       '010_patient_uuid_display_id.sql',
       '011_consents.sql',
       '012_link_codes.sql',
+      '013_capture_source.sql',
+      '014_appointments.sql',
+      '015_password_reset.sql',
+      '016_session_devices.sql',
+      '017_facility_details.sql',
+      '018_consent_notices.sql',
+      '019_ai_result_capture_group.sql',
+      '020_consent_request_id.sql',
+      '021_pending_email.sql',
+      '022_patient_version.sql',
+      '023_screening_appointment.sql',
+      '024_one_active_screening.sql',
+      '025_camera_only_capture_source.sql',
     ]);
     const user = db2.prepare(`SELECT email FROM users WHERE email = 'enc@test.local'`).get() as { email: string };
     expect(user.email).toBe('enc@test.local');
@@ -70,6 +119,69 @@ describe('SQLCipher database', () => {
       'test.action',
     );
     db.close();
+    fs.rmSync(path.dirname(config.DB_PATH), { recursive: true, force: true });
+  });
+
+  it('writes standard SQLCipher 4 files (not the SQLite3MC-only variant)', () => {
+    const config = makeTestConfig();
+    openDatabase(config).close();
+
+    expect(openRaw(config.DB_PATH, config.DB_KEY, 4)).toBe(true);
+    expect(openRaw(config.DB_PATH, config.DB_KEY, 0)).toBe(false);
+    fs.rmSync(path.dirname(config.DB_PATH), { recursive: true, force: true });
+  });
+
+  it.skipIf(!hasSqlcipherCli)('is readable by the official sqlcipher CLI', () => {
+    const config = makeTestConfig();
+    openDatabase(config).close();
+
+    const out = execFileSync('sqlcipher', ['-readonly', config.DB_PATH], {
+      input: `PRAGMA key = '${config.DB_KEY}';\nSELECT count(*) FROM schema_migrations;\n`,
+      encoding: 'utf8',
+    });
+    expect(out).toMatch(/^\d+$/m);
+    fs.rmSync(path.dirname(config.DB_PATH), { recursive: true, force: true });
+  });
+
+  it('converts an old-format database once, keeping data and an encrypted backup', () => {
+    const config = makeTestConfig();
+    const old = new Database(config.DB_PATH);
+    old.pragma('cipher = sqlcipher');
+    old.pragma('legacy = 0');
+    old.pragma(`key = '${config.DB_KEY}'`);
+    old.exec(`CREATE TABLE keepme (v TEXT); INSERT INTO keepme VALUES ('still here');`);
+    old.close();
+
+    const db = openDatabase(config);
+    expect((db.prepare('SELECT v FROM keepme').get() as { v: string }).v).toBe('still here');
+    db.close();
+
+    expect(openRaw(config.DB_PATH, config.DB_KEY, 4)).toBe(true);
+    const dir = path.dirname(config.DB_PATH);
+    const backups = fs.readdirSync(dir).filter((f) => f.includes('.pre-sqlcipher4-'));
+    expect(backups).toHaveLength(1);
+    // The backup is the untouched original: still old format, still encrypted.
+    expect(openRaw(path.join(dir, backups[0]), config.DB_KEY, 0)).toBe(true);
+
+    // Second open: already converted, no new backup.
+    openDatabase(config).close();
+    expect(fs.readdirSync(dir).filter((f) => f.includes('.pre-sqlcipher4-'))).toHaveLength(1);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('read-only open of an old-format database reads it without converting', () => {
+    const config = makeTestConfig();
+    const writable = new Database(config.DB_PATH);
+    writable.pragma('cipher = sqlcipher');
+    writable.pragma('legacy = 0');
+    writable.pragma(`key = '${config.DB_KEY}'`);
+    writable.close();
+    openRawMigrate(config); // give it the schema so read-only migrate() is a no-op
+
+    const db = openDatabase(config, { readonly: true });
+    db.prepare('SELECT count(*) FROM schema_migrations').get();
+    db.close();
+    expect(openRaw(config.DB_PATH, config.DB_KEY, 0)).toBe(true);
     fs.rmSync(path.dirname(config.DB_PATH), { recursive: true, force: true });
   });
 

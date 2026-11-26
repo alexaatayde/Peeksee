@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import { createTestContext, insertActiveUser, type TestContext } from './helpers.js';
+import { createTestContext, insertActiveUser, type TestContext, loginPath } from './helpers.js';
 
 describe('auth', () => {
   let ctx: TestContext;
@@ -12,7 +12,7 @@ describe('auth', () => {
   describe('login', () => {
     it('logs in the seeded SuperAdmin', async () => {
       const res = await request(ctx.app)
-        .post('/api/auth/login')
+        .post(loginPath(ctx.config.SUPERADMIN_EMAIL))
         .send({ email: ctx.config.SUPERADMIN_EMAIL, password: ctx.config.SUPERADMIN_PASSWORD });
       expect(res.status).toBe(200);
       expect(res.body.user.role).toBe('superadmin');
@@ -23,7 +23,7 @@ describe('auth', () => {
 
     it('rejects a wrong password with 401 and no cookie', async () => {
       const res = await request(ctx.app)
-        .post('/api/auth/login')
+        .post(loginPath(ctx.config.SUPERADMIN_EMAIL))
         .send({ email: ctx.config.SUPERADMIN_EMAIL, password: 'wrong-password' });
       expect(res.status).toBe(401);
       expect(res.body.error.code).toBe('INVALID_CREDENTIALS');
@@ -39,7 +39,7 @@ describe('auth', () => {
       });
       expect(reg.status).toBe(201);
       const res = await request(ctx.app)
-        .post('/api/auth/login')
+        .post(loginPath('hw.pending@test.local'))
         .send({ email: 'hw.pending@test.local', password: 'password-123' });
       expect(res.status).toBe(403);
       expect(res.body.error.code).toBe('PENDING_APPROVAL');
@@ -49,14 +49,14 @@ describe('auth', () => {
       const id = await insertActiveUser(ctx.db, 'healthworker', 'hw.disabled@test.local');
       ctx.db.prepare(`UPDATE users SET status = 'disabled' WHERE id = ?`).run(id);
       const res = await request(ctx.app)
-        .post('/api/auth/login')
+        .post(loginPath('hw.disabled@test.local'))
         .send({ email: 'hw.disabled@test.local', password: 'password-123' });
       expect(res.status).toBe(403);
       expect(res.body.error.code).toBe('ACCOUNT_DISABLED');
     });
 
     it('rejects malformed input with VALIDATION', async () => {
-      const res = await request(ctx.app).post('/api/auth/login').send({ email: 'not-an-email' });
+      const res = await request(ctx.app).post(loginPath('not-an-email')).send({ email: 'not-an-email' });
       expect(res.status).toBe(400);
       expect(res.body.error.code).toBe('VALIDATION');
     });
@@ -104,7 +104,7 @@ describe('auth', () => {
       });
       expect(res.status).toBe(201);
       const login = await request(ctx.app)
-        .post('/api/auth/login')
+        .post(loginPath('admin.request@test.local'))
         .send({ email: 'admin.request@test.local', password: 'password-123' });
       expect(login.status).toBe(403);
       expect(login.body.error.code).toBe('PENDING_APPROVAL');
@@ -181,7 +181,7 @@ describe('auth', () => {
     it('logs out and invalidates the session', async () => {
       const agent = request.agent(ctx.app);
       await agent
-        .post('/api/auth/login')
+        .post(loginPath(ctx.config.SUPERADMIN_EMAIL))
         .send({ email: ctx.config.SUPERADMIN_EMAIL, password: ctx.config.SUPERADMIN_PASSWORD });
       expect((await agent.get('/api/auth/me')).status).toBe(200);
       const logout = await agent.post('/api/auth/logout');
@@ -192,11 +192,11 @@ describe('auth', () => {
     it('audits login, logout, and register', async () => {
       const agent = request.agent(ctx.app);
       await agent
-        .post('/api/auth/login')
+        .post(loginPath(ctx.config.SUPERADMIN_EMAIL))
         .send({ email: ctx.config.SUPERADMIN_EMAIL, password: ctx.config.SUPERADMIN_PASSWORD });
       await agent.post('/api/auth/logout');
       await request(ctx.app)
-        .post('/api/auth/login')
+        .post(loginPath(ctx.config.SUPERADMIN_EMAIL))
         .send({ email: ctx.config.SUPERADMIN_EMAIL, password: 'nope' });
       await request(ctx.app).post('/api/auth/register').send({
         role: 'patient',

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import { createTestContext, type TestContext } from './helpers.js';
+import { createTestContext, type TestContext, loginPath } from './helpers.js';
 
 /** Security pass (Increment 4): security headers, CSP, CSRF same-origin guard. */
 
@@ -20,7 +20,7 @@ describe('security headers and CSRF', () => {
 
   it('rejects cross-origin mutating requests (CSRF guard)', async () => {
     const res = await request(ctx.app)
-      .post('/api/auth/login')
+      .post(loginPath('a@b.c'))
       .set('Origin', 'https://evil.example')
       .send({ email: 'a@b.c', password: 'whatever-123' });
     expect(res.status).toBe(403);
@@ -29,7 +29,7 @@ describe('security headers and CSRF', () => {
 
   it('accepts same-origin and origin-less mutating requests', async () => {
     const same = await request(ctx.app)
-      .post('/api/auth/login')
+      .post(loginPath(ctx.config.SUPERADMIN_EMAIL))
       .set('Origin', `http://127.0.0.1:${ctx.port}`)
       .set('Host', `127.0.0.1:${ctx.port}`)
       .send({ email: ctx.config.SUPERADMIN_EMAIL, password: ctx.config.SUPERADMIN_PASSWORD });
