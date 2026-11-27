@@ -53,7 +53,9 @@ describe('route guards', () => {
         <App />
       </MemoryRouter>,
     );
-    expect(await screen.findByText('Camera Preview')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Recent screenings' })).toBeInTheDocument();
+    // The camera preview lives only in the Screening Session.
+    expect(screen.queryByText('Camera Preview')).toBeNull();
     expect(screen.getByText('Patient Reports')).toBeInTheDocument();
   });
 

@@ -44,8 +44,8 @@ portal for the account type.
 - **Preview** opens the PDF; **Download** saves it; **Regenerate** re-renders
   a new version from the latest data; **Print** sends it to CUPS. The
   printer panel shows queue status and failures.
-- The Patient Information Sheet contains the pairing QR for the patient's
-  phone (works over the device's Wi-Fi/hotspot).
+- The Patient Information Sheet is a plain-language summary for the patient
+  (result per eye, what to do next, disclaimer). It has no QR code.
 
 ## Activity Logs
 

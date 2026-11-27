@@ -44,9 +44,9 @@ export function useHeaderPopover(pathname?: string) {
 
 /** Round icon trigger shared by the header utility controls. */
 export function headerIconButtonClass(open: boolean) {
-  return `relative w-9 h-9 md:w-11 md:h-11 rounded-full border flex items-center justify-center transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[#185699]/50 ${
+  return `relative w-9 h-9 md:w-11 md:h-11 rounded-full border flex items-center justify-center transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[#123A6B]/50 ${
     open
-      ? 'text-[#185699] bg-sky-50 border-[#185699]/30'
+      ? 'text-[#123A6B] bg-pk-fill border-[#123A6B]/30'
       : 'text-slate-500 border-slate-200/60 hover:text-slate-800 hover:bg-slate-100'
   }`;
 }
@@ -103,7 +103,7 @@ export function HeaderPanel({
           type="button"
           aria-label={closeLabel}
           onClick={onClose}
-          className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#185699]/50"
+          className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#123A6B]/50"
         >
           <IconClose />
         </button>

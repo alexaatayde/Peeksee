@@ -13,7 +13,7 @@ const SENT_MESSAGE = 'Verification email sent. Please check your email to verify
 const UNVERIFIED_MESSAGE = 'Please verify your email address before accessing your account.';
 
 async function fetchLatestToken(request: APIRequestContext, email: string): Promise<string> {
-  await request.post('/api/auth/login', { data: SUPERADMIN });
+  await request.post('/api/auth/admin/login', { data: SUPERADMIN });
   const res = await request.get(`/api/emails/outbox?email=${encodeURIComponent(email)}`);
   expect(res.status()).toBe(200);
   const messages = ((await res.json()) as { messages: { body: string }[] }).messages;

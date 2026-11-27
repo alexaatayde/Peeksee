@@ -22,7 +22,17 @@ describe('patient email verification UI', () => {
       'fetch',
       vi.fn((input: RequestInfo | URL) => {
         const url = String(input);
-        if (url.endsWith('/api/auth/patient/signup')) return Promise.resolve(json({ userId: 9, status: 'pending', portal: 'patient' }, 201));
+        if (url.endsWith('/api/auth/patient/signup')) return Promise.resolve(
+            json(
+              {
+                userId: 9,
+                status: 'pending',
+                portal: 'patient',
+                email: { delivery: 'sent', message: 'Verification email sent. Please check your email to verify your PeekSee account.' },
+              },
+              201,
+            ),
+          );
         return Promise.resolve(json({}, 404));
       }),
     );

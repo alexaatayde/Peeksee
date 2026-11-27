@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import { attachSocket } from '../src/socket.js';
 import { emitPatientUpdated } from '../src/socket/patientEvents.js';
-import { createTestContext, insertActiveUser, loginCookie, type TestContext } from './helpers.js';
+import { createTestContext, insertActiveUser, loginCookie, type TestContext, loginPath } from './helpers.js';
 
 /**
  * Socket.IO (Increment 3): cookie auth, room authorization, event IDs,
@@ -32,11 +32,10 @@ async function setup() {
   await insertActiveUser(ctx.db, 'healthworker', 'hw@test.local');
   attachSocket(ctx.server, ctx.db, ctx.config);
   const admin = request.agent(ctx.app);
-  await admin.post('/api/auth/login').send({ email: 'admin@test.local', password: 'password-123' });
+  await admin.post(loginPath('admin@test.local')).send({ email: 'admin@test.local', password: 'password-123' });
   const created = await admin.post('/api/patients').send({ fullName: 'Socket Patient', dob: '1960-01-01', gender: 'female' });
-  await admin.post(`/api/patients/${created.body.patient.id}/verify`);
   const hw = request.agent(ctx.app);
-  await hw.post('/api/auth/login').send({ email: 'hw@test.local', password: 'password-123' });
+  await hw.post(loginPath('hw@test.local')).send({ email: 'hw@test.local', password: 'password-123' });
   const session = await hw.post('/api/screenings').send({ patientId: created.body.patient.id, laterality: 'od' });
   return {
     ctx,
@@ -66,13 +65,19 @@ describe('socket.io rooms and authorization', () => {
     expect(await join(hwSocket, state.screeningId)).toMatchObject({ ok: true, screeningId: state.screeningId });
     hwSocket.close();
 
-    // A patient linked to this screening may join.
+    // A patient linked to this screening may join once its results are released.
     await insertActiveUser(ctx.db, 'patient', 'pt@test.local');
     ctx.db
-      .prepare(`UPDATE patients SET user_id = (SELECT id FROM users WHERE email = 'pt@test.local') WHERE id = ?`)
+      .prepare(`UPDATE patients SET user_id = (SELECT id FROM users WHERE email = 'pt@test.local'), verified_at = datetime('now') WHERE uuid = ?`)
       .run(patient.id);
     const ptCookie = await loginCookie(ctx.app, 'pt@test.local', 'password-123');
     const ptSocket = await connect(ctx.port, ptCookie);
+    expect(await join(ptSocket, state.screeningId)).toMatchObject({ ok: false, reason: 'not_released' });
+    // Release needs a current AI result for the screened eye (audit CR2).
+    await state.hw.post(`/api/screenings/${state.screeningId}/capture`).send({ eye: 'od' });
+    await state.hw.post(`/api/screenings/${state.screeningId}/analyze`).send({ eye: 'od' });
+    await state.hw.post(`/api/screenings/${state.screeningId}/finish`);
+    await state.hw.post(`/api/screenings/${state.screeningId}/release`);
     expect(await join(ptSocket, state.screeningId)).toMatchObject({ ok: true });
     ptSocket.close();
 
@@ -120,7 +125,7 @@ describe('socket.io rooms and authorization', () => {
       socket.on('screening:completed', resolve),
     );
     await hw.post(`/api/screenings/${state.screeningId}/finish`);
-    expect((await completed).status).toBe('completed');
+    expect((await completed).status).toBe('pending_review');
     socket.close();
   });
 
@@ -135,11 +140,11 @@ describe('socket.io rooms and authorization', () => {
     socket.close();
   });
 
-  it('patient:updated is emitted to the patient user room and the screening room', async () => {
+  it('patient:updated reaches the patient through their user room', async () => {
     const { ctx, admin, patient } = state;
     await insertActiveUser(ctx.db, 'patient', 'pt3@test.local');
     ctx.db
-      .prepare(`UPDATE patients SET user_id = (SELECT id FROM users WHERE email = 'pt3@test.local') WHERE id = ?`)
+      .prepare(`UPDATE patients SET user_id = (SELECT id FROM users WHERE email = 'pt3@test.local'), verified_at = datetime('now') WHERE uuid = ?`)
       .run(patient.id);
 
     const ptCookie = await loginCookie(ctx.app, 'pt3@test.local', 'password-123');
@@ -150,13 +155,12 @@ describe('socket.io rooms and authorization', () => {
 
     await admin.patch(`/api/patients/${patient.id}`).send({ fullName: 'Socket Patient Updated' });
 
-    // The patient socket sits in both the user room and the screening room —
-    // the fan-out delivers two copies with distinct eventIds (client dedupes).
+    // The screening is not released, so the patient is refused its room and
+    // gets the update once, through their personal user room.
     await new Promise<void>((resolve) => setTimeout(resolve, 300));
     const events = seen as { patientId: number; eventId: string }[];
-    expect(events.length).toBe(2);
-    expect(events.every((e) => e.patientId === patient.id)).toBe(true);
-    expect(events[0].eventId).not.toBe(events[1].eventId);
+    expect(events.length).toBe(1);
+    expect(events[0].patientId).toBe(patient.id);
 
     void emitPatientUpdated; // referenced to keep the import exercised
     ptSocket.close();

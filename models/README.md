@@ -1,4 +1,7 @@
 # Model artifacts
 
-Place the EfficientNet INT8 ONNX model here (gitignored, `*.onnx`).
-Used by the sidecar in `INFERENCE_MODE=onnx` (Phase 2).
+The sidecar does **not** read this folder. Put the trained EfficientNet-B0
+INT8 ONNX model at `sidecar/models/efficientnet/model_int8.onnx` (the sidecar
+default; on the Pi `/opt/peeksee/sidecar/models/efficientnet/model_int8.onnx`),
+or point `MODEL_PATH` at it. Used in `INFERENCE_MODE=onnx`. The model contract
+(input layout, outputs, metadata) is in `sidecar/README.md`.

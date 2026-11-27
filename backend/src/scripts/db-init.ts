@@ -1,4 +1,4 @@
-import 'dotenv/config';
+import '../loadEnv.js';
 import { loadConfig } from '../config.js';
 import { openDatabase } from '../db/index.js';
 

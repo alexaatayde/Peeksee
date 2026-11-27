@@ -90,7 +90,10 @@ Increment 3 notes:
 - **Guided wizard**: one continuous flow per eye — confirm Patient ID (ScreeningNew) →
   preparation → IR alignment → triple-shot capture (live 1/3·2/3·3/3 progress over
   Socket.IO) → processing (preprocessing/inference stages) → per-eye result. Back/cancel
-  handled safely; "Screen other eye" starts a sibling screening. The results page (same
+  handled safely. Both eyes are screened in ONE session (audit B1): the result step's
+  "Screen <Eye> (OD/OS)" button (or the eye tabs above the wizard) switches to the other
+  eye in the same screening — no new screening is created — and "Finish Screening" ends
+  the session (it asks first only if a captured eye has no AI result). The results page (same
   route, once finished) shows patient info, date/time, eye, classification badge,
   confidence, original + processed images, Grad-CAM (hidden when absent), model info,
   referral recommendation, the screening-versus-diagnosis disclaimer with the
@@ -98,10 +101,11 @@ Increment 3 notes:
 - **Reports**: `reports` table + PDFKit generators for the Provider Medical Chart (Stitch
   §4.5 layout: header band, patient block, LEFT/RIGHT EYE columns with fundus photo,
   Grad-CAM, findings I–V, interpretation, badge, confidence, physician block) and the
-  Patient Information Sheet (plain-language summary + pairing QR). Both carry the patient
+  Patient Information Sheet (plain-language summary; no QR, audit M5). Both carry the patient
   ID and the report reference number and the disclaimer. Preview (inline), download
-  (attachment), regenerate (versioned), print. The other-eye column is filled from a
-  sibling-eye screening when one exists.
+  (attachment), regenerate (versioned), print. A report shows only the eyes captured
+  and analyzed in its own screening; an eye that session did not screen reads "not
+  screened in this session" (it is never filled from another screening of the patient).
 - **Printing**: `printerService` (mock | cups `lp`/`lpstat`, injected exec in tests) with
   a `print_jobs` queue surfaced at `GET /api/print/queue`; failure states visible in the UI.
 - **Socket.IO**: rooms `user:{id}` and `screening:{id}`; events `screening:started`,
@@ -150,9 +154,10 @@ mapping in two places, per the "continue with what the code uses" instruction):
   `requirePortal('admin','healthworker')` on top of the role checks — patient-portal
   tokens are rejected there even on manipulated URLs or direct API calls.
   `/api/auth/me` (now returns `portal` + `patientId`) and logout serve every portal.
-- Legacy `/api/auth/login` + `/api/auth/register` kept as compatibility shims (existing
-  tests/seed flows; the frontend no longer calls them). Login derives the portal from
-  the account's role — no cross-portal sign-in possible through it.
+- Legacy `/api/auth/register` kept as a compatibility shim (existing tests/seed flows;
+  the frontend no longer calls it). The legacy role-agnostic `/api/auth/login` was
+  retired (audit H6, 2026-11-16: it had no IP rate limit); it now answers 404 and every
+  sign-in goes through `/api/auth/:portal/login`.
 - Frontend: each portal's Sign In / Sign Up pages call only their own endpoints; the
   server's message is shown verbatim in the Stitch error style; a signed-in user
   opening another portal's URL sees the message (never an empty page), and their own

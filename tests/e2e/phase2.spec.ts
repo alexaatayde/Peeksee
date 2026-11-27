@@ -71,11 +71,14 @@ test.describe('Phase 2 viewport pass', () => {
     await page.getByLabel(/Phone Number/).fill('+63 900 111 2222');
     await page.getByRole('button', { name: /Create Patient/i }).click();
     await expect(page).toHaveURL(/\/patients\/\d+/);
-    await expect(page.getByText('Not issued yet')).toBeVisible();
+    // The Patient ID is assigned the moment the record is created.
+    await expect(page.getByText(/Patient ID: P\d{3}/)).toBeVisible();
 
-    // 2. Verify as admin (issue the Patient ID). Portal isolation means a
+    // 2. Open the record as admin. Portal isolation means a
     //    signed-in healthworker cannot use the admin portal's sign-in form —
     //    sign out first, then sign in as the admin.
+    // Log out lives in the header user menu (same as the SuperAdmin portal).
+    await page.locator('button.who').click();
     await page.getByRole('button', { name: 'Log out' }).click();
     await expect(page).toHaveURL(/\/login/);
     await page.goto('/login/admin');
@@ -83,17 +86,16 @@ test.describe('Phase 2 viewport pass', () => {
     await page.getByLabel(/^Password/).fill('dev-admin-password');
     await page.getByRole('button', { name: /Sign In/i }).click();
     await expect(page).toHaveURL(/\/dashboard/);
-    await page.goto('/patients?status=pending');
+    await page.goto('/patients');
     await page.getByPlaceholder(/Search Patients/).fill(patientName);
     await expect(page.getByText(patientName, { exact: false }).first()).toBeVisible();
     await page.getByRole('button', { name: /View Patient Record/i }).first().click();
-    await expect(page.getByText('Patient ID: Not issued yet')).toBeVisible();
-    await page.getByRole('button', { name: /Verify & Issue Patient ID/i }).click();
-    await page.getByRole('button', { name: /Confirm & Issue Patient ID/i }).click();
     await expect(page.getByText(/P\d{3}/)).toBeVisible();
 
     // 3. Start a screening session as the healthworker (portal isolation:
     //    the admin must sign out before the healthworker portal's sign-in).
+    // Log out lives in the header user menu (same as the SuperAdmin portal).
+    await page.locator('button.who').click();
     await page.getByRole('button', { name: 'Log out' }).click();
     await expect(page).toHaveURL(/\/login/);
     await login(page);
@@ -115,10 +117,10 @@ test.describe('Phase 2 viewport pass', () => {
     await page.getByRole('button', { name: /Alignment confirmed/i }).click();
     await page.getByRole('button', { name: /Capture \(triple shot\)/i }).click();
     await expect(page.getByRole('button', { name: /Retake \(triple shot\)/i })).toBeVisible({ timeout: 20_000 });
-    await expect(page.getByAltText('OS capture shot 1')).toBeVisible();
+    await expect(page.getByAltText('OD capture shot 1')).toBeVisible();
 
     // 5. Finish the session → results page (reports + timings).
-    await page.getByRole('button', { name: /Finish Session/i }).click();
+    await page.getByRole('button', { name: /Finish Screening/i }).click();
     await page.getByRole('button', { name: 'Finish', exact: true }).click();
     await expect(page.getByText('Workflow timing')).toBeVisible({ timeout: 20_000 });
     await page.screenshot({ path: path.join(SHOTS_DIR, 'workflow-finished.png'), fullPage: true });

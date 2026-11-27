@@ -1,39 +1,50 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { StatusBadge } from '../components/Badges';
 import { ApiError, get, post } from '../lib/api';
-import type { PrintQueueResponse, ReportInfo, ScreeningDetail, TimingsInfo } from '../lib/types';
+import type { ScreeningDetail, ReportInfo, TimingsInfo } from '../lib/types';
+import { eyeName } from '../lib/eyes';
+import { currentResultFor, mostSevereCurrent } from '../lib/aiResults';
 import { useMeta } from '../stores/meta';
+import { useAuth } from '../stores/auth';
+import { IcCheckCircle, IcClock, IcDownload, IcEye, IcFile } from '../components/admin/icons';
+import { Modal, Note, Panel, PanelHeader } from '../components/admin/ui';
+import { Avatar, EmptyState } from '../components/hw/ui';
+import { appointmentsReturnPath, patientRecordReturn } from '../lib/appointmentScreening';
+import { clinicWallClock, useClinicTimeZone } from '../lib/clinicTime';
 import { EyeResultCard, fmtMs } from './ScreeningSession';
 
-const REPORT_META: Record<ReportInfo['report_type'], { title: string; subtitle: string }> = {
-  provider_chart: {
-    title: 'Provider Medical Chart',
-    subtitle: 'Preliminary Cataract Screening Report — full findings, images, and physician signature block.',
-  },
-  patient_sheet: {
-    title: 'Patient Information Sheet',
-    subtitle: 'Plain-language result summary with the live-follow-up pairing QR code.',
-  },
-};
+/** The one report shown in the Screening Session (stored as `provider_chart`). */
+const REPORT_TYPE: ReportInfo['report_type'] = 'provider_chart';
 
-const CLASS_ORDER = { normal: 0, inconclusive: 1, referral: 2 } as const;
+/** Strips developer config tokens such as "(INFERENCE_MODE=mock)" from labels. */
+function plainLabel(text: string): string {
+  return text.replace(/\s*\([A-Z_]+=[^)]*\)/g, '');
+}
 
 /**
- * Results page (Increment 3): per-eye AI results, referral recommendation,
- * the screening-versus-diagnosis disclaimer, per-stage timings vs the 150 s
- * target, and the reports section (preview / download / regenerate / print
- * with queue status). Reached when the wizard finishes — and revisitable
- * from the patient profile.
+ * Results page: per-eye AI results, referral recommendation, the
+ * screening-versus-diagnosis disclaimer, per-stage timings vs the 150 s
+ * target, and the Screening Report (preview / download / regenerate).
+ * Printing and the patient information sheet stay available server-side
+ * but are not offered here. Reached when the wizard finishes — and
+ * revisitable from the patient profile.
  */
-export function ScreeningResult({ detail }: { detail: ScreeningDetail }) {
-  const { screening, patient } = detail;
+export function ScreeningResult({ detail, onChanged }: { detail: ScreeningDetail; onChanged?: () => Promise<void> | void }) {
+  const { screening, patient, appointment } = detail;
+  const role = useAuth((s) => s.user?.role);
+  const location = useLocation();
+  const tz = useClinicTimeZone();
+  const canRelease = role === 'superadmin' || role === 'admin' || role === 'healthworker';
+  const [confirmRelease, setConfirmRelease] = useState(false);
   const modes = useMeta((s) => s.modes);
   const mockHardware = modes?.hardware === 'mock';
+  // Workflow target from System Settings (150 or 180 s).
+  const budgetSeconds = useMeta((s) => s.screening?.timerSeconds ?? 150);
+  const budgetMs = budgetSeconds * 1000;
 
   const [timings, setTimings] = useState<TimingsInfo | null>(null);
   const [reports, setReports] = useState<ReportInfo[]>(detail.reports);
-  const [queue, setQueue] = useState<PrintQueueResponse | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -54,19 +65,10 @@ export function ScreeningResult({ detail }: { detail: ScreeningDetail }) {
     }
   }, [screening.id]);
 
-  const loadQueue = useCallback(async () => {
-    try {
-      setQueue(await get<PrintQueueResponse>('/api/print/queue'));
-    } catch {
-      setQueue(null);
-    }
-  }, []);
-
   useEffect(() => {
     void loadTimings();
     void loadReports();
-    void loadQueue();
-  }, [loadTimings, loadReports, loadQueue]);
+  }, [loadTimings, loadReports]);
 
   async function generate(type: ReportInfo['report_type'], regenerate = false) {
     setBusy(`${type}:generate`);
@@ -81,35 +83,46 @@ export function ScreeningResult({ detail }: { detail: ScreeningDetail }) {
     }
   }
 
-  async function print(type: ReportInfo['report_type']) {
-    setBusy(`${type}:print`);
+  /** Explicit staff release: only then can the patient see the results. */
+  async function release() {
+    setBusy('release');
     setActionError(null);
     try {
-      const res = await post<{ printJob: { id: number; status: string; jobRef: string } }>(
-        `/api/screenings/${screening.id}/reports/${type}/print`,
-      );
-      void res;
-      await loadQueue();
-      await loadReports();
+      await post(`/api/screenings/${screening.id}/release`);
+      setConfirmRelease(false);
+      await onChanged?.();
     } catch (err) {
-      setActionError(err instanceof ApiError ? err.message : 'Print failed');
-      await loadQueue();
-      await loadReports();
+      setActionError(err instanceof ApiError ? err.message : 'Release failed');
+      setConfirmRelease(false);
+      // Refresh so the page shows the server's current state and release reason.
+      void onChanged?.();
     } finally {
       setBusy(null);
     }
   }
 
-  const eyes = (['od', 'os'] as const).filter((eye) => detail.aiResults.some((r) => r.eye === eye));
-  const worst = eyes.length
-    ? eyes
-        .map((eye) => detail.aiResults.filter((r) => r.eye === eye).sort((a, b) => b.id - a.id)[0])
-        .reduce((acc, r) => (CLASS_ORDER[r.classification] > CLASS_ORDER[acc.classification] ? r : acc))
-    : null;
+  // Downloading a report that shows the AI result waits for
+  // release (the server enforces this too). Preview stays available for review.
+  const holdDistribution = screening.status !== 'released' && detail.aiResults.length > 0;
+  // The server's release check (no current AI result for a screened eye → no release).
+  const releaseBlock =
+    screening.status === 'pending_review' && detail.releaseEligibility && !detail.releaseEligibility.eligible
+      ? detail.releaseEligibility.message
+      : null;
+  const holdTitle = 'Available after the results are released';
+
+  // Current result per eye only (lib/aiResults.ts) — the same pick as the report and the patient portal.
+  const eyes = (['od', 'os'] as const).filter((eye) => currentResultFor(detail.aiResults, eye) !== null);
+  const worst = mostSevereCurrent(detail.aiResults);
 
   const totalMs = timings?.totalMs ?? (screening.completed_at && screening.started_at
     ? new Date(screening.completed_at + 'Z').getTime() - new Date(screening.started_at + 'Z').getTime()
     : null);
+  // Live-timer measure: first capture → session end (the wizard timer).
+  const captureMs =
+    detail.firstCaptureAt && screening.completed_at
+      ? Math.max(0, new Date(screening.completed_at + 'Z').getTime() - new Date(detail.firstCaptureAt).getTime())
+      : null;
   const stageRows: [string, number | undefined][] = [
     ['Patient ID entry', (timings?.timings ?? {}).patient_id_entry],
     ['Capture OD', (timings?.timings ?? {}).capture_od],
@@ -120,74 +133,116 @@ export function ScreeningResult({ detail }: { detail: ScreeningDetail }) {
     ['Inference OS', (timings?.timings ?? {}).inference_os],
   ];
 
+  const report = reports.find((r) => r.report_type === REPORT_TYPE);
+  const reportBusy = busy?.startsWith(`${REPORT_TYPE}:`);
+  const budgetLabel = fmtMs(budgetMs);
+
   return (
-    <div className="mx-auto space-y-4 w-full max-w-7xl">
+    <div className="hw-page">
       {/* Header */}
-      <div className="bg-white rounded-2xl shadow-soft-card border border-slate-200/80 p-5 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3.5">
-          <div className="w-11 h-11 rounded-full border border-slate-200 bg-sky-50 flex items-center justify-center font-bold text-sky-800 text-sm ring-2 ring-white shadow-inner">
-            {patient.full_name
-              .split(/\s+/)
-              .slice(0, 2)
-              .map((s) => s[0]?.toUpperCase() ?? '')
-              .join('')}
-          </div>
-          <div>
-            <h2 className="text-base font-bold text-slate-900 leading-tight">Screening Result — {patient.full_name}</h2>
-            <p className="text-xs font-medium text-slate-500 mt-0.5">
-              <span className="font-mono font-semibold text-slate-700">{patient.patient_code}</span> ·{' '}
-              <span className="font-mono text-slate-600">{screening.screening_code}</span> ·{' '}
-              <span className="uppercase">{screening.laterality}</span> ·{' '}
+      <div className="top">
+        <div className="cell2" style={{ minWidth: 0, gap: 16 }}>
+          <Avatar name={patient.full_name} size="md" />
+          <div style={{ minWidth: 0 }}>
+            <h1 className="h1" style={{ fontSize: 26 }}>
+              Screening Result — {patient.full_name}
+            </h1>
+            <p className="sub" style={{ marginTop: 4 }}>
+              <span className="mono" style={{ color: '#0B2545' }}>{patient.patient_code}</span> ·{' '}
+              <span className="mono">{screening.screening_code}</span> ·{' '}
+              <span style={{ textTransform: 'uppercase' }}>{screening.laterality}</span>
               {screening.started_at && (
-                <span className="tabular-nums">
-                  {new Date(screening.started_at + 'Z').toLocaleString(undefined, {
-                    month: 'numeric',
-                    day: 'numeric',
-                    year: 'numeric',
-                    hour: 'numeric',
-                    minute: '2-digit',
-                  })}
-                </span>
+                <>
+                  {' · '}
+                  <span className="tabular-nums">
+                    {new Date(screening.started_at + 'Z').toLocaleString(undefined, {
+                      month: 'numeric',
+                      day: 'numeric',
+                      year: 'numeric',
+                      hour: 'numeric',
+                      minute: '2-digit',
+                    })}
+                  </span>
+                </>
+              )}
+              {appointment && (
+                <>
+                  {' · '}
+                  Appointment{' '}
+                  <span className="tabular-nums">
+                    {clinicWallClock(appointment.scheduledAt, tz).toLocaleString('en-US', {
+                      month: 'numeric',
+                      day: 'numeric',
+                      year: 'numeric',
+                      hour: 'numeric',
+                      minute: '2-digit',
+                    })}
+                  </span>
+                </>
               )}
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="acts-row">
           <StatusBadge status={screening.status} />
-          <Link
-            to={`/patients/${patient.id}`}
-            className="px-4 py-2 rounded-full border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 transition leading-none shadow-xs touch-target inline-flex items-center"
-          >
+          {appointment && (
+            <Link to={appointmentsReturnPath(location.state, appointment.scheduledAt, tz)} className="btn2">
+              Back to appointments
+            </Link>
+          )}
+          <Link to={`/patients/${patient.id}`} state={patientRecordReturn(location.state, patient.id)?.state ?? undefined} className="btn2">
             Back to patient
           </Link>
         </div>
       </div>
 
-      {actionError && (
-        <p role="alert" className="text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2.5">
-          {actionError}
-        </p>
+      {actionError && <Note role="alert">{actionError}</Note>}
+
+      {/* Release call-out: the one decision on this page while results wait for review */}
+      {(holdDistribution || releaseBlock) && (
+        <div className="note" style={{ alignItems: 'center', flexWrap: 'wrap', justifyContent: 'space-between' }}>
+          <span>
+            {releaseBlock ??
+              'Results are awaiting review. Downloading is available after they are released; Preview stays available for the review.'}
+          </span>
+          {canRelease && screening.status === 'pending_review' && (
+            <button
+              type="button"
+              disabled={busy !== null || releaseBlock !== null}
+              title={releaseBlock ?? undefined}
+              onClick={() => setConfirmRelease(true)}
+              className="btn"
+            >
+              Review complete — release results
+            </button>
+          )}
+        </div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+      <div className="hw-grid">
         {/* Per-eye results */}
-        <div className="lg:col-span-8 space-y-4">
+        <div className="stack">
           {eyes.length === 0 && (
-            <div className="bg-white rounded-2xl shadow-soft-card border border-slate-200/80 p-8 text-center text-xs text-slate-500">
-              No AI results recorded for this screening.
-            </div>
+            <Panel>
+              <EmptyState title="No AI results recorded for this screening." />
+            </Panel>
           )}
           {eyes.map((eye) => (
-            <div key={eye} className="bg-white rounded-2xl shadow-soft-card border border-slate-200/80 p-6">
+            <Panel key={eye}>
               <EyeResultCard detail={detail} eye={eye} />
-            </div>
+            </Panel>
           ))}
 
           {/* Overall recommendation */}
           {worst && (
-            <div className="bg-white rounded-2xl shadow-soft-card border border-slate-200/80 p-6 space-y-3">
-              <h3 className="text-sm font-bold text-slate-900">Overall screening recommendation</h3>
-              <p className="text-xs text-slate-700 leading-relaxed">
+            <Panel labelledBy="overall-h">
+              <PanelHeader id="overall-h" icon={<IcCheckCircle />} orange title="Overall screening recommendation" />
+              {detail.aiResults.some((r) => r.current && r.provider === 'mock') && (
+                <div role="note" className="note" style={{ marginBottom: 14 }}>
+                  Based on simulated results — not a real screening outcome.
+                </div>
+              )}
+              <p style={{ margin: 0, lineHeight: 1.55 }}>
                 {worst.classification === 'referral' &&
                   'At least one eye requires follow-up. Referral recommended: please schedule a comprehensive eye examination with an ophthalmologist within two weeks.'}
                 {worst.classification === 'inconclusive' &&
@@ -195,262 +250,184 @@ export function ScreeningResult({ detail }: { detail: ScreeningDetail }) {
                 {worst.classification === 'normal' &&
                   'No abnormalities were detected by the automated screening. No referral recommended at this time; routine follow-up per the clinic schedule.'}
               </p>
-              <p className="text-[11px] text-slate-500 italic leading-relaxed">
+              <p className="t2" style={{ fontStyle: 'italic', margin: '12px 0 0' }}>
                 PeekSee provides a preliminary AI-assisted screening result only — it is <strong>not a diagnosis</strong>.
                 The result must be reviewed and confirmed by a qualified ophthalmologist before any clinical decision is made.
               </p>
-            </div>
+            </Panel>
           )}
         </div>
 
-        {/* Timings */}
-        <div className="lg:col-span-4 space-y-4">
-          <div className="bg-white rounded-2xl shadow-soft-card border border-slate-200/80 p-5 space-y-3">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <h3 className="text-sm font-semibold text-slate-800 tracking-tight">Workflow timing</h3>
-              <span
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border leading-none tabular-nums ${
-                  totalMs != null && totalMs > 150_000
-                    ? 'bg-amber-50 text-amber-800 border-amber-300'
-                    : 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                }`}
-              >
-                {totalMs != null ? fmtMs(totalMs) : '—'} / 02:30
-              </span>
-            </div>
-            <div className="space-y-1.5 text-xs">
-              {stageRows.map(([label, ms]) => (
-                <div key={label} className="flex justify-between gap-4">
-                  <span className="text-slate-500">{label}</span>
-                  <span className="font-semibold text-slate-800 tabular-nums font-mono text-[11px]">
-                    {ms != null ? `${Math.round(ms)} ms` : '—'}
-                  </span>
+        <div className="stack">
+          {/* Screening Report */}
+          <Panel labelledBy="report-h">
+            <div data-testid={`report-card-${REPORT_TYPE}`}>
+              <PanelHeader id="report-h" icon={<IcFile />} orange title="Screening Report" />
+              <p className="ps">
+                Preliminary Cataract Screening Report — full findings, images, and physician signature block. Preview opens the
+                PDF in a new tab; Regenerate creates a new version from the latest data.
+              </p>
+              {(detail.nonClinical?.length ?? 0) > 0 && (
+                <div role="note" className="note" style={{ marginBottom: 14 }}>
+                  Not a clinical screening: {detail.nonClinical!.map(plainLabel).join('; ')}. The report carries the same label.
                 </div>
-              ))}
-              <div className="flex justify-between gap-4 pt-2 border-t border-slate-100">
-                <span className="text-slate-600 font-semibold">Total workflow</span>
-                <span className="font-bold text-slate-900 tabular-nums font-mono text-[11px]">
-                  {totalMs != null ? fmtMs(totalMs) : '—'}
-                </span>
-              </div>
-              {mockHardware && (
-                <p className="text-[10px] text-slate-400 leading-relaxed pt-1">
-                  Measured in mock mode — real-hardware numbers are unmeasured until the Pi is available.
-                </p>
               )}
-            </div>
-          </div>
-
-          {/* Printer queue */}
-          <div className="bg-white rounded-2xl shadow-soft-card border border-slate-200/80 p-5 space-y-3">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <h3 className="text-sm font-semibold text-slate-800 tracking-tight">Printer</h3>
-              <span
-                role="status"
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border leading-none ${
-                  queue?.printer.available
-                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                    : 'bg-rose-50 text-rose-700 border-rose-200'
-                }`}
-              >
-                <span className={`w-1.5 h-1.5 rounded-full ${queue?.printer.available ? 'bg-emerald-500' : 'bg-rose-500'}`} />
-                {queue ? (queue.printer.available ? `Ready · ${queue.printer.mode}` : 'Unavailable') : 'Checking…'}
-              </span>
-            </div>
-            {queue?.printer.details && (
-              <p className="text-[11px] text-slate-500 leading-relaxed">{queue.printer.details}</p>
-            )}
-            {queue && queue.jobs.length === 0 && (
-              <p className="text-[11px] text-slate-400">No print jobs yet in this session.</p>
-            )}
-            <ul className="space-y-1.5">
-              {queue?.jobs.map((job) => (
-                <li key={job.id} className="flex items-center justify-between gap-3 text-[11px] py-1.5 border-b border-slate-100 last:border-0">
-                  <span className="font-mono text-slate-700 truncate">{job.reference}</span>
-                  <span
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-semibold leading-none border ${
-                      job.status === 'printed'
-                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                        : job.status === 'failed'
-                          ? 'bg-rose-50 text-rose-700 border-rose-200'
-                          : 'bg-amber-50 text-amber-800 border-amber-200'
-                    }`}
-                  >
-                    {job.status}
+              <div className="kv" style={{ paddingTop: 0 }}>
+                <span>Reference</span>
+                <span className="mono">{report ? report.reference : '—'}</span>
+              </div>
+              <div className="kv">
+                <span>Version</span>
+                <span>{report ? report.version : 'Not generated yet.'}</span>
+              </div>
+              {report && (
+                <div className="kv">
+                  <span>Generated</span>
+                  <span className="tabular-nums" style={{ fontSize: 14 }}>
+                    {new Date(report.generated_at + 'Z').toLocaleString()}
                   </span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        </div>
-      </div>
-
-      {/* Reports */}
-      <div className="bg-white rounded-2xl shadow-soft-card border border-slate-200/80 p-6 space-y-5">
-        <div>
-          <h3 className="text-sm font-bold text-slate-900">Reports</h3>
-          <p className="text-xs text-slate-500 mt-1">
-            Both documents carry the patient ID and report reference number. Preview opens the PDF in a new tab;
-            regenerate re-renders from the latest data (new version).
-          </p>
-        </div>
-        <div className="grid md:grid-cols-2 gap-4">
-          {(['provider_chart', 'patient_sheet'] as const).map((type) => {
-            const report = reports.find((r) => r.report_type === type);
-            const meta = REPORT_META[type];
-            const isBusy = busy?.startsWith(`${type}:`);
-            return (
-              <div key={type} data-testid={`report-card-${type}`} className="rounded-xl border border-slate-200/80 p-4 space-y-3 flex flex-col">
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <h4 className="text-xs font-bold text-slate-900">{meta.title}</h4>
-                    <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">{meta.subtitle}</p>
-                  </div>
-                  <svg className="w-5 h-5 text-rose-500 shrink-0" fill="currentColor" viewBox="0 0 20 20" aria-hidden>
-                    <path clipRule="evenodd" d="M4 4a2 2 0 012-2h4.586A2 2 0 0112 2.586L15.414 6A2 2 0 0116 7.414V16a2 2 0 01-2 2H6a2 2 0 01-2-2V4zm2 6a1 1 0 011-1h6a1 1 0 110 2H7a1 1 0 01-1-1zm1 3a1 1 0 100 2h6a1 1 0 100-2H7z" fillRule="evenodd" />
-                  </svg>
                 </div>
-                <div className="text-[11px] text-slate-500 space-y-0.5">
-                  {report ? (
-                    <>
-                      <p>
-                        <span className="font-mono font-semibold text-slate-700">{report.reference}</span> · Version{' '}
-                        {report.version}
-                      </p>
-                      <p>Generated {new Date(report.generated_at + 'Z').toLocaleString()}</p>
-                      {report.lastPrint && (
-                        <p>
-                          Last print:{' '}
-                          <span className={`font-semibold ${report.lastPrint.status === 'failed' ? 'text-rose-600' : 'text-slate-700'}`}>
-                            {report.lastPrint.status}
-                          </span>
-                          {report.lastPrint.status === 'failed' && ' — see printer status'}
-                        </p>
-                      )}
-                    </>
-                  ) : (
-                    <p className="italic">Not generated yet.</p>
-                  )}
-                </div>
-                <div className="flex flex-wrap items-center gap-2 pt-2 mt-auto border-t border-slate-100">
-                  {report ? (
-                    <>
-                      <a
-                        href={`/api/screenings/${screening.id}/reports/${type}/pdf`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="px-3 py-1.5 rounded-full border border-slate-200 text-[11px] font-semibold text-slate-600 hover:bg-slate-50 transition leading-none"
-                      >
-                        Preview
-                      </a>
-                      <a
-                        href={`/api/screenings/${screening.id}/reports/${type}/pdf?download=1`}
-                        className="px-3 py-1.5 rounded-full border border-sky-300 text-sky-700 hover:bg-sky-50 text-[11px] font-semibold transition leading-none"
-                      >
+              )}
+              <div className="acts-row" style={{ marginTop: 16 }}>
+                {report ? (
+                  <>
+                    <a href={`/api/screenings/${screening.id}/reports/${REPORT_TYPE}/pdf`} target="_blank" rel="noreferrer" className="btn2 sm">
+                      <IcEye size={16} />
+                      Preview
+                    </a>
+                    {holdDistribution ? (
+                      <span aria-disabled="true" title={holdTitle} className="btn2 sm">
+                        <IcDownload size={16} />
+                        Download
+                      </span>
+                    ) : (
+                      <a href={`/api/screenings/${screening.id}/reports/${REPORT_TYPE}/pdf?download=1`} className="btn3 sm">
+                        <IcDownload size={16} />
                         Download
                       </a>
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => void generate(type, true)}
-                        className="px-3 py-1.5 rounded-full border border-slate-200 text-[11px] font-semibold text-slate-600 hover:bg-slate-50 transition leading-none disabled:opacity-60"
-                      >
-                        {busy === `${type}:generate` ? 'Regenerating…' : 'Regenerate'}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => void print(type)}
-                        className="px-3 py-1.5 rounded-full text-[11px] font-semibold text-white bg-[#185699] hover:bg-[#154c84] transition leading-none shadow-sm disabled:opacity-60"
-                      >
-                        {busy === `${type}:print` ? 'Printing…' : 'Print'}
-                      </button>
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => void generate(type)}
-                      className="px-4 py-1.5 rounded-full text-[11px] font-semibold text-white bg-[#185699] hover:bg-[#154c84] transition leading-none shadow-sm disabled:opacity-60"
-                    >
-                      {busy === `${type}:generate` ? 'Generating…' : 'Generate PDF'}
+                    )}
+                    <button type="button" disabled={reportBusy} onClick={() => void generate(REPORT_TYPE, true)} className="btn2 sm">
+                      {busy === `${REPORT_TYPE}:generate` ? 'Regenerating…' : 'Regenerate'}
                     </button>
-                  )}
-                </div>
+                  </>
+                ) : (
+                  <button type="button" disabled={reportBusy} onClick={() => void generate(REPORT_TYPE)} className="btn3 sm">
+                    {busy === `${REPORT_TYPE}:generate` ? 'Generating…' : 'Generate PDF'}
+                  </button>
+                )}
               </div>
-            );
-          })}
+            </div>
+          </Panel>
+
+          {/* Timings */}
+          <Panel labelledBy="timing-h">
+            <PanelHeader id="timing-h" icon={<IcClock />} title="Workflow timing">
+              <span
+                title={`Total workflow, from Patient ID entry, vs the ${budgetSeconds} s target`}
+                className={`bd ${totalMs != null && totalMs > budgetMs ? 'b-warn' : 'b-ok'}`}
+              >
+                {`${totalMs != null ? fmtMs(totalMs) : '—'} / ${budgetLabel}`}
+              </span>
+            </PanelHeader>
+            {stageRows.map(([label, ms]) => (
+              <div key={label} className="kv">
+                <span>{label}</span>
+                <span className="tabular-nums" style={{ fontSize: 14 }}>
+                  {ms != null ? `${Math.round(ms)} ms` : '—'}
+                </span>
+              </div>
+            ))}
+            <div className="kv">
+              <span>
+                <span style={{ display: 'block', color: '#0B2545', fontWeight: 500 }}>Total workflow</span>
+                <span style={{ fontSize: 13 }}>From Patient ID entry</span>
+              </span>
+              <span className="tabular-nums">{totalMs != null ? fmtMs(totalMs) : '—'}</span>
+            </div>
+            <div className="kv">
+              <span>
+                <span style={{ display: 'block', color: '#0B2545', fontWeight: 500 }}>Capture time</span>
+                <span style={{ fontSize: 13 }}>From first capture (live timer)</span>
+              </span>
+              <span className="tabular-nums">{captureMs != null ? fmtMs(captureMs) : '—'}</span>
+            </div>
+            {mockHardware && (
+              <p className="t2" style={{ margin: '10px 0 0' }}>
+                Measured with simulated hardware — real-hardware numbers are unmeasured.
+              </p>
+            )}
+          </Panel>
         </div>
       </div>
 
-      {/* Stitch-style document preview of the medical chart */}
+      {/* In-page summary of the Screening Report */}
       {reports.some((r) => r.report_type === 'provider_chart') && (
-        <div className="bg-white rounded-2xl shadow-soft-card border border-slate-200/80 p-6">
-          <div className="flex flex-col items-center justify-center border-b border-slate-300 pb-3 text-center mb-4">
-            <div className="inline-flex items-center gap-2 px-5 py-1.5 rounded-lg text-white font-bold tracking-wider text-sm shadow-sm bg-[#185699]">
-              <svg className="w-5 h-5 text-white" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" viewBox="0 0 24 24">
-                <circle cx="12" cy="12" r="3" />
-                <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z" />
-              </svg>
-              <span className="tracking-widest text-sm font-extrabold">PEEKSEE</span>
-            </div>
-            <h2 className="text-xs font-semibold text-slate-600 mt-2 tracking-wide uppercase">
-              AI-Assisted Preliminary Cataract Screening System
-            </h2>
-            <h1 className="text-sm font-bold text-slate-900 uppercase tracking-tight mt-0.5">
-              Preliminary Cataract Screening Report
-            </h1>
-          </div>
-          <div className="max-w-2xl mx-auto grid grid-cols-2 divide-x divide-slate-300 border border-slate-300 rounded-lg overflow-hidden text-[11px]">
+        <Panel labelledBy="summary-h">
+          <PanelHeader id="summary-h" icon={<IcFile />} title="Report summary">
+            <span className="t2">Preliminary Cataract Screening Report</span>
+          </PanelHeader>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {(['od', 'os'] as const).map((eye) => {
-              const result = detail.aiResults.filter((r) => r.eye === eye).sort((a, b) => b.id - a.id)[0];
-              const badge =
-                result?.classification === 'referral'
-                  ? 'bg-rose-100 text-rose-700 border-rose-300'
-                  : result?.classification === 'inconclusive'
-                    ? 'bg-amber-50 text-amber-800 border-amber-300'
-                    : 'bg-emerald-50 text-emerald-700 border-emerald-200';
+              const result = currentResultFor(detail.aiResults, eye);
+              const tone = result?.classification === 'referral' ? 'b-alert' : result?.classification === 'inconclusive' ? 'b-warn' : 'b-ok';
               return (
-                <div key={eye} className="flex flex-col">
-                  <div className="bg-slate-100/80 border-b border-slate-300 py-1.5 px-3 font-bold text-slate-800 uppercase tracking-wider text-center">
-                    {eye === 'od' ? 'Left Eye' : 'Right Eye'}
-                  </div>
-                  <div className="p-3 space-y-2">
-                    {result ? (
-                      <>
-                        <div className="flex items-center justify-between">
-                          <span className="text-slate-600 font-medium">AI Screening Classification:</span>
-                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border leading-none ${badge}`}>
+                <div key={eye} className="lrow" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8, padding: '14px 18px' }}>
+                  <span className="t1">{eyeName(eye)}</span>
+                  {result ? (
+                    <>
+                      <div className="kv" style={{ padding: 0, border: 0 }}>
+                        <span>AI Screening Classification</span>
+                        <span>
+                          <span className={`bd ${tone}`}>
                             {result.classification === 'referral'
                               ? 'Referral Needed'
                               : result.classification === 'inconclusive'
                                 ? 'Inconclusive'
                                 : 'Normal'}
                           </span>
-                        </div>
-                        <div className="flex items-center justify-between">
-                          <span className="text-slate-600 font-medium">Confidence Score:</span>
-                          <span className="font-bold text-slate-800">{Math.round(result.confidence * 100)}%</span>
-                        </div>
-                        <p className="text-slate-500 leading-relaxed">
-                          {result.classification === 'referral' && 'Reduced fundus visibility suggestive of possible ocular media opacity.'}
-                          {result.classification === 'inconclusive' && 'Image quality insufficient for a reliable automated assessment.'}
-                          {result.classification === 'normal' && 'The fundus demonstrates no apparent abnormality.'}
-                        </p>
-                      </>
-                    ) : (
-                      <p className="text-slate-400 italic">Not screened in this session.</p>
-                    )}
-                  </div>
+                        </span>
+                      </div>
+                      <div className="kv" style={{ padding: 0, border: 0 }}>
+                        <span>Confidence Score</span>
+                        <span>{Math.round(result.confidence * 100)}%</span>
+                      </div>
+                      <p className="t2" style={{ margin: 0 }}>
+                        {result.classification === 'referral' && 'Reduced fundus visibility suggestive of possible ocular media opacity.'}
+                        {result.classification === 'inconclusive' && 'Image quality insufficient for a reliable automated assessment.'}
+                        {result.classification === 'normal' && 'The fundus demonstrates no apparent abnormality.'}
+                      </p>
+                    </>
+                  ) : (
+                    <p className="t2" style={{ margin: 0, fontStyle: 'italic' }}>
+                      Not screened in this session.
+                    </p>
+                  )}
                 </div>
               );
             })}
           </div>
-          <p className="max-w-2xl mx-auto text-[10px] text-slate-400 mt-3 italic leading-relaxed">
-            In-document preview — the downloaded PDF is the official record and includes the physician signature block,
-            findings sections I–V, and the screening-versus-diagnosis disclaimer.
+          <p className="t2" style={{ fontStyle: 'italic', margin: '12px 0 0' }}>
+            Summary preview — the downloaded PDF is the official record and includes the physician signature block, full
+            findings, and the screening-versus-diagnosis disclaimer.
           </p>
-        </div>
+        </Panel>
+      )}
+
+      {confirmRelease && (
+        <Modal title="Release these results?" icon={<IcCheckCircle />} onClose={() => setConfirmRelease(false)}>
+          <p className="t2" style={{ fontSize: 14, lineHeight: 1.55 }}>
+            Confirm you have reviewed the results. Once released, the patient can see the results and report, and downloading
+            becomes available. This is recorded in the audit log.
+          </p>
+          <div className="acts-row" style={{ justifyContent: 'flex-end' }}>
+            <button type="button" onClick={() => setConfirmRelease(false)} className="btn2">
+              Keep in review
+            </button>
+            <button type="button" disabled={busy !== null} onClick={() => void release()} className="btn">
+              {busy === 'release' ? 'Releasing…' : 'Release results'}
+            </button>
+          </div>
+        </Modal>
       )}
     </div>
   );

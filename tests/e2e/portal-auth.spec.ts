@@ -67,7 +67,7 @@ test.describe('portal isolation — cross-portal sign-ins are rejected', () => {
 test.describe('portal isolation — positive controls', () => {
   test('each portal accepts its own account type', async ({ page }) => {
     await attemptLogin(page, 'admin', ACCOUNTS.superadmin);
-    await expect(page).toHaveURL(/dashboard/);
+    await expect(page).toHaveURL(/:\/\/[^/]+\/admin$/);
   });
 
   test('admin portal accepts admin accounts; healthworker portal accepts healthworkers', async ({ page }) => {

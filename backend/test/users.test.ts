@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import { createTestContext, insertActiveUser, type TestContext } from './helpers.js';
+import { createTestContext, insertActiveUser, type TestContext, loginPath } from './helpers.js';
 
 describe('user management (SuperAdmin)', () => {
   let ctx: TestContext;
@@ -13,9 +13,9 @@ describe('user management (SuperAdmin)', () => {
     superagent = request.agent(ctx.app);
     adminAgent = request.agent(ctx.app);
     await superagent
-      .post('/api/auth/login')
+      .post(loginPath(ctx.config.SUPERADMIN_EMAIL))
       .send({ email: ctx.config.SUPERADMIN_EMAIL, password: ctx.config.SUPERADMIN_PASSWORD });
-    await adminAgent.post('/api/auth/login').send({ email: 'admin@test.local', password: 'password-123' });
+    await adminAgent.post(loginPath('admin@test.local')).send({ email: 'admin@test.local', password: 'password-123' });
   });
   afterEach(() => ctx.cleanup());
 
@@ -42,7 +42,7 @@ describe('user management (SuperAdmin)', () => {
     expect(created.body.user.status).toBe('active');
 
     const login = await request(ctx.app)
-      .post('/api/auth/login')
+      .post(loginPath('newadmin@test.local'))
       .send({ email: 'newadmin@test.local', password: 'password-123' });
     expect(login.status).toBe(200);
   });
@@ -65,7 +65,7 @@ describe('user management (SuperAdmin)', () => {
     const approve = await superagent.post(`/api/users/${pendingAdmin.body.userId}/approve`);
     expect(approve.status).toBe(200);
     const okLogin = await request(ctx.app)
-      .post('/api/auth/login')
+      .post(loginPath('request1@test.local'))
       .send({ email: 'request1@test.local', password: 'password-123' });
     expect(okLogin.status).toBe(200);
 
@@ -73,7 +73,7 @@ describe('user management (SuperAdmin)', () => {
     const reject = await superagent.post(`/api/users/${pendingHw.body.userId}/reject`);
     expect(reject.status).toBe(200);
     const badLogin = await request(ctx.app)
-      .post('/api/auth/login')
+      .post(loginPath('request2@test.local'))
       .send({ email: 'request2@test.local', password: 'password-123' });
     expect(badLogin.status).toBe(403);
     expect(badLogin.body.error.code).toBe('ACCOUNT_DISABLED');

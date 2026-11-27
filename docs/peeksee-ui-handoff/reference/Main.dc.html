@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Peeksee Dashboard</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#F5F8FC}
+a{color:#0B2545}a:hover{color:#2F6FD0}
+*{box-sizing:border-box}
+button,input{font-family:inherit}
+.app{font-family:'Inter',system-ui,sans-serif;color:#0B2545;background:#F5F8FC;font-size:15px;line-height:1.45;-webkit-font-smoothing:antialiased}
+.wrap{max-width:1440px;margin:0 auto;padding:0 32px 48px}
+.hdr{display:flex;flex-wrap:wrap;align-items:center;gap:16px 24px;padding:24px 0 4px}
+.track{display:flex;gap:2px;padding:4px;border:1px solid #DDE7F4;border-radius:999px;background:#F0F5FB;overflow-x:auto;max-width:100%;margin:0 auto}
+.tb{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:0 20px;border-radius:999px;border:1px solid transparent;background:transparent;color:#2C4A75;text-decoration:none;font-size:15px;font-weight:400;white-space:nowrap;cursor:pointer}
+.tb:hover{color:#0B2545;background:#E3ECF8}
+.tb.on{background:#fff;border-color:#D5E1F1;color:#0B2545;font-weight:600;box-shadow:0 1px 2px rgba(11,37,69,.05)}
+.tools{display:flex;align-items:center;gap:10px}
+.rb{width:48px;height:48px;border-radius:50%;border:1px solid #D9E4F3;background:#fff;color:#0B2545;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;position:relative;flex:none}
+.rb:hover{background:#EAF1FA}
+.dot{position:absolute;top:6px;right:6px;min-width:18px;height:18px;padding:0 4px;border-radius:9px;background:#F5793B;color:#0B2545;font-size:10px;font-weight:700;display:flex;align-items:center;justify-content:center;border:2px solid #fff}
+.who{display:flex;align-items:center;gap:12px;min-height:52px;padding:4px 12px 4px 4px;border:0;background:transparent;cursor:pointer;border-radius:999px;text-align:left;color:#0B2545}
+.who:hover{background:#E6EEF9}
+.av{width:44px;height:44px;border-radius:50%;background:#DCE7F6;border:1px solid #D3E0F2;display:flex;align-items:center;justify-content:center;font-weight:600;font-size:14px;color:#0B2545;flex:none}
+.who-n{display:block;font-size:15px;font-weight:500;line-height:1.25}
+.who-r{display:block;font-size:13px;color:#4A6488;line-height:1.3}
+.menu{position:absolute;right:0;top:60px;min-width:200px;z-index:30;background:#fff;border:1px solid #DDE7F4;border-radius:18px;box-shadow:0 16px 40px rgba(11,37,69,.10);padding:6px;display:flex;flex-direction:column}
+.mi{display:block;text-align:left;padding:12px 14px;border:0;border-radius:12px;background:transparent;font-size:15px;color:#0B2545;text-decoration:none;cursor:pointer}
+.mi:hover{background:#EAF1FA;color:#0B2545}
+.greet{padding:36px 0 28px}
+.h1{margin:0;font-size:34px;font-weight:600;letter-spacing:-0.025em;line-height:1.15}
+.sub{margin:8px 0 0;font-size:16px;color:#4A6488}
+.cta{display:inline-flex;align-items:center;gap:16px;min-height:56px;padding:5px 5px 5px 24px;border-radius:999px;background:linear-gradient(90deg,#FFA36F,#F5793B);color:#0B2545;font-weight:600;font-size:15px;text-decoration:none;border:0;cursor:pointer;box-shadow:0 8px 20px rgba(245,121,59,.25)}
+.cta:hover{color:#0B2545;filter:brightness(.97)}
+.cta-i{width:46px;height:46px;border-radius:50%;background:#fff;display:flex;align-items:center;justify-content:center;color:#0B2545}
+.panel{background:#FBFDFF;border:1.5px solid #DEE8F5;border-radius:28px;padding:26px 28px}
+.ph{display:flex;align-items:center;gap:12px;margin-bottom:18px}
+.ph-i{width:40px;height:40px;border-radius:50%;background:#E6EEF9;display:flex;align-items:center;justify-content:center;color:#2F6FD0;flex:none}
+.pt{margin:0;font-size:17px;font-weight:500;letter-spacing:-0.01em;flex:1}
+.more{display:inline-flex;align-items:center;gap:4px;min-height:44px;font-size:14px;font-weight:500;color:#2F6FD0;text-decoration:none}
+.more:hover{color:#123A6B}
+.bd{display:inline-flex;align-items:center;gap:6px;min-height:26px;padding:0 10px;border-radius:999px;font-size:12px;font-weight:500;white-space:nowrap}
+.bd::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+.b-conf{background:#123A6B;color:#fff}
+.b-canc{background:#FFE4D4;color:#9E3A0C}
+.dash{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);gap:24px}
+.g-wide{grid-column:1 / -1}
+.hero{position:relative;min-height:360px;border-radius:28px;background:linear-gradient(165deg,#E9F0FA,#DAE6F6);padding:32px 32px;overflow:hidden;display:flex;flex-direction:column}
+.mascot{position:absolute;right:5%;bottom:18px;width:300px;height:auto;filter:drop-shadow(0 18px 18px rgba(11,37,69,.14))}
+.ap{display:flex;align-items:center;gap:14px;padding:14px 0;border-top:1px solid #E6EEF9}
+.ap:first-child{border-top:0;padding-top:4px}
+.dt{width:56px;height:60px;border-radius:16px;background:#EAF1FA;display:flex;flex-direction:column;align-items:center;justify-content:center;flex:none;line-height:1.1}
+.dt-m{font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:#4A6488}
+.dt-d{font-size:22px;font-weight:600;letter-spacing:-0.02em}
+.ap-t{font-size:15px;font-weight:500;line-height:1.3}
+.ap-s{font-size:13px;color:#4A6488;line-height:1.45}
+.srow{display:grid;grid-template-columns:minmax(0,.7fr) minmax(0,1.8fr) minmax(0,1.1fr) minmax(0,1.3fr) 24px;gap:16px;align-items:center;padding:0 20px}
+.srow.h{min-height:32px;font-size:13px;color:#4A6488}
+.srow.r{min-height:60px;border-radius:16px;font-size:15px;color:#0B2545;text-decoration:none;border:1px solid transparent}
+.srow.r:nth-child(even){background:#F3F7FC}
+.srow.r:hover{background:#fff;border-color:#C9D7EB;color:#0B2545}
+.srow.r:hover .chev{color:#2F6FD0}
+.chev{color:#8AA0BD;display:flex}
+@media (max-width:1080px){.dash{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:760px){.wrap{padding:0 16px 32px}.h1{font-size:28px}.mascot{width:170px;right:-10px;bottom:14px}.hero{min-height:320px;padding:24px}}
+</style>
+</helmet>
+<div class="app">
+<div class="wrap">
+  <header class="hdr">
+    <a href="Main.dc.html" style="display:block;flex:none"><img src="../assets/peeksee-logo.png" alt="Peeksee" style="height:28px;width:auto;display:block"></a>
+    <nav class="track" aria-label="Main">
+      <a class="tb on" href="Main.dc.html" aria-current="page"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 3 3 10v10a1 1 0 0 0 1 1h5v-6h6v6h5a1 1 0 0 0 1-1V10z"></path></svg>Dashboard</a>
+      <a class="tb" href="Reports.dc.html">My Reports</a>
+      <a class="tb" href="Appointments.dc.html">My Appointments</a>
+      <a class="tb" href="Book.dc.html">Book Appointment</a>
+      <a class="tb" href="Settings.dc.html">Settings</a>
+    </nav>
+    <div class="tools">
+      <button class="rb" type="button" aria-label="Notifications, 5 unread"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"></path><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"></path></svg><span class="dot">5</span></button>
+      <button class="rb" type="button" aria-label="How to use Peeksee"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path><path d="M12 17h.01"></path></svg></button>
+      <div style="position:relative">
+        <button class="who" type="button" onClick="{{toggleMenu}}" aria-expanded="{{menuOpen}}"><span class="av">TS</span><span><span class="who-n">Tony Stark</span><span class="who-r">Patient</span></span><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></button>
+        <sc-if value="{{menuOpen}}" hint-placeholder-val="{{false}}">
+          <div class="menu"><a class="mi" href="Settings.dc.html">Profile</a><button class="mi" type="button" onClick="{{toggleMenu}}">Log out</button></div>
+        </sc-if>
+      </div>
+    </div>
+  </header>
+
+  <div class="greet">
+    <h1 class="h1">Hello, Tony!</h1>
+    <p class="sub">How are you feeling today?</p>
+  </div>
+
+  <main class="dash">
+    <section class="hero" aria-labelledby="hero-h">
+      <div style="position:relative;z-index:2;max-width:58%">
+        <p style="margin:0;font-size:32px;line-height:1.12;font-weight:400;letter-spacing:-0.02em;color:#5F7899">Eye Fundus Screening:</p>
+        <h2 id="hero-h" style="margin:0;font-size:32px;line-height:1.12;font-weight:400;letter-spacing:-0.02em;color:#0B2545">Get your eyes checked now!</h2>
+      </div>
+      <div style="position:relative;z-index:2;margin-top:auto;padding-top:28px">
+        <a class="cta" href="Book.dc.html">Book an Appointment<span class="cta-i"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"></path></svg></span></a>
+      </div>
+      <img class="mascot" src="../assets/peeksee-mascot.png" alt="Peeksee mascot waving">
+    </section>
+
+    <section class="panel" aria-labelledby="app-h">
+      <div class="ph">
+        <span class="ph-i"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="3"></rect><path d="M16 2v4M8 2v4M3 10h18"></path></svg></span>
+        <h2 class="pt" id="app-h">My Appointments</h2>
+        <a class="more" href="Appointments.dc.html">View all<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg></a>
+      </div>
+      <div>
+        <div class="ap">
+          <div class="dt"><span class="dt-m">Aug</span><span class="dt-d">28</span></div>
+          <div style="flex:1;min-width:0">
+            <div class="ap-t">Cataract Eye Fundus Screening</div>
+            <div class="ap-s">Fri · 10:30 – 11:30 AM</div>
+            <div class="ap-s">Jean Grey · Health worker</div>
+          </div>
+          <span class="bd b-conf">Confirmed</span>
+        </div>
+        <div class="ap">
+          <div class="dt"><span class="dt-m">Aug</span><span class="dt-d">27</span></div>
+          <div style="flex:1;min-width:0">
+            <div class="ap-t">Cataract Eye Fundus Screening</div>
+            <div class="ap-s">Thu · 10:30 – 11:30 AM</div>
+            <div class="ap-s">Jean Grey · Health worker</div>
+          </div>
+          <span class="bd b-canc">Cancelled</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel g-wide" aria-labelledby="scr-h">
+      <div class="ph">
+        <span class="ph-i"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="4" y="11" width="3.2" height="9" rx="1.2"></rect><rect x="10.4" y="5" width="3.2" height="15" rx="1.2"></rect><rect x="16.8" y="8" width="3.2" height="12" rx="1.2"></rect></svg></span>
+        <h2 class="pt" id="scr-h">Screening History</h2>
+        <a class="more" href="Reports.dc.html">View all reports<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg></a>
+      </div>
+      <div style="overflow-x:auto">
+        <div style="min-width:560px;display:flex;flex-direction:column;gap:4px">
+          <div class="srow h" role="presentation"><span>ID</span><span>Screening</span><span>Date</span><span>Time</span><span></span></div>
+          <sc-for list="{{screenings}}" as="s" hint-placeholder-count="4">
+            <a class="srow r" href="ReportDetail.dc.html" aria-label="{{s.aria}}"><span style="font-weight:600">{{s.id}}</span><span>Cataract Eye Fundus Screening</span><span>{{s.date}}</span><span style="color:#4A6488">10:30 – 11:30 AM</span><span class="chev"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg></span></a>
+          </sc-for>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1040}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { menuOpen: false };
+  }
+  renderVals() {
+    const screenings = [
+      { id: 'P001', date: 'Aug 3, 2026' },
+      { id: 'P001', date: 'Aug 2, 2026' },
+      { id: 'P001', date: 'Jul 2, 2026' },
+      { id: 'P001', date: 'Jun 2, 2026' }
+    ].map((s) => Object.assign({}, s, { aria: 'Open report ' + s.id + ', ' + s.date }));
+    return {
+      menuOpen: this.state.menuOpen,
+      toggleMenu: () => this.setState({ menuOpen: !this.state.menuOpen }),
+      screenings: screenings
+    };
+  }
+}
+</script>
+</body>
+</html>

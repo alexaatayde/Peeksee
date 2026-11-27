@@ -1,0 +1,115 @@
+import { api, ApiError } from './api';
+import type { PupilDetection } from './pupilGuidance';
+
+/**
+ * Feeds live-preview frames the browser ALREADY has (the unit camera's
+ * Safari-safe stream, see lib/camera) to POST /api/camera/pupil:
+ *  - newest frame only, one request in flight (adapts to sidecar latency;
+ *    no queue, no buffering), at most one request per minIntervalMs;
+ *  - the same frame is never sent twice; no picture (capturing, dropped)
+ *    → onIdle, nothing sent;
+ *  - 429 (server busy) skips the frame; sidecar unavailable → onUnavailable
+ *    and a slower retry; stop() aborts the in-flight request.
+ * Never opens the camera and never triggers a capture.
+ */
+
+export interface PupilSamplerOptions {
+  getFrame: () => Blob | null;
+  onDetection: (d: PupilDetection) => void;
+  /** Guidance unavailable (message) or available again (null). */
+  onUnavailable?: (message: string | null) => void;
+  /** No live picture right now. */
+  onIdle?: () => void;
+  detect?: (frame: Blob, signal: AbortSignal) => Promise<PupilDetection>;
+  minIntervalMs?: number;
+  idlePollMs?: number;
+  retryMs?: number;
+}
+
+export const detectPupil = (frame: Blob, signal: AbortSignal) =>
+  api<PupilDetection>('/api/camera/pupil', {
+    method: 'POST',
+    body: frame,
+    headers: { 'Content-Type': 'image/jpeg' },
+    signal,
+  });
+
+export function createPupilSampler(options: PupilSamplerOptions) {
+  const detect = options.detect ?? detectPupil;
+  const minIntervalMs = options.minIntervalMs ?? 140;
+  const idlePollMs = options.idlePollMs ?? 60;
+  const retryMs = options.retryMs ?? 4_000;
+  let stopped = true;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let controller: AbortController | null = null;
+  let lastSent: Blob | null = null;
+  let unavailable = false;
+
+  const schedule = (ms: number) => {
+    if (!stopped) timer = setTimeout(tick, ms);
+  };
+
+  async function tick() {
+    timer = null;
+    if (stopped) return;
+    const frame = options.getFrame();
+    if (!frame) {
+      lastSent = null;
+      options.onIdle?.();
+      schedule(idlePollMs);
+      return;
+    }
+    if (frame === lastSent) {
+      schedule(idlePollMs / 2);
+      return;
+    }
+    lastSent = frame;
+    const started = Date.now();
+    controller = new AbortController();
+    try {
+      const d = await detect(frame, controller.signal);
+      if (stopped) return;
+      if (unavailable) {
+        unavailable = false;
+        options.onUnavailable?.(null);
+      }
+      options.onDetection(d);
+    } catch (err) {
+      if (stopped || (err as { name?: string }).name === 'AbortError') return;
+      if (err instanceof ApiError && err.status === 429) {
+        schedule(minIntervalMs);
+        return;
+      }
+      unavailable = true;
+      options.onUnavailable?.(
+        err instanceof ApiError && err.code === 'PUPIL_UNAVAILABLE'
+          ? 'Pupil guidance unavailable — the vision service is not running.'
+          : 'Pupil guidance unavailable right now.',
+      );
+      schedule(retryMs);
+      return;
+    } finally {
+      controller = null;
+    }
+    schedule(Math.max(0, minIntervalMs - (Date.now() - started)));
+  }
+
+  return {
+    start() {
+      if (!stopped) return;
+      stopped = false;
+      lastSent = null;
+      schedule(0);
+    },
+    stop() {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      timer = null;
+      controller?.abort();
+      controller = null;
+    },
+    get running() {
+      return !stopped;
+    },
+  };
+}

@@ -1,4 +1,4 @@
-import type { GpioProvider, GpioStatus, LedMode } from './index.js';
+import type { GpioProvider, GpioStatus, Led, LedMode } from './index.js';
 import type { CaptureResult } from '../camera/index.js';
 
 export interface MockGpioOptions {
@@ -13,13 +13,14 @@ export interface MockGpioOptions {
 export function createMockGpioProvider(options: MockGpioOptions = {}): GpioProvider {
   const log = options.log ?? (() => undefined);
   let mode: LedMode = 'off';
-  let intensity = 100;
+  const levels: Record<Led, number> = { ir: 100, white: 100 };
+  const clamp = (p: number) => Math.max(0, Math.min(100, Math.round(p)));
 
   return {
     mode: 'mock',
 
     async getStatus(): Promise<GpioStatus> {
-      return { provider: 'mock', mode, intensity, available: true };
+      return { provider: 'mock', mode, intensity: levels[mode === 'white' ? 'white' : 'ir'], levels: { ...levels }, available: true };
     },
 
     async setMode(next: LedMode): Promise<void> {
@@ -28,8 +29,13 @@ export function createMockGpioProvider(options: MockGpioOptions = {}): GpioProvi
     },
 
     async setIntensity(percent: number): Promise<void> {
-      intensity = Math.max(0, Math.min(100, Math.round(percent)));
-      log(`gpio: intensity ${intensity}%`);
+      levels.ir = levels.white = clamp(percent);
+      log(`gpio: intensity ${levels.ir}%`);
+    },
+
+    async setLevel(led: Led, percent: number): Promise<void> {
+      levels[led] = clamp(percent);
+      log(`gpio: ${led} level ${levels[led]}%`);
     },
 
     async runCaptureSequence(capture) {

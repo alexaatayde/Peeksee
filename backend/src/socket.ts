@@ -3,16 +3,19 @@ import { Server as SocketServer } from 'socket.io';
 import type Database from 'better-sqlite3-multiple-ciphers';
 import type { AppConfig } from './config.js';
 import { findUserById } from './db/index.js';
+import { isAccountLinked } from './services/accountLinking.js';
 import { verifyToken } from './lib/jwt.js';
 import { AUTH_COOKIE } from './middleware/auth.js';
-import { setSocketServer } from './socket/events.js';
+import { sessionRoom, setSocketServer, STAFF_ROOM } from './socket/events.js';
 
 /**
  * Socket.IO server (Increment 3):
  *  - Authenticates with the same httpOnly JWT cookie as REST.
- *  - Rooms: `user:{id}` (personal) and `screening:{id}` (joined explicitly).
+ *  - Rooms: `user:{id}` (personal), `staff` (all operators, auto-joined) and
+ *    `screening:{id}` (joined explicitly).
  *  - `screening:join` is room-authorized: operators/admin/superadmin may join
- *    any screening; patients only their own. Unknown screenings (stale tabs)
+ *    any screening; patients only their own, and only once its results are
+ *    released (migration 009). Unknown screenings (stale tabs)
  *    get `screening:stale` instead of a silent join.
  *  - All server-emitted events carry unique `eventId`s (see socket/events.ts)
  *    so clients can dedupe across reconnects; on reconnect the client re-joins
@@ -36,13 +39,22 @@ export function attachSocket(server: HttpServer, db: Database.Database, config: 
     if (!payload) return next(new Error('unauthorized'));
     const user = findUserById(db, payload.sub);
     if (!user || user.status !== 'active') return next(new Error('unauthorized'));
+    // A session ended from the SuperAdmin Sessions screen (or Settings) can't open sockets.
+    if (payload.jti && db.prepare(`SELECT 1 FROM sessions WHERE jti = ? AND revoked_at IS NOT NULL`).get(payload.jti)) {
+      return next(new Error('unauthorized'));
+    }
     socket.data.userId = user.id;
     socket.data.role = user.role;
+    socket.data.jti = payload.jti;
     next();
   });
 
   io.on('connection', (socket) => {
     socket.join(`user:${String(socket.data.userId)}`);
+    // Per-session room so ending a session also drops its live connection.
+    if (socket.data.jti) socket.join(sessionRoom(socket.data.jti as string));
+    // Operators share a room for unit-wide updates (appointment:update).
+    if (OPERATOR_ROLES.has(socket.data.role)) socket.join(STAFF_ROOM);
 
     socket.on('screening:join', (msg: unknown, ack?: (res: unknown) => void) => {
       const screeningId = Number((msg as { screeningId?: unknown } | null)?.screeningId);
@@ -71,6 +83,17 @@ export function attachSocket(server: HttpServer, db: Database.Database, config: 
           .get(screening.patient_id, socket.data.userId);
         if (!own) {
           respond({ ok: false, reason: 'forbidden' });
+          return;
+        }
+        // Live events carry AI results (screening:result), so patients may
+        // only follow a screening once its results have been released.
+        if (screening.status !== 'released') {
+          respond({ ok: false, reason: 'not_released' });
+          return;
+        }
+        // ...and only once staff have linked the account in person.
+        if (!isAccountLinked(db, { id: socket.data.userId, role: socket.data.role })) {
+          respond({ ok: false, reason: 'account_not_linked' });
           return;
         }
       }

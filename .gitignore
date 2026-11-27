@@ -16,3 +16,13 @@ models/*.onnx
 sidecar/models/
 sidecar/.tensor-cache/
 data-e2e-*/
+
+# Design-audit screenshots: large, kept locally only (docs/design-handoff/*/INVENTORY.md lists them)
+docs/design-handoff/**/screenshots/
+sidecar/models/**/*.onnx
+
+# Runtime data from any non-default DATA_DIR (patient captures, clinical PDFs) — never commit
+data-*/
+# Python test cache and on-device debug backups (e.g. camera.ts.before-preview-fix)
+.pytest_cache/
+*.before-*

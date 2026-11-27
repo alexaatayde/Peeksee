@@ -1,0 +1,156 @@
+/*
+ * Health Worker portal additions. The portal renders inside the same `.app`
+ * root as the SuperAdmin portal (styles/admin.css) and uses its tokens; this
+ * file only adds the pieces that portal does not have (semantic tables,
+ * pagination, stepper, choice cards). Everything is scoped under `.app`.
+ */
+
+/* ---------- Breadcrumb line above each page title ---------- */
+.app .hw-crumb{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:0 0 6px;font-size:13px;color:#4A6488}
+.app .hw-crumb a{color:#4A6488;text-decoration:none}
+.app .hw-crumb a:hover{color:#2F6FD0}
+.app .hw-crumb [aria-current]{color:#0B2545;font-weight:500}
+
+/* ---------- Buttons: sizes, states ---------- */
+.app .btn.sm,.app .btn2.sm,.app .btn3.sm{min-height:36px;padding:0 14px;font-size:13px;gap:6px}
+.app .btn:disabled,.app .btn2:disabled,.app .btn3:disabled,.app .kb:disabled,.app .fchip:disabled,
+.app .btn[aria-disabled="true"],.app .btn2[aria-disabled="true"]{opacity:.5;cursor:not-allowed;filter:none}
+.app .btn2:disabled:hover,.app .kb:disabled:hover{background:#fff}
+.app .btn:focus-visible,.app .btn2:focus-visible,.app .btn3:focus-visible,.app .kb:focus-visible,
+.app .fchip:focus-visible,.app .ni:focus-visible,.app .rb:focus-visible,.app .who:focus-visible,
+.app .choice:focus-visible,.app .pgb:focus-visible{outline:2px solid #2F6FD0;outline-offset:2px}
+.app .btn-danger{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:0 18px;border-radius:999px;background:#B42318;color:#fff;font-weight:500;font-size:14px;border:0;cursor:pointer;white-space:nowrap}
+.app .btn-danger:hover{background:#912018}
+.app .btn-danger:disabled{opacity:.6;cursor:not-allowed}
+.app .kb.sm{width:36px;height:36px}
+.app .kb.ok:hover{background:#E2EDD6;color:#2F4B16}
+.app .kb.no:hover{background:#FFE4D4;color:#9E3A0C}
+.app .spin{display:inline-block;width:14px;height:14px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;animation:hw-spin .8s linear infinite;flex:none}
+@keyframes hw-spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.app .spin{animation-duration:2.4s}}
+
+/* ---------- Extra badge tones (screening / appointment status) ---------- */
+.app .b-ok{background:#E2EDD6;color:#3B5E1C}
+.app .b-alert{background:#FDE4E1;color:#9B1C1C}
+.app .b-mute{background:#EEF2F7;color:#4A6488}
+
+/* ---------- Search field inside a panel (always visible, unlike the header .srch) ---------- */
+.app .hw-search{display:flex;align-items:center;gap:10px;min-height:48px;padding:0 16px;border:1px solid #D5E1F1;border-radius:999px;background:#fff;color:#4A6488;flex:1 1 320px;max-width:520px}
+.app .hw-search:focus-within{outline:2px solid #2F6FD0;outline-offset:1px}
+.app .hw-search input{border:0;outline:0;background:transparent;font-size:15px;color:#0B2545;width:100%;min-width:0}
+.app .hw-search input::placeholder{color:#5F7899}
+.app .hw-search kbd{font-family:inherit;font-size:11px;font-weight:600;color:#4A6488;background:#F0F5FB;border:1px solid #DDE7F4;border-radius:6px;padding:1px 6px;flex:none}
+
+/* ---------- Toolbar row above a table ---------- */
+.app .hw-bar{display:flex;flex-wrap:wrap;align-items:center;gap:12px 16px;margin-bottom:18px}
+.app .hw-bar .sp{flex:1}
+
+/* ---------- Semantic <table> drawn as the .tbl row cards ---------- */
+.app .rtbl{width:100%;border-collapse:separate;border-spacing:0 8px;margin:-8px 0 0;font-size:15px;table-layout:auto}
+.app .rtbl th{font-size:13px;font-weight:400;color:#4A6488;text-align:left;padding:6px 14px 0;white-space:nowrap}
+.app .rtbl th:first-child{padding-left:18px}
+.app .rtbl td{background:#fff;border-top:1px solid #DDE7F4;border-bottom:1px solid #DDE7F4;padding:10px 14px;height:64px;vertical-align:middle}
+.app .rtbl td:first-child{border-left:1px solid #DDE7F4;border-radius:18px 0 0 18px;padding-left:18px}
+.app .rtbl td:last-child{border-right:1px solid #DDE7F4;border-radius:0 18px 18px 0;padding-right:18px}
+.app .rtbl td:only-child{border-radius:18px}
+.app .rtbl tbody tr:hover td{border-color:#C9D7EB}
+.app .rtbl .num{font-variant-numeric:tabular-nums;white-space:nowrap}
+.app .rtbl .end{text-align:right}
+.app .hw-empty{padding:36px 16px;text-align:center}
+.app .hw-empty .t1{display:block}
+.app .hw-empty .t2{display:block;margin-top:4px}
+
+/* ---------- Pagination ---------- */
+.app .pg{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-top:18px;font-size:14px;color:#4A6488}
+.app .pg nav{display:flex;flex-wrap:wrap;align-items:center;gap:4px}
+.app .pgb{min-width:40px;height:40px;padding:0 12px;border-radius:999px;border:1px solid transparent;background:transparent;color:#2C4A75;font-size:14px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;font-variant-numeric:tabular-nums}
+.app .pgb:hover{background:#EAF1FA}
+.app .pgb.on{background:#0B2545;color:#fff;font-weight:500}
+.app .pgb.edge{border-color:#D5E1F1;background:#fff}
+.app .pgb:disabled{opacity:.45;cursor:not-allowed;background:transparent}
+
+/* ---------- Segmented control ---------- */
+.app .seg{display:inline-flex;gap:2px;padding:4px;border-radius:999px;background:#F0F5FB;border:1px solid #DDE7F4}
+.app .seg button{min-height:36px;padding:0 14px;border-radius:999px;border:1px solid transparent;background:transparent;color:#2C4A75;font-size:13px;cursor:pointer;white-space:nowrap}
+.app .seg button[aria-checked="true"],.app .seg button[aria-pressed="true"],.app .seg button[aria-selected="true"]{background:#fff;border-color:#D5E1F1;color:#0B2545;font-weight:500;box-shadow:0 1px 2px rgba(11,37,69,.05)}
+.app .seg button:disabled{opacity:.5;cursor:not-allowed}
+
+/* ---------- Choice cards (eye selection, LED mode) ---------- */
+.app .choice{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;min-height:88px;padding:14px;border-radius:20px;border:1.5px solid #DDE7F4;background:#fff;color:#0B2545;font-size:14px;font-weight:500;cursor:pointer;text-align:center}
+.app .choice:hover{border-color:#C9D7EB;background:#F7FAFE}
+.app .choice.on{border-color:#2F6FD0;background:#EAF1FA}
+.app .choice:disabled{opacity:.5;cursor:not-allowed}
+.app .choice .t2{font-weight:400}
+
+/* ---------- Wizard stepper ---------- */
+.app .steps{display:flex;align-items:center;gap:8px;overflow-x:auto;list-style:none;margin:0;padding:2px}
+.app .steps li{display:flex;align-items:center;gap:8px;flex:none}
+.app .steps li+li::before{content:"";width:20px;height:1.5px;background:#D5E1F1}
+.app .step{display:inline-flex;align-items:center;gap:8px;min-height:36px;padding:0 14px 0 6px;border-radius:999px;border:1px solid #DDE7F4;background:#fff;font-size:13px;color:#4A6488}
+.app .step .n{width:24px;height:24px;border-radius:50%;background:#EAF1FA;color:#2C4A75;display:inline-flex;align-items:center;justify-content:center;font-size:12px;font-weight:600}
+.app .step.on{background:#0B2545;border-color:#0B2545;color:#fff;font-weight:500}
+.app .step.on .n{background:#fff;color:#0B2545}
+.app .step.done{background:#E2EDD6;border-color:#E2EDD6;color:#2F4B16}
+.app .step.done .n{background:#fff;color:#3B5E1C}
+
+/* ---------- Key/value grid (patient details) ---------- */
+.app .kvg{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 20px;margin:0}
+.app .kvg div{min-width:0}
+.app .kvg dt{font-size:13px;color:#4A6488}
+.app .kvg dd{margin:2px 0 0;font-size:15px;font-weight:500;overflow-wrap:anywhere}
+.app .kvg .full{grid-column:1 / -1}
+
+/* ---------- Bordered list rows (session history) ---------- */
+.app .lrow{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:64px;padding:10px 16px;background:#fff;border:1px solid #DDE7F4;border-radius:18px;text-decoration:none;color:#0B2545}
+.app a.lrow:hover{border-color:#C9D7EB;color:#0B2545}
+
+/* ---------- Field error text (admin .fld + .inp) ---------- */
+.app .inp[aria-invalid="true"]{border-color:#E8A487}
+.app .fld .err{font-size:13px;color:#9E3A0C}
+.app .req{color:#B42318;margin-left:2px}
+.app select.inp{appearance:none;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%234A6488' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 14px center;padding-right:40px}
+
+/* ---------- Sidebar: horizontal pill track on phones ---------- */
+@media (max-width:760px){
+  .app .side.hw{flex-direction:row;flex-wrap:nowrap;overflow-x:auto;flex-basis:100%;border-radius:999px;padding:6px;gap:4px}
+  .app .side.hw .ng{display:none}
+  .app .side.hw .ni{flex:none;min-height:40px;padding:0 14px}
+  .app .kvg{grid-template-columns:minmax(0,1fr)}
+  .app .panel{padding:20px 18px}
+}
+
+/* ---------- Page column ---------- */
+.app .hw-page{display:flex;flex-direction:column;gap:24px;min-width:0}
+.app .hw-page .top{align-items:center}
+.app .acts-row{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.app .hw-grid{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:24px;align-items:start}
+.app .hw-grid.even{grid-template-columns:repeat(2,minmax(0,1fr))}
+.app .hw-grid.wide{grid-template-columns:minmax(0,7fr) minmax(0,5fr)}
+.app .kpis.three{grid-template-columns:repeat(3,minmax(0,1fr))}
+.app .stack{display:flex;flex-direction:column;gap:24px;min-width:0}
+.app .stack.tight{gap:12px}
+@media (max-width:1080px){
+  .app .hw-grid,.app .hw-grid.even,.app .hw-grid.wide{grid-template-columns:minmax(0,1fr)}
+  .app .kpis.three{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+@media (max-width:760px){.app .kpis.three{grid-template-columns:minmax(0,1fr)}}
+
+/* ---------- Screening workflow timer ---------- */
+.app .hw-timer{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:0 16px;border-radius:999px;border:1px solid #D5E1F1;background:#fff;font-size:15px;font-weight:600;font-variant-numeric:tabular-nums;color:#0B2545}
+.app .hw-timer.over{background:#FFF0C7;border-color:#F1D48A;color:#6B4A00}
+.app .hw-timer-tag{font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:#4A6488}
+.app .hw-timer.over .hw-timer-tag{color:#6B4A00}
+
+/* ---------- Staff booking dialog (Appointments → Book Appointment) ---------- */
+.app .modal.wide{max-width:640px;max-height:calc(100dvh - 32px);overflow-y:auto}
+.app .pick-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+.app .pick{display:flex;align-items:center;gap:12px;width:100%;min-height:56px;padding:8px 14px;border-radius:16px;border:1.5px solid #DDE7F4;background:#fff;color:#0B2545;font-size:15px;text-align:left;cursor:pointer}
+.app .pick:hover{border-color:#C9D7EB;background:#F7FAFE}
+.app .pick.on{border-color:#2F6FD0;background:#EAF1FA}
+.app .pick:focus-visible{outline:2px solid #2F6FD0;outline-offset:2px}
+.app .book-step{display:flex;flex-direction:column;gap:10px;margin:0;padding:0;border:0;min-width:0}
+.app .book-step legend,.app .book-step .lbl{font-size:13px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:#4A6488;padding:0;margin-bottom:2px}
+.app .slot-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}
+.app .slot-grid .fchip{justify-content:center;width:100%}
+.app .slot-grid .fchip:disabled{text-decoration:line-through}
+.app .pick:disabled{opacity:.6;cursor:not-allowed;background:#F7FAFE}

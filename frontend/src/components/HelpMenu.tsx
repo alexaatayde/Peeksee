@@ -1,10 +1,34 @@
+import type { ReactNode } from 'react';
 import { useAuth } from '../stores/auth';
 import { HeaderPanel, headerIconButtonClass, useHeaderPopover } from './HeaderPopover';
 import { IconHelp } from './icons';
 
+const OPERATOR_ROLES = ['superadmin', 'admin', 'healthworker'];
+
 const SECTIONS: { title: string; body: string; roles?: string[] }[] = [
   {
     title: 'Dashboard',
+    body: 'Your upcoming appointments and latest screenings at a glance. Book an Appointment starts a new booking.',
+    roles: ['patient'],
+  },
+  {
+    title: 'My Reports',
+    body: 'Your screening results, newest first. Open one to preview the report and download it as a PDF. Screenings still being reviewed show Pending Results.',
+    roles: ['patient'],
+  },
+  {
+    title: 'Appointments',
+    body: 'Book a date and time, then track your bookings. Pending and Confirmed appointments can be cancelled from View details.',
+    roles: ['patient'],
+  },
+  {
+    title: 'Settings',
+    body: 'Update your name, email, phone and password, and see the devices signed in to your account.',
+    roles: ['patient'],
+  },
+  {
+    title: 'Dashboard',
+    roles: OPERATOR_ROLES,
     body: 'Live totals for patients, active sessions and today’s screenings, with trend chips comparing the last 7 days to the week before. Charts break patients down by age and monthly registrations; the calendar shows screening activity per day.',
   },
   {
@@ -14,7 +38,8 @@ const SECTIONS: { title: string; body: string; roles?: string[] }[] = [
   },
   {
     title: 'Screening sessions',
-    body: 'A session walks through Preparation, Alignment, Capture, Processing and Result. Reports can be generated and printed from the result screen.',
+    body: 'A session walks through Preparation, Alignment, Capture, Processing and Result. The Screening Report can be generated and downloaded from the result screen.',
+    roles: OPERATOR_ROLES,
   },
   {
     title: 'Users',
@@ -24,10 +49,12 @@ const SECTIONS: { title: string; body: string; roles?: string[] }[] = [
   {
     title: 'Notifications',
     body: 'The bell lists work waiting on you — access requests, patients awaiting verification and sessions still in progress. Items clear once the work is done.',
+    roles: OPERATOR_ROLES,
   },
   {
     title: 'Navigation',
     body: 'Use the left sidebar (the ☰ menu on small screens) to move between sections. The breadcrumb at the top always links back to the Dashboard. Settings holds your profile and password.',
+    roles: OPERATOR_ROLES,
   },
 ];
 
@@ -35,7 +62,20 @@ const SECTIONS: { title: string; body: string; roles?: string[] }[] = [
  * Header help button and its popover explaining the main features and navigation.
  * Shares the notifications panel's chrome, anchoring and dismissal (see HeaderPopover).
  */
-export function HelpMenu({ pathname }: { pathname: string }) {
+export function HelpMenu({
+  pathname,
+  className = 'hidden sm:block',
+  label = 'Help & Support',
+  buttonClassName,
+  icon,
+}: {
+  pathname: string;
+  /** Optional overrides for the patient portal header; defaults are the shell's. */
+  className?: string;
+  label?: string;
+  buttonClassName?: string;
+  icon?: ReactNode;
+}) {
   const role = useAuth((s) => s.user?.role);
   const { open, setOpen, close, rootRef, buttonRef } = useHeaderPopover(pathname);
 
@@ -44,25 +84,25 @@ export function HelpMenu({ pathname }: { pathname: string }) {
   return (
     // Static root, like NotificationsMenu: the panel positions against the (relative) utility-controls row.
     // Phones have no help button (the nav drawer covers it).
-    <div ref={rootRef} className="hidden sm:block">
+    <div ref={rootRef} className={className}>
       <button
         ref={buttonRef}
         type="button"
-        aria-label="Help & Support"
+        aria-label={label}
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls="help-panel"
-        title="Help & Support"
+        title={label}
         onClick={() => setOpen((v) => !v)}
-        className={headerIconButtonClass(open)}
+        className={buttonClassName ?? headerIconButtonClass(open)}
       >
-        <IconHelp />
+        {icon ?? <IconHelp />}
       </button>
 
       {open && (
         <HeaderPanel
           id="help-panel"
-          title="Help & Support"
+          title={label}
           closeLabel="Close help"
           onClose={close}
           focusClose
@@ -70,7 +110,7 @@ export function HelpMenu({ pathname }: { pathname: string }) {
             <button
               type="button"
               onClick={close}
-              className="px-4 py-2 rounded-full bg-[#185699] text-white text-xs font-semibold hover:opacity-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#185699]/50"
+              className="px-4 py-2 rounded-full bg-[#123A6B] text-white text-xs font-semibold hover:opacity-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#123A6B]/50"
             >
               Got it
             </button>

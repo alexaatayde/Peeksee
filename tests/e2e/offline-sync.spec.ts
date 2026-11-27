@@ -86,7 +86,8 @@ test('logout leaves no patient data in IndexedDB and no key in sessionStorage', 
   });
   expect(before.length).toBeGreaterThan(0);
 
-  // Sign out through the shell.
+  // Sign out through the shell (Log out lives in the header user menu).
+  await page.locator('button.who').click();
   await page.getByRole('button', { name: 'Log out' }).click();
   await expect(page).toHaveURL(/login/);
 

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import { createTestContext, insertActiveUser, loginCookie, type TestContext } from './helpers.js';
+import { createTestContext, insertActiveUser, loginCookie, type TestContext, loginPath } from './helpers.js';
 
 /** Settings endpoints (Increment 4): own profile, password change, device
  *  session list + revoke (Stitch Settings page backing). */
@@ -15,7 +15,7 @@ describe('settings', () => {
 
   async function hwAgent() {
     const agent = request.agent(ctx.app);
-    await agent.post('/api/auth/login').send({ email: 'hw@test.local', password: 'password-123' });
+    await agent.post(loginPath('hw@test.local')).send({ email: 'hw@test.local', password: 'password-123' });
     return agent;
   }
 
@@ -62,7 +62,7 @@ describe('settings', () => {
     expect(other.status).toBe(401);
     expect((await hw.get('/api/auth/me')).status).toBe(200);
     // The new password works for fresh logins.
-    const relogin = await request(ctx.app).post('/api/auth/login').send({ email: 'hw@test.local', password: 'new-password-123' });
+    const relogin = await request(ctx.app).post(loginPath('hw@test.local')).send({ email: 'hw@test.local', password: 'new-password-123' });
     expect(relogin.status).toBe(200);
 
     const actions = (ctx.db.prepare(`SELECT action FROM audit_logs ORDER BY id`).all() as { action: string }[]).map((r) => r.action);

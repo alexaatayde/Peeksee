@@ -11,7 +11,7 @@ run + overlay would exceed it, no heatmap is produced and the UI hides the
 section (per the locked heatmap policy).
 """
 
-import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -19,6 +19,8 @@ import cv2
 import numpy as np
 import onnx
 import onnxruntime as ort
+
+from ..preprocess.pipeline import encode_png_rgb
 
 _HEATMAP_CMAP = cv2.COLORMAP_JET
 
@@ -37,21 +39,36 @@ def _find_gap_head(model: onnx.ModelProto) -> tuple[str, np.ndarray, str]:
     gap = next((n for n in graph.node if n.op_type == "GlobalAveragePool"), None)
     if gap is None:
         raise GradCamUnavailable("no GlobalAveragePool node")
-    # The tensor feeding GAP is the final conv output.
+    # The tensor feeding GAP holds the final feature maps (Grad-CAM's input).
+    # Real networks put an activation between the last conv and GAP (ReLU;
+    # SiLU in EfficientNet), so only require that the graph is convolutional.
     gap_input = gap.input[0]
-    conv = by_output.get(gap_input)
-    if conv is None or conv.op_type not in ("Conv", "ConvInteger"):
-        raise GradCamUnavailable("GAP input is not a convolution output")
+    if by_output.get(gap_input) is None or not any(n.op_type in ("Conv", "ConvInteger") for n in graph.node):
+        raise GradCamUnavailable("GAP input is not produced by a convolutional feature extractor")
 
     # Linear head consuming the GAP output: MatMul/Gemm with a weight initializer.
-    head = next((n for n in graph.node if n.op_type in ("MatMul", "Gemm") and gap.output[0] in n.input), None)
+    # Exports usually put a Flatten (or Reshape/Squeeze) between GAP and the
+    # head (PyTorch: avgpool → flatten → Linear), so follow those through.
+    pooled = gap.output[0]
+    passthrough = ("Flatten", "Reshape", "Squeeze")
+    for _ in range(4):
+        nxt = next((n for n in graph.node if n.op_type in passthrough and n.input and n.input[0] == pooled), None)
+        if nxt is None:
+            break
+        pooled = nxt.output[0]
+    head = next((n for n in graph.node if n.op_type in ("MatMul", "Gemm") and pooled in n.input), None)
     if head is None:
         raise GradCamUnavailable("no linear head after GAP")
-    weight_name = head.input[1] if head.op_type == "MatMul" else head.input[1]
+    weight_name = head.input[1]
     weight = next((init for init in graph.initializer if init.name == weight_name), None)
     if weight is None:
         raise GradCamUnavailable("head weight is not an initializer")
-    matrix = onnx.numpy_helper.to_array(weight)  # (classes, channels)
+    matrix = onnx.numpy_helper.to_array(weight)
+    # Gemm(transB=1) stores (classes, channels); MatMul / Gemm(transB=0) store
+    # (channels, classes). Normalize to (classes, channels).
+    trans_b = next((a.i for a in head.attribute if a.name == "transB"), 0) if head.op_type == "Gemm" else 0
+    if not trans_b:
+        matrix = matrix.T
     return gap_input, matrix, gap.output[0]
 
 
@@ -72,45 +89,73 @@ def build_truncated_model(model_path: Path) -> tuple[bytes, np.ndarray, str, str
     return truncated.SerializeToString(), weights, conv_output, input_name
 
 
-def _overlay(original_bgr: np.ndarray, heat: np.ndarray, alpha: float = 0.4) -> np.ndarray:
-    """Resizes the heatmap to the original frame and overlays it."""
+_truncated_cache: dict[str, tuple[tuple[int, int], tuple[ort.InferenceSession, np.ndarray, str, str]]] = {}
+_truncated_lock = threading.Lock()
+
+
+def get_truncated(model_path: Path) -> tuple[ort.InferenceSession, np.ndarray, str, str]:
+    """Cached (truncated session, head weights, conv output, input name) per
+    model file — built once (in memory), rebuilt when the file changes.
+    Raises GradCamUnavailable when the model has no GAP→linear head."""
+    stat = Path(model_path).stat()
+    fingerprint = (stat.st_size, stat.st_mtime_ns)
+    key = str(model_path)
+    with _truncated_lock:
+        cached = _truncated_cache.get(key)
+        if cached and cached[0] == fingerprint:
+            return cached[1]
+    model_bytes, weights, conv_output, input_name = build_truncated_model(Path(model_path))
+    # Loaded from memory: nothing is written to disk (no temp model file).
+    truncated = ort.InferenceSession(model_bytes, providers=["CPUExecutionProvider"])
+    entry = (truncated, weights, conv_output, input_name)
+    with _truncated_lock:
+        _truncated_cache[key] = (fingerprint, entry)
+    return entry
+
+
+def _overlay(original_rgb: np.ndarray, heat: np.ndarray, alpha: float = 0.4) -> np.ndarray:
+    """Resizes the heatmap to the original frame and overlays it (RGB in/out)."""
     heat_u8 = np.uint8(255 * heat)
-    colored = cv2.applyColorMap(heat_u8, _HEATMAP_CMAP)
-    colored = cv2.resize(colored, (original_bgr.shape[1], original_bgr.shape[0]))
-    return cv2.addWeighted(original_bgr, 1.0 - alpha, colored, alpha, 0)
+    colored = cv2.cvtColor(cv2.applyColorMap(heat_u8, _HEATMAP_CMAP), cv2.COLOR_BGR2RGB)
+    colored = cv2.resize(colored, (original_rgb.shape[1], original_rgb.shape[0]))
+    return cv2.addWeighted(original_rgb, 1.0 - alpha, colored, alpha, 0)
 
 
 def compute_gradcam(
-    session: "object",  # InferenceSession-like (run_raw)
+    session: "object",  # InferenceSession (prepare_input)
     tensor: np.ndarray,
-    original_bgr: np.ndarray,
+    original_rgb: np.ndarray,
     model_path: Path,
     predicted_class_idx: int,
     budget_ms: float,
+    sign: float = 1.0,
 ) -> dict | None:
     """Returns {b64, mime, width, height} when Grad-CAM fits the budget,
-    else None (the UI hides the heatmap section)."""
+    else None (the UI hides the heatmap section). `sign` = -1 explains the
+    negative class of a single-output (sigmoid) head."""
     started = time.perf_counter()
     try:
-        model_bytes, weights, conv_output, input_name = build_truncated_model(model_path)
-    except GradCamUnavailable:
+        truncated, weights, conv_output, input_name = get_truncated(model_path)
+    except (GradCamUnavailable, OSError):
         return None
 
-    with tempfile.NamedTemporaryFile(suffix=".onnx", delete=False) as tmp:
-        tmp.write(model_bytes)
-        truncated_path = Path(tmp.name)
-    try:
-        truncated = ort.InferenceSession(str(truncated_path), providers=["CPUExecutionProvider"])
-        activations = truncated.run([conv_output], {input_name: tensor})[0]  # (1, C, h, w)
-    finally:
-        truncated_path.unlink(missing_ok=True)
+    feed = session.prepare_input(tensor) if hasattr(session, "prepare_input") else tensor
+    activations = np.asarray(truncated.run([conv_output], {input_name: feed})[0], dtype=np.float32)
 
     spent = (time.perf_counter() - started) * 1000.0
     if spent >= budget_ms:
         return None  # over budget — omit (policy)
 
-    acts = np.asarray(activations, dtype=np.float32)[0]  # (C, h, w)
-    class_weights = weights[predicted_class_idx]  # (C,)
+    if activations.ndim != 4 or predicted_class_idx >= weights.shape[0]:
+        return None
+    channels = weights.shape[1]
+    if activations.shape[1] == channels:
+        acts = activations[0]  # (C, h, w)
+    elif activations.shape[3] == channels:
+        acts = np.transpose(activations[0], (2, 0, 1))  # NHWC feature maps
+    else:
+        return None
+    class_weights = weights[predicted_class_idx] * sign  # (C,)
     heat = np.tensordot(class_weights, acts, axes=(0, 0))  # (h, w)
     heat = np.maximum(heat, 0)
     if float(heat.max()) <= 1e-9:
@@ -118,15 +163,12 @@ def compute_gradcam(
     heat = heat / heat.max()
     heat = cv2.resize(heat, (224, 224))
 
-    overlay = _overlay(original_bgr, heat)
-    ok, encoded = cv2.imencode(".png", overlay)
-    if not ok:
-        return None
+    overlay = _overlay(original_rgb, heat)
     import base64
 
     return {
-        "b64": base64.b64encode(encoded.tobytes()).decode("ascii"),
+        "b64": base64.b64encode(encode_png_rgb(overlay)).decode("ascii"),
         "mime": "image/png",
-        "width": int(original_bgr.shape[1]),
-        "height": int(original_bgr.shape[0]),
+        "width": int(original_rgb.shape[1]),
+        "height": int(original_rgb.shape[0]),
     }

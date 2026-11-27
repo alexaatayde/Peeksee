@@ -7,6 +7,15 @@ import { Errors } from '../lib/ApiError.js';
 
 export const AUTH_COOKIE = 'peeksee_token';
 
+/** How often a session's last_seen_at is written (one UPDATE per minute at most). */
+export const LAST_SEEN_THROTTLE_MS = 60_000;
+
+/** The caller's address without the IPv4-mapped IPv6 prefix ("::ffff:"). */
+export function clientIp(req: Request): string | null {
+  const ip = req.ip ?? req.socket?.remoteAddress ?? null;
+  return ip ? ip.replace(/^::ffff:/, '') : null;
+}
+
 declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
   namespace Express {
@@ -29,20 +38,30 @@ export function createAuthMiddleware(db: Database.Database, config: Pick<AppConf
     const user = findUserById(db, payload.sub);
     // A revoked session (Settings → sign out other devices) fails auth even
     // though the token itself is still unexpired.
+    let session: { id: number; revoked_at: string | null; last_seen_at: string | null } | undefined;
     if (payload.jti) {
-      const revoked = db
-        .prepare(`SELECT 1 FROM sessions WHERE jti = ? AND revoked_at IS NOT NULL`)
-        .get(payload.jti);
-      if (revoked) return next();
+      session = db
+        .prepare(`SELECT id, revoked_at, last_seen_at FROM sessions WHERE jti = ?`)
+        .get(payload.jti) as typeof session;
+      if (session?.revoked_at) return next();
     }
     // Active accounts attach. Patients whose email is verified attach too:
     // activation is email-driven now, so a verified patient may still be
-    // 'pending' until the Admin issues the Patient ID (which never blocks
-    // sign-in — it only gates screening results and reports).
-    if (user && (user.status === 'active' || (user.role === 'patient' && user.email_verified === 1))) {
+    // 'pending' (the Patient ID is assigned automatically at registration;
+    // a missing ID only gates screening results and reports, as a fallback).
+    // A deactivated ('disabled') account never attaches, whatever its role.
+    if (
+      user &&
+      user.status !== 'disabled' &&
+      (user.status === 'active' || (user.role === 'patient' && user.email_verified === 1))
+    ) {
       req.user = user;
       req.portal = payload.portal;
       req.sessionJti = payload.jti;
+      // Sessions screen: "last seen", throttled to keep writes off every request.
+      if (session && (!session.last_seen_at || Date.now() - Date.parse(session.last_seen_at) >= LAST_SEEN_THROTTLE_MS)) {
+        db.prepare(`UPDATE sessions SET last_seen_at = ? WHERE id = ?`).run(new Date().toISOString(), session.id);
+      }
     }
     next();
   }

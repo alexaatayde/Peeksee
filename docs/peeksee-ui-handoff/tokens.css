@@ -1,0 +1,84 @@
+/* Peeksee Patient Portal — design tokens
+   Source of truth for colour, type, radius, spacing and shadow.
+   Every value below is used verbatim in /reference/*.dc.html. */
+
+@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap");
+
+:root {
+  /* ---------- Text ---------- */
+  --pk-ink:            #0B2545; /* headings, primary text, values */
+  --pk-text-2:         #23406A; /* body copy inside remarks / report doc */
+  --pk-text-nav:       #2C4A75; /* inactive nav items */
+  --pk-muted:          #4A6488; /* labels, subtitles, supporting text (≥4.5:1 on all surfaces) */
+  --pk-muted-large:    #5F7899; /* ONLY for ≥24px display text (hero first line) */
+  --pk-disabled:       #8AA0BD; /* out-of-month dates, chevrons at rest */
+
+  /* ---------- Surfaces ---------- */
+  --pk-bg:             #F5F8FC; /* page background */
+  --pk-surface:        #FBFDFF; /* outlined panel */
+  --pk-card:           #FFFFFF; /* inner cards, inputs, rows */
+  --pk-fill:           #EAF1FA; /* filled panel, date tiles, hover */
+  --pk-track:          #F0F5FB; /* pill-nav track, segmented controls */
+  --pk-hover:          #E3ECF8; /* nav item / chip hover */
+  --pk-tint:           #E6EEF9; /* icon circles, dividers */
+  --pk-hero-from:      #E9F0FA; /* hero gradient start (165deg) */
+  --pk-hero-to:        #DAE6F6; /* hero gradient end */
+
+  /* ---------- Borders ---------- */
+  --pk-border-panel:   #DEE8F5; /* 1.5px around outlined panels */
+  --pk-border:         #DDE7F4; /* 1px around inner cards / rows */
+  --pk-border-ctrl:    #D9E4F3; /* round icon buttons, pills */
+  --pk-border-active:  #D5E1F1; /* active nav pill */
+  --pk-border-input:   #D3DFF0; /* text inputs */
+  --pk-border-hover:   #C9D7EB; /* hovered rows */
+
+  /* ---------- Brand / action ---------- */
+  --pk-navy:           #123A6B; /* strong fills: Confirmed badge, dark buttons, switch on, selected slot */
+  --pk-link:           #2F6FD0; /* text links, link hover, icon glyphs */
+  --pk-accent:         #F5793B; /* complementary orange */
+  --pk-accent-from:    #FFA36F; /* primary CTA gradient start (90deg) */
+  --pk-accent-icon:    #F06A28; /* orange icon glyphs */
+  --pk-peach:          #FFE4D4; /* calendar range, cancelled badge, avatar tint */
+  --pk-peach-border:   #FFD3BA;
+
+  /* ---------- Status badges (bg / text) ---------- */
+  --pk-st-confirmed-bg: #123A6B;  --pk-st-confirmed-fg: #FFFFFF;
+  --pk-st-pending-bg:   #DCE7F6;  --pk-st-pending-fg:   #23406A;
+  --pk-st-cancelled-bg: #FFE4D4;  --pk-st-cancelled-fg: #9E3A0C;
+  --pk-st-na-bg:        #F1EFC8;  --pk-st-na-fg:        #5E540A;
+  --pk-st-completed-bg: #E2EDD6;  --pk-st-completed-fg: #3B5E1C;
+  --pk-st-referral-bg:  #F5793B;  --pk-st-referral-fg:  #0B2545;
+  --pk-success-bg:      #E2EDD6;  --pk-success-fg:      #2F4B16;
+
+  /* ---------- Typography ---------- */
+  --pk-font: "Inter", system-ui, sans-serif;
+  --pk-fs-h1: 34px;        /* page title, 600, -0.025em, lh 1.15 (28px ≤760px) */
+  --pk-fs-display: 32px;   /* hero two-line statement, 400, -0.02em, lh 1.12 */
+  --pk-fs-title: 17px;     /* card / section title, 500, -0.01em */
+  --pk-fs-sub: 16px;       /* page subtitle, 400, muted */
+  --pk-fs-body: 15px;      /* body, values, nav, buttons; lh 1.45 */
+  --pk-fs-small: 14px;     /* links, remarks text */
+  --pk-fs-label: 13px;     /* labels, meta, table headers, muted */
+  --pk-fs-badge: 12px;     /* status badges, 500 */
+
+  /* ---------- Radius ---------- */
+  --pk-r-panel: 28px;
+  --pk-r-modal: 32px;
+  --pk-r-card: 20px;
+  --pk-r-row: 16px;
+  --pk-r-input: 14px;
+  --pk-r-pill: 999px;
+
+  /* ---------- Spacing / layout ---------- */
+  --pk-page-max: 1440px;
+  --pk-page-pad: 32px;     /* 16px ≤760px */
+  --pk-gap: 24px;          /* between panels */
+  --pk-panel-pad: 24px;    /* 26px 28px on dashboard panels */
+  --pk-hit: 44px;          /* minimum touch target */
+
+  /* ---------- Shadows ---------- */
+  --pk-shadow-menu: 0 16px 40px rgba(11, 37, 69, .10);
+  --pk-shadow-modal: 0 30px 70px rgba(11, 37, 69, .18);
+  --pk-shadow-cta: 0 8px 20px rgba(245, 121, 59, .25);
+  --pk-scrim: rgba(11, 37, 69, .32);
+}

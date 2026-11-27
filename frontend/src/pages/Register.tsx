@@ -3,6 +3,8 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { AuthChrome } from '../components/AuthChrome';
 import { Logo } from '../components/Logo';
 import { Field, PasswordField, SelectField, SubmitButton } from '../components/form';
+import { useMeta } from '../stores/meta';
+import { ConsentNotice, usePublishedNotice, type ConsentChoice } from '../components/patient/ConsentNotice';
 import { ApiError, get } from '../lib/api';
 import type { EmailDelivery } from '../lib/types';
 import { portalForRole, portalHome, useAuth, type Portal } from '../stores/auth';
@@ -26,7 +28,7 @@ interface Facility {
 
 /** Stitch sign-up page. One route, three role variants — each portal submits
  *  ONLY to its own sign-up endpoint; the role is assigned by the server.
- *  - patient: self-registration → pending until an Admin issues the Patient ID
+ *  - patient: self-registration → Patient ID assigned automatically; sign-in after email verification
  *  - healthworker: registration → pending until a SuperAdmin approves
  *  - admin: access request → pending, cannot sign in until SuperAdmin approval
  */
@@ -53,6 +55,10 @@ export function Register() {
   const [facilityCode, setFacilityCode] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  // Patients agree to the notice published by the SuperAdmin (care required, research optional).
+  const { notice, failed: noticeFailed } = usePublishedNotice();
+  const patientSignup = useMeta((s) => s.patientSignup);
+  const [consent, setConsent] = useState<ConsentChoice>({ care: false, research: false });
 
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
@@ -63,6 +69,9 @@ export function Register() {
   // "email sent" — it repeats exactly what the server reported.
   const [emailDelivery, setEmailDelivery] = useState<EmailDelivery | null>(null);
   const [emailNote, setEmailNote] = useState<string | null>(null);
+  // Development builds of the backend explain a failed send (stage + SMTP
+  // code, never credentials). Production never sends it.
+  const [emailDiagnostic, setEmailDiagnostic] = useState<{ stage: string; code?: string; responseCode?: number; hint: string } | null>(null);
   const [resending, setResending] = useState(false);
   const [resendError, setResendError] = useState<string | null>(null);
   const [resendCooldown, setResendCooldown] = useState(0);
@@ -94,8 +103,10 @@ export function Register() {
       if (!res.ok) {
         throw new ApiError(res.status, 'ERROR', body.error?.message ?? 'Unable to resend the email');
       }
-      setEmailDelivery(body.delivery ?? 'sent');
-      setEmailNote(body.message ?? 'Verification email sent.');
+      // Never assume "sent" when the server did not say so.
+      setEmailDelivery(body.delivery ?? 'unavailable');
+      setEmailNote(body.message ?? null);
+      if (body.delivery === 'sent') setEmailDiagnostic(null);
       setResendCooldown(RESEND_COOLDOWN_SECONDS);
     } catch (err) {
       setResendError(err instanceof ApiError ? err.message : 'Unable to resend the email. Try again.');
@@ -119,9 +130,9 @@ export function Register() {
   const portalMismatch = status === 'signedIn' && sessionPortal !== null && sessionPortal !== role;
   useEffect(() => {
     if (status === 'signedIn' && sessionPortal === role) {
-      navigate(portalHome(sessionPortal, patientId), { replace: true });
+      navigate(portalHome(sessionPortal, patientId, user?.role), { replace: true });
     }
-  }, [status, sessionPortal, role, patientId, navigate]);
+  }, [status, sessionPortal, role, patientId, navigate, user?.role]);
 
   function validate(): Record<string, string> {
     const errs: Record<string, string> = {};
@@ -135,6 +146,7 @@ export function Register() {
       if (!phone.trim()) errs.phone = 'Mobile phone number is required';
       if (!facilityCode) errs.facilityCode = 'Select your station / facility';
     }
+    if (role === 'patient' && notice && !consent.care) errs.consent = 'Consent to screening and care is required to register';
     if (password.length < 8) errs.password = 'Password must be at least 8 characters';
     if (confirmPassword !== password) errs.confirmPassword = 'Passwords do not match';
     return errs;
@@ -164,10 +176,17 @@ export function Register() {
           dob: role === 'patient' ? dob : undefined,
           gender: role === 'patient' ? gender : undefined,
           address: role === 'patient' ? address || undefined : undefined,
+          // Sent with the version shown; the server refuses an outdated notice.
+          consent:
+            role === 'patient' && notice ? { noticeVersion: notice.version, care: consent.care, research: consent.research } : undefined,
         }),
       });
       const body = (await res.json()) as {
-        email?: { delivery?: EmailDelivery; message?: string };
+        email?: {
+          delivery?: EmailDelivery;
+          message?: string;
+          diagnostic?: { stage: string; code?: string; responseCode?: number; hint: string };
+        };
         error?: { message?: string; code?: string };
       };
       if (!res.ok) {
@@ -176,6 +195,7 @@ export function Register() {
       if (role === 'patient' && body.email) {
         setEmailDelivery(body.email.delivery ?? 'unavailable');
         setEmailNote(body.email.message ?? null);
+        setEmailDiagnostic(body.email.diagnostic ?? null);
       }
       setSubmitted(true);
     } catch (err) {
@@ -276,6 +296,13 @@ export function Register() {
                   <p className="text-[11px] leading-relaxed text-slate-600">
                     {emailNote ?? 'Please check your email to verify your PeekSee account.'}
                   </p>
+                  {emailDelivery !== 'sent' && emailDiagnostic && (
+                    <p className="text-[11px] leading-relaxed text-amber-800 font-mono break-words">
+                      Dev diagnostic — stage: {emailDiagnostic.stage}
+                      {emailDiagnostic.code ? `, code: ${emailDiagnostic.code}` : ''}
+                      {emailDiagnostic.responseCode ? `, SMTP ${emailDiagnostic.responseCode}` : ''}. {emailDiagnostic.hint}
+                    </p>
+                  )}
                   <p className="text-[11px] leading-relaxed text-slate-600">
                     You can sign in as soon as your email is verified. Your Patient ID is issued at the health
                     center — visit the staff to verify your identity.
@@ -349,6 +376,11 @@ export function Register() {
                 </p>
               </div>
             </div>
+          ) : role === 'patient' && patientSignup === false ? (
+            // System Settings → "Allow patient self sign-up" is off (the server refuses it too).
+            <p role="status" className="text-sm text-slate-700 bg-sky-50 border border-sky-200 rounded-xl px-4 py-3">
+              Online sign-up is turned off. Please register at the health center.
+            </p>
           ) : (
             <form className="space-y-3.5" onSubmit={(e) => void onSubmit(e)} noValidate>
               <Field
@@ -484,6 +516,16 @@ export function Register() {
                 error={fieldErrors.confirmPassword}
                 disabled={loading}
               />
+              {role === 'patient' && (
+                <ConsentNotice
+                  notice={notice}
+                  failed={noticeFailed}
+                  value={consent}
+                  onChange={setConsent}
+                  error={fieldErrors.consent}
+                  disabled={loading}
+                />
+              )}
               <SubmitButton loading={loading} disabled={loading}>
                 <span>
                   {role === 'patient' ? 'Register Patient' : role === 'admin' ? 'Create Account' : 'Create Account'}

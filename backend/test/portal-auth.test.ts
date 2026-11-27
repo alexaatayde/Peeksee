@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import { createTestContext, insertActiveUser, type TestContext } from './helpers.js';
+import { createTestContext, insertActiveUser, type TestContext, loginPath } from './helpers.js';
 
 /**
  * Portal isolation (auth hardening): each Stitch portal accepts only its own
@@ -228,10 +228,10 @@ describe('portal authentication', () => {
       const created = await admin
         .post('/api/patients')
         .send({ fullName: 'Linked Patient', dob: '1950-02-02', gender: 'female' });
-      const verified = await admin.post(`/api/patients/${created.body.patient.id}/verify`);
+      const verified = created; // the Patient ID is assigned at registration
       const patientRecord = verified.body.patient as { id: number };
       ctx.db
-        .prepare(`UPDATE patients SET user_id = (SELECT id FROM users WHERE email = 'patient@test.local') WHERE id = ?`)
+        .prepare(`UPDATE patients SET user_id = (SELECT id FROM users WHERE email = 'patient@test.local'), verified_at = datetime('now') WHERE uuid = ?`)
         .run(patientRecord.id);
 
       const patient = await agentFor('patient', 'patient');
@@ -251,13 +251,11 @@ describe('portal authentication', () => {
     expect(res.body.error.code).toBe('VALIDATION');
   });
 
-  it('legacy /api/auth/login still works and derives the portal from the account role', async () => {
+  it('the retired legacy /api/auth/login signs no one in (audit H6)', async () => {
     const res = await request(ctx.app)
       .post('/api/auth/login')
       .send({ email: emails().patient, password: passwords.patient });
-    expect(res.status).toBe(200);
-    expect(res.body.portal).toBe('patient');
-    const me = await request(ctx.app).get('/api/auth/me').set('Cookie', res.headers['set-cookie'][0].split(';')[0]);
-    expect(me.body.portal).toBe('patient');
+    expect(res.status).toBe(404);
+    expect(res.headers['set-cookie']).toBeUndefined();
   });
 });

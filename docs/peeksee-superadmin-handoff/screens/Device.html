@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>PeekSee Device and Hardware</title>
+
+<link rel="stylesheet" href="../assets/peeksee-admin.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#F5F8FC}
+a{color:#0B2545}a:hover{color:#2F6FD0}
+input[type=range]{width:100%;accent-color:#123A6B;min-height:44px}
+</style>
+</helmet>
+<div class="app">
+<div class="wrap">
+  <header class="hdr">
+    <a href="Main.html" style="display:block;flex:none"><img src="../assets/peeksee-logo.png" alt="Peeksee" style="height:28px;width:auto;display:block"></a>
+    <span class="chip">SuperAdmin</span>
+    <span class="sp"></span>
+    <label class="srch"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg><input type="search" placeholder="Search users, facilities, logs" aria-label="Search"></label>
+    <div class="tools">
+      <button class="rb" type="button" aria-label="Notifications, 3 unread"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"></path><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"></path></svg><span class="dot">3</span></button>
+      <button class="who" type="button"><span class="av">SA</span><span><span class="who-n">System Admin</span><span class="who-r">SuperAdmin</span></span></button>
+    </div>
+  </header>
+
+  <div class="row">
+    <nav class="side" aria-label="SuperAdmin">
+      <p class="ng">Overview</p>
+      <a class="ni" href="Main.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"></path></svg>Dashboard</a>
+      <p class="ng">People</p>
+      <a class="ni" href="Users.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"></circle><path d="M2.5 20c.8-3.5 3.4-5.5 6.5-5.5s5.7 2 6.5 5.5"></path><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14.8c1.9.7 3.1 2.5 3.5 5.2"></path></svg>Users</a>
+      <a class="ni" href="Facilities.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 21V5a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v16M15 9h4a1 1 0 0 1 1 1v11M2 21h20M8 8h3M8 12h3M8 16h3"></path></svg>Facilities</a>
+      <a class="ni" href="Sessions.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="4" width="19" height="13" rx="2"></rect><path d="M8 21h8M12 17v4"></path></svg>Sessions</a>
+      <p class="ng">Audit</p>
+      <a class="ni" href="ActivityLogs.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"></path></svg>Activity Logs</a>
+      <p class="ng">System</p>
+      <a class="ni" href="AIModel.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"></rect><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"></path></svg>AI Model</a>
+      <a class="ni on" href="Device.html" aria-current="page"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8a2 2 0 0 1 2-2h2l2-2h6l2 2h2a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><circle cx="12" cy="13" r="3.5"></circle></svg>Device &amp; Hardware</a>
+      <a class="ni" href="Consent.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 6v6c0 4.5 3.4 8 8 9 4.6-1 8-4.5 8-9V6z"></path><path d="m9 12 2 2 4-4"></path></svg>Consent Notice</a>
+      <a class="ni" href="Email.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"></rect><path d="m3.5 6.5 8.5 6.5 8.5-6.5"></path></svg>Email / SMTP</a>
+      <a class="ni" href="Backup.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5.5" rx="8" ry="3"></ellipse><path d="M4 5.5v13c0 1.7 3.6 3 8 3s8-1.3 8-3v-13M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"></path></svg>Backup &amp; Restore</a>
+      <a class="ni" href="Settings.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"></path></svg>Settings</a>
+    </nav>
+
+    <main class="content">
+      <div class="top">
+        <div>
+          <p class="crumb">System / Device &amp; Hardware</p>
+          <h1 class="h1">Device &amp; Hardware</h1>
+          <p class="sub">Test the Raspberry Pi camera, LEDs and printer before screening day.</p>
+        </div>
+      </div>
+
+      <div class="grid2">
+        <section class="panel" aria-labelledby="h-cam">
+          <div class="ph"><span class="ph-i"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8a2 2 0 0 1 2-2h2l2-2h6l2 2h2a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><circle cx="12" cy="13" r="3.5"></circle></svg></span><h2 class="pt" id="h-cam">IR camera</h2><span class="{{camCls}}">{{camLabel}}</span></div>
+          <div class="prev"><span class="ring"></span><span style="position:absolute;bottom:12px">{{camText}}</span></div>
+          <div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:16px">
+            <button class="btn3" type="button" onClick="{{togglePreview}}">{{previewBtn}}</button>
+            <button class="btn2" type="button">Capture test frame</button>
+          </div>
+        </section>
+
+        <section class="panel" aria-labelledby="h-led">
+          <div class="ph"><span class="ph-i or"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9V16h7v-2.1A6 6 0 0 0 12 3z"></path></svg></span><h2 class="pt" id="h-led">LED illumination (GPIO PWM)</h2></div>
+          <div style="display:flex;flex-direction:column;gap:18px">
+            <div class="fld"><label for="ir">IR LED brightness · {{ir}}%</label><input id="ir" type="range" min="0" max="100" value="{{ir}}" onInput="{{setIr}}"></div>
+            <div class="fld"><label for="wl">White LED (fixation) · {{wl}}%</label><input id="wl" type="range" min="0" max="100" value="{{wl}}" onInput="{{setWl}}"></div>
+            <div style="display:flex;flex-wrap:wrap;gap:10px"><button class="btn2" type="button">Flash test</button><button class="btn2" type="button">Save as default</button></div>
+          </div>
+        </section>
+
+        <section class="panel" aria-labelledby="h-prt">
+          <div class="ph"><span class="ph-i"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9V3h12v6M6 18H4a1 1 0 0 1-1-1v-6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v6a1 1 0 0 1-1 1h-2M6 14h12v7H6z"></path></svg></span><h2 class="pt" id="h-prt">Printer (CUPS)</h2><span class="bd b-neu">Not tested</span></div>
+          <div class="fld" style="margin-bottom:14px"><label for="p-sel">Default printer</label><select class="inp" id="p-sel"><option>[Select printer]</option></select></div>
+          <div class="kv"><span>Print jobs today</span><span>4</span></div>
+          <div class="kv"><span>Failed jobs</span><span>0</span></div>
+          <button class="btn2" type="button" style="margin-top:14px">Print test page</button>
+        </section>
+
+        <section class="panel" aria-labelledby="h-pi">
+          <div class="ph"><span class="ph-i"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"></rect><path d="M9 9h6v6H9z"></path></svg></span><h2 class="pt" id="h-pi">Raspberry Pi 5</h2></div>
+          <div class="kv"><span>Kiosk mode</span><span><span class="bd b-neu">Not set up</span></span></div>
+          <div class="kv"><span>API service (systemd)</span><span><span class="bd b-on">Running</span></span></div>
+          <div class="kv"><span>Sidecar service (systemd)</span><span><span class="bd b-on">Running</span></span></div>
+          <div class="kv"><span>CPU temperature</span><span>[—] °C</span></div>
+          <div class="kv"><span>Setup checklist</span><span>0 of 5 done</span></div>
+        </section>
+      </div>
+    </main>
+  </div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1100}}'>
+class Component extends DCLogic {
+  constructor(props) { super(props); this.state = { preview: false, ir: 60, wl: 30 }; }
+  renderVals() {
+    const p = this.state.preview;
+    return {
+      camCls: p ? 'bd b-on' : 'bd b-off',
+      camLabel: p ? 'Streaming' : 'Not connected',
+      camText: p ? 'Live preview' : 'Camera off',
+      previewBtn: p ? 'Stop preview' : 'Start preview',
+      togglePreview: () => this.setState({ preview: !p }),
+      ir: this.state.ir, wl: this.state.wl,
+      setIr: (e) => this.setState({ ir: Number(e.target.value) }),
+      setWl: (e) => this.setState({ wl: Number(e.target.value) })
+    };
+  }
+}
+</script>
+</body>
+</html>

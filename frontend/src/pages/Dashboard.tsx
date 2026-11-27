@@ -1,13 +1,21 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { StatusBadge } from '../components/Badges';
+import { IcChevronRight, IcClock, IcEye, IcList, IcPlus, IcPulse } from '../components/admin/icons';
+import { Kpi, Note, Panel, PanelHeader, ProgressBar } from '../components/admin/ui';
+import { Avatar, EmptyState, PageHead } from '../components/hw/ui';
 import { ApiError, get } from '../lib/api';
 import type { DashboardScreening, DashboardStats } from '../lib/types';
+import { canAccessRoute } from '../lib/access';
 import { useAuth } from '../stores/auth';
-import { CameraCard } from './CameraCard';
+import { useMeta } from '../stores/meta';
 
-const CAMERA_ROLES = ['superadmin', 'admin', 'healthworker'];
 const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const MONTH_LONG = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+/** Chart series colours: brand blue and brand orange. */
+const MALE = '#2F6FD0';
+const FEMALE = '#F5793B';
 
 /** SQLite `datetime('now')` strings are UTC without a zone marker. */
 function parseDbDate(value: string): Date {
@@ -18,88 +26,27 @@ function localDayKey(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-function initialsOf(name: string): string {
-  return name
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((part) => part[0]?.toUpperCase() ?? '')
-    .join('');
+function greeting(now = new Date()): string {
+  const h = now.getHours();
+  if (h < 12) return 'Good morning';
+  if (h < 18) return 'Good afternoon';
+  return 'Good evening';
 }
 
-/* ---------------------------------------------------------------- stat cards */
-
-function TrendChip({ current, previous }: { current: number; previous: number }) {
-  const title = `${current} in the last 7 days vs ${previous} the week before`;
-  if (previous === 0 && current === 0) {
-    return (
-      <span title={title} className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-md text-xs font-semibold bg-slate-50 text-slate-500 border border-slate-200/80">
-        0%
-      </span>
-    );
-  }
-  const up = current >= previous;
-  const label = previous === 0 ? 'New' : `${up ? '+' : ''}${Math.round(((current - previous) / previous) * 1000) / 10}%`;
-  return (
-    <span
-      title={title}
-      className={`inline-flex items-center gap-0.5 px-2 py-0.5 rounded-md text-xs font-semibold border tabular-nums ${
-        up ? 'bg-emerald-50 text-emerald-600 border-emerald-200/60' : 'bg-rose-50 text-rose-600 border-rose-200/60'
-      }`}
-    >
-      <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden>
-        <path
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          strokeWidth="2"
-          d={up ? 'M13 7h8m0 0v8m0-8l-8 8-4-4-6 6' : 'M13 17h8m0 0V9m0 8l-8-8-4 4-6-6'}
-        />
-      </svg>
-      {label}
-    </span>
-  );
+/** "+12% vs previous 7 days" (KPI sub line). */
+function trendText({ current, previous }: { current: number; previous: number }): string {
+  if (previous === 0 && current === 0) return 'No change vs previous 7 days';
+  if (previous === 0) return 'New this week';
+  const pct = Math.round(((current - previous) / previous) * 1000) / 10;
+  return `${pct >= 0 ? '+' : ''}${pct}% vs previous 7 days`;
 }
-
-function StatCard({
-  label,
-  value,
-  icon,
-  trend,
-}: {
-  label: string;
-  value: string;
-  icon: ReactNode;
-  trend?: { current: number; previous: number };
-}) {
-  return (
-    <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm flex flex-col justify-between hover:border-slate-300 transition-all">
-      <div className="flex items-center justify-between">
-        <span className="text-sm font-medium text-slate-500">{label}</span>
-        <span className="text-slate-400">{icon}</span>
-      </div>
-      <div className="my-3">
-        <div className="text-3xl font-bold text-slate-900 tracking-tight leading-none text-left tabular-nums">{value}</div>
-      </div>
-      <div className="flex items-center justify-between text-xs pt-1">
-        <span className="text-slate-400 font-medium">Last 7 days</span>
-        {trend && <TrendChip {...trend} />}
-      </div>
-    </div>
-  );
-}
-
-const statIcon = (d: ReactNode) => (
-  <svg className="w-6 h-6" fill="none" stroke="currentColor" strokeWidth="1.8" viewBox="0 0 24 24" aria-hidden>
-    {d}
-  </svg>
-);
 
 /* ------------------------------------------------------------- trend chart */
 
 type ChartMode = 'monthly' | 'age';
 type Series = { label: string; title: string; male: number; female: number }[];
 
-/** Smooth path through points (Catmull-Rom → cubic Bézier), matching the Stitch curve style. */
+/** Smooth path through points (Catmull-Rom → cubic Bézier). */
 function smoothPath(points: [number, number][]): string {
   if (points.length === 0) return '';
   let d = `M ${points[0][0]} ${points[0][1]}`;
@@ -133,7 +80,7 @@ function TrendChart({ series, emptyNote }: { series: Series; emptyNote: string }
   const female = smoothPath(pts('female'));
 
   return (
-    <div className="relative w-full h-56 pt-4 flex flex-col justify-end">
+    <div className="relative w-full h-56 flex flex-col justify-end">
       <div className="relative flex-1 min-h-0">
         <svg
           className="w-full h-full overflow-visible"
@@ -144,37 +91,31 @@ function TrendChart({ series, emptyNote }: { series: Series; emptyNote: string }
         >
           <defs>
             <linearGradient id="maleGrad" x1="0" x2="0" y1="0" y2="1">
-              <stop offset="0%" stopColor="#0284c7" stopOpacity="0.25" />
-              <stop offset="100%" stopColor="#0284c7" stopOpacity="0.0" />
+              <stop offset="0%" stopColor={MALE} stopOpacity="0.18" />
+              <stop offset="100%" stopColor={MALE} stopOpacity="0" />
             </linearGradient>
             <linearGradient id="femaleGrad" x1="0" x2="0" y1="0" y2="1">
-              <stop offset="0%" stopColor="#f43f5e" stopOpacity="0.2" />
-              <stop offset="100%" stopColor="#f43f5e" stopOpacity="0.0" />
+              <stop offset="0%" stopColor={FEMALE} stopOpacity="0.16" />
+              <stop offset="100%" stopColor={FEMALE} stopOpacity="0" />
             </linearGradient>
           </defs>
           {[25, 65, 105].map((y) => (
-            <line key={y} stroke="#f1f5f9" strokeDasharray="3 3" strokeWidth="1" x1="0" x2={W} y1={y} y2={y} />
+            <line key={y} stroke="#E6EEF9" strokeDasharray="3 3" strokeWidth="1" x1="0" x2={W} y1={y} y2={y} />
           ))}
           <path d={`${male} L ${W} ${H} L 0 ${H} Z`} fill="url(#maleGrad)" />
-          <path d={male} fill="none" stroke="#0284c7" strokeWidth="2.5" vectorEffect="non-scaling-stroke" />
+          <path d={male} fill="none" stroke={MALE} strokeWidth="2.5" vectorEffect="non-scaling-stroke" />
           <path d={`${female} L ${W} ${H} L 0 ${H} Z`} fill="url(#femaleGrad)" />
-          <path d={female} fill="none" stroke="#f43f5e" strokeWidth="2.5" vectorEffect="non-scaling-stroke" />
+          <path d={female} fill="none" stroke={FEMALE} strokeWidth="2.5" vectorEffect="non-scaling-stroke" />
         </svg>
         {/* Hover targets: one column per point with the exact counts */}
         <div className="absolute inset-0 flex">
           {series.map((s) => (
-            <div
-              key={s.title}
-              className="flex-1 hover:bg-sky-500/[0.04] rounded transition-colors"
-              title={`${s.title} — Male ${s.male}, Female ${s.female}`}
-            />
+            <div key={s.title} className="flex-1 hover:bg-[#2F6FD0]/[0.05] rounded transition-colors" title={`${s.title} — Male ${s.male}, Female ${s.female}`} />
           ))}
         </div>
-        {empty && (
-          <p className="absolute inset-0 flex items-center justify-center text-xs text-slate-400 pointer-events-none">{emptyNote}</p>
-        )}
+        {empty && <p className="absolute inset-0 flex items-center justify-center text-sm text-pk-muted pointer-events-none">{emptyNote}</p>}
       </div>
-      <div className="flex justify-between items-center text-[10px] text-slate-400 font-medium pt-3 px-1 border-t border-slate-100 tabular-nums">
+      <div className="flex justify-between items-center text-xs text-pk-muted pt-3 px-1 border-t border-pk-tint tabular-nums">
         {series.map((s, i) => (
           // On narrow screens show every other label so they never collide
           <span key={s.title} className={i % 2 === 1 ? 'hidden sm:inline' : ''}>
@@ -186,107 +127,7 @@ function TrendChart({ series, emptyNote }: { series: Series; emptyNote: string }
   );
 }
 
-function ModeMenu({ mode, onChange }: { mode: ChartMode; onChange: (m: ChartMode) => void }) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const close = (e: MouseEvent) => {
-      if (!ref.current?.contains(e.target as Node)) setOpen(false);
-    };
-    const esc = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
-    document.addEventListener('mousedown', close);
-    document.addEventListener('keydown', esc);
-    return () => {
-      document.removeEventListener('mousedown', close);
-      document.removeEventListener('keydown', esc);
-    };
-  }, [open]);
-  const options: { value: ChartMode; label: string }[] = [
-    { value: 'monthly', label: 'Monthly' },
-    { value: 'age', label: 'Age group' },
-  ];
-  return (
-    <div ref={ref} className="relative shrink-0">
-      <button
-        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-medium rounded-lg border border-slate-200 transition"
-        type="button"
-        aria-haspopup="listbox"
-        aria-expanded={open}
-        onClick={() => setOpen((o) => !o)}
-      >
-        <span>{options.find((o) => o.value === mode)?.label}</span>
-        <svg className={`w-3 h-3 text-slate-400 transition-transform ${open ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path d="M19 9l-7 7-7-7" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" />
-        </svg>
-      </button>
-      {open && (
-        <ul role="listbox" className="absolute right-0 mt-1 w-32 bg-white border border-slate-200 rounded-lg shadow-soft-hover py-1 z-20">
-          {options.map((o) => (
-            <li key={o.value}>
-              <button
-                type="button"
-                role="option"
-                aria-selected={o.value === mode}
-                onClick={() => {
-                  onChange(o.value);
-                  setOpen(false);
-                }}
-                className={`w-full text-left px-3 py-1.5 text-xs hover:bg-slate-50 ${o.value === mode ? 'font-semibold text-sky-700' : 'text-slate-600'}`}
-              >
-                {o.label}
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  );
-}
-
-/* ---------------------------------------------------------- session rings */
-
-function Ring({ percent, color, label }: { percent: number; color: string; label: string }) {
-  return (
-    <div className="relative w-12 h-12 flex items-center justify-center shrink-0">
-      <svg className="w-12 h-12 -rotate-90" viewBox="0 0 36 36" aria-hidden>
-        <path className="text-slate-200" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" fill="none" stroke="currentColor" strokeWidth="3.5" />
-        {percent > 0 && (
-          <path
-            className={color}
-            d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
-            fill="none"
-            stroke="currentColor"
-            strokeDasharray={`${percent}, 100`}
-            strokeLinecap="round"
-            strokeWidth="3.5"
-          />
-        )}
-      </svg>
-      <span className={`absolute text-[11px] font-bold tabular-nums ${label}`}>{percent}%</span>
-    </div>
-  );
-}
-
-/* ------------------------------------------------------- screenings table */
-
-const AVATAR_TONES = [
-  'bg-sky-100 text-sky-700',
-  'bg-emerald-100 text-emerald-700',
-  'bg-rose-100 text-rose-700',
-  'bg-teal-100 text-teal-700',
-  'bg-blue-100 text-blue-700',
-  'bg-purple-100 text-purple-700',
-];
-
-const STATUS_PILL: Record<string, { label: string; wrap: string; dot: string }> = {
-  completed: { label: 'Completed', wrap: 'bg-emerald-50 text-emerald-700 border-emerald-200', dot: 'bg-emerald-500' },
-  in_progress: { label: 'In Progress', wrap: 'bg-sky-50 text-sky-700 border-sky-200', dot: 'bg-sky-600' },
-  captured: { label: 'Pending', wrap: 'bg-amber-50 text-amber-800 border-amber-200', dot: 'bg-amber-500' },
-  analyzed: { label: 'Pending', wrap: 'bg-amber-50 text-amber-800 border-amber-200', dot: 'bg-amber-500' },
-  pending_review: { label: 'Review', wrap: 'bg-amber-50 text-amber-800 border-amber-200', dot: 'bg-amber-500' },
-  cancelled: { label: 'Cancelled', wrap: 'bg-slate-100 text-slate-600 border-slate-200', dot: 'bg-slate-400' },
-};
+/* ------------------------------------------------------- recent screenings */
 
 function formatWhen(value: string): string {
   const d = parseDbDate(value);
@@ -295,51 +136,48 @@ function formatWhen(value: string): string {
   return `${MONTH_SHORT[d.getMonth()]} ${d.getDate()}, ${time}`;
 }
 
+const STATUS_LABEL: Record<string, string> = {
+  released: 'Released',
+  in_progress: 'In Progress',
+  captured: 'Pending',
+  analyzed: 'Pending',
+  pending_review: 'Review',
+  cancelled: 'Cancelled',
+};
+
 function ScreeningsTable({ rows }: { rows: DashboardScreening[] | null }) {
   if (rows && rows.length === 0) {
-    return <p className="text-xs text-slate-400 text-center py-10">No screenings recorded yet.</p>;
+    return <EmptyState title="No screenings recorded yet." hint="Start a session from a patient record." />;
   }
   return (
-    <div className="overflow-x-auto mt-2">
-      <table className="w-full min-w-[440px] text-left border-collapse text-xs table-fixed">
-        <colgroup>
-          <col className="w-[15%]" />
-          <col className="w-[32%]" />
-          <col className="w-[23%]" />
-          <col className="w-[30%]" />
-        </colgroup>
+    <div className="tw">
+      <table className="rtbl" style={{ minWidth: 520 }}>
         <thead>
-          <tr className="border-b border-slate-100 text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-            <th className="py-2.5 px-2">ID</th>
-            <th className="py-2.5 px-2">Patient</th>
-            <th className="py-2.5 px-2">Time</th>
-            <th className="py-2.5 px-2">Status</th>
+          <tr>
+            <th scope="col">Patient</th>
+            <th scope="col">Patient ID</th>
+            <th scope="col">Time</th>
+            <th scope="col">Status</th>
           </tr>
         </thead>
-        <tbody className="divide-y divide-slate-100 text-slate-700">
-          {(rows ?? []).map((row) => {
-            const pill = STATUS_PILL[row.status] ?? STATUS_PILL.captured;
-            return (
-              <tr key={row.id} className="hover:bg-slate-50/60 transition">
-                <td className="py-2.5 px-2 font-mono font-medium text-slate-500 truncate">{row.patientCode ?? '—'}</td>
-                <td className="py-2.5 px-2">
-                  <Link to={`/screenings/${row.id}`} className="flex items-center gap-2 min-w-0 group">
-                    <div className={`w-6 h-6 rounded-full font-bold flex items-center justify-center text-[10px] shrink-0 ${AVATAR_TONES[row.patientId % AVATAR_TONES.length]}`}>
-                      {initialsOf(row.patientName)}
-                    </div>
-                    <span className="truncate font-medium text-slate-800 group-hover:text-sky-700 transition">{row.patientName}</span>
-                  </Link>
-                </td>
-                <td className="py-2.5 px-2 text-slate-500 text-[11px] tabular-nums truncate">{formatWhen(row.createdAt)}</td>
-                <td className="py-2.5 px-2">
-                  <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium border leading-none ${pill.wrap}`}>
-                    <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${pill.dot}`} />
-                    {pill.label}
+        <tbody>
+          {(rows ?? []).map((row) => (
+            <tr key={row.id}>
+              <td>
+                <Link to={`/screenings/${row.id}`} className="cell2" style={{ textDecoration: 'none' }}>
+                  <Avatar name={row.patientName} />
+                  <span className="t1" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {row.patientName}
                   </span>
-                </td>
-              </tr>
-            );
-          })}
+                </Link>
+              </td>
+              <td className="mono">{row.patientCode ?? '—'}</td>
+              <td className="num t2">{formatWhen(row.createdAt)}</td>
+              <td>
+                <StatusBadge status={row.status} label={STATUS_LABEL[row.status] ?? 'Pending'} />
+              </td>
+            </tr>
+          ))}
         </tbody>
       </table>
     </div>
@@ -348,8 +186,15 @@ function ScreeningsTable({ rows }: { rows: DashboardScreening[] | null }) {
 
 /* ---------------------------------------------------------------- calendar */
 
-function CalendarCard({ screeningDays }: { screeningDays: Record<string, number> }) {
-  const today = new Date();
+/** The clinic's "today" from the server (audit M4), as a local calendar Date; the browser's date until loaded. */
+function clinicTodayOf(clinicToday: string | undefined): Date {
+  if (!clinicToday) return new Date();
+  const [y, m, d] = clinicToday.split('-').map(Number);
+  return new Date(y, m - 1, d);
+}
+
+function CalendarPanel({ screeningDays, clinicToday }: { screeningDays: Record<string, number>; clinicToday?: string }) {
+  const today = clinicTodayOf(clinicToday);
   const [cursor, setCursor] = useState(() => new Date(today.getFullYear(), today.getMonth(), 1));
   const year = cursor.getFullYear();
   const month = cursor.getMonth();
@@ -369,99 +214,64 @@ function CalendarCard({ screeningDays }: { screeningDays: Record<string, number>
   const shift = (delta: number) => setCursor(new Date(year, month + delta, 1));
 
   return (
-    <div className="lg:col-span-4 bg-white p-5 rounded-2xl border border-slate-200/80 shadow-soft-card flex flex-col justify-between">
-      <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-        <h2 className="text-sm font-semibold text-slate-800 tracking-tight" aria-live="polite">
+    <Panel labelledBy="cal-h">
+      <div className="ph">
+        <h2 className="pt" id="cal-h" aria-live="polite">
           {MONTH_LONG[month]} {year}
         </h2>
-        <div className="flex items-center gap-1">
-          <button
-            onClick={() => shift(-1)}
-            aria-label="Previous month"
-            className="w-6 h-6 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 flex items-center justify-center transition"
-            type="button"
-          >
-            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path d="M15 19l-7-7 7-7" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" />
-            </svg>
-          </button>
-          <button
-            onClick={() => shift(1)}
-            aria-label="Next month"
-            className="w-6 h-6 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 flex items-center justify-center transition"
-            type="button"
-          >
-            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path d="M9 5l7 7-7 7" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" />
-            </svg>
-          </button>
-        </div>
-      </div>
-      <div className="pt-2">
-        <div className="grid grid-cols-7 gap-1 text-center text-[10px] font-semibold text-slate-400 uppercase pb-2">
-          {['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'].map((d) => (
-            <span key={d}>{d}</span>
-          ))}
-        </div>
-        <div className="grid grid-cols-7 gap-1 text-center text-xs font-medium tabular-nums">
-          {cells.map((d) => {
-            const key = localDayKey(d);
-            const inMonth = d.getMonth() === month;
-            const count = inMonth ? screeningDays[key] ?? 0 : 0;
-            const isToday = key === todayKey;
-            const base = 'w-7 h-7 mx-auto rounded-full flex items-center justify-center';
-            const tone =
-              count > 0
-                ? 'bg-sky-600 text-white font-semibold shadow-xs'
-                : !inMonth
-                  ? 'text-slate-300'
-                  : 'text-slate-600';
-            return (
-              <span
-                key={key}
-                title={count > 0 ? `${count} screening${count === 1 ? '' : 's'}` : undefined}
-                aria-current={isToday ? 'date' : undefined}
-                className={`${base} ${tone} ${isToday ? 'ring-2 ring-sky-300 ring-offset-1' : ''}`}
-              >
-                {d.getDate()}
-              </span>
-            );
-          })}
-        </div>
-      </div>
-      <div className="mt-3 p-2.5 rounded-xl bg-sky-50 border border-sky-100 flex items-center gap-2.5">
-        <div className="w-8 h-8 rounded-lg bg-sky-600 text-white flex items-center justify-center shrink-0">
-          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden>
-            <path d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" />
+        <button onClick={() => shift(-1)} aria-label="Previous month" className="kb sm" type="button">
+          <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M15 19l-7-7 7-7" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" />
           </svg>
-        </div>
-        <div className="min-w-0 flex-1">
-          <div className="text-xs font-semibold text-sky-900 leading-snug truncate">Screening days</div>
-          <div className="text-[10px] text-sky-700 leading-tight truncate tabular-nums">
-            {monthEntries.length > 0
-              ? `${monthEntries.length} day${monthEntries.length === 1 ? '' : 's'} • ${monthTotal} screening${monthTotal === 1 ? '' : 's'} in ${MONTH_SHORT[month]}`
-              : `No screenings in ${MONTH_SHORT[month]} ${year}`}
-          </div>
-        </div>
+        </button>
+        <button onClick={() => shift(1)} aria-label="Next month" className="kb sm" type="button">
+          <IcChevronRight size={16} />
+        </button>
       </div>
-    </div>
+      <div className="grid grid-cols-7 gap-1 text-center text-xs text-pk-muted pb-2">
+        {['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'].map((d) => (
+          <span key={d}>{d}</span>
+        ))}
+      </div>
+      <div className="grid grid-cols-7 gap-1 text-center text-sm tabular-nums">
+        {cells.map((d) => {
+          const key = localDayKey(d);
+          const inMonth = d.getMonth() === month;
+          const count = inMonth ? screeningDays[key] ?? 0 : 0;
+          const isToday = key === todayKey;
+          const tone = count > 0 ? 'bg-pk-navy text-white font-medium' : !inMonth ? 'text-pk-disabled' : 'text-pk-ink';
+          return (
+            <span
+              key={key}
+              title={count > 0 ? `${count} screening${count === 1 ? '' : 's'}` : undefined}
+              aria-current={isToday ? 'date' : undefined}
+              className={`w-9 h-9 mx-auto rounded-full flex items-center justify-center ${tone} ${isToday ? 'ring-2 ring-pk-accent ring-offset-1' : ''}`}
+            >
+              {d.getDate()}
+            </span>
+          );
+        })}
+      </div>
+      <p className="t2" style={{ marginTop: 14 }}>
+        {monthEntries.length > 0
+          ? `${monthEntries.length} screening day${monthEntries.length === 1 ? '' : 's'} · ${monthTotal} screening${monthTotal === 1 ? '' : 's'} in ${MONTH_SHORT[month]}`
+          : `No screenings in ${MONTH_SHORT[month]} ${year}`}
+      </p>
+    </Panel>
   );
 }
 
 /* --------------------------------------------------------------- dashboard */
 
-const chevron = (
-  <svg className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden>
-    <path d="M9 5l7 7-7 7" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" />
-  </svg>
-);
-
-/** Stitch clinical dashboard (docs/stitch/…/peeksee_clinical_dashboard) with real counts from the DB. */
+/** Clinic dashboard (Admin / Health Worker) with real counts from GET /api/dashboard/stats. */
 export function Dashboard() {
-  const role = useAuth((s) => s.user?.role);
+  const user = useAuth((s) => s.user);
+  const role = user?.role;
+  const inferenceMode = useMeta((s) => s.modes?.inference);
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [mode, setMode] = useState<ChartMode>('monthly');
+  const canSeeLogs = canAccessRoute(role, '/activity-logs');
 
   useEffect(() => {
     get<DashboardStats>('/api/dashboard/stats')
@@ -473,8 +283,8 @@ export function Dashboard() {
     if (mode === 'age') {
       return (stats?.ageDistribution ?? []).map((b) => ({ label: b.label, title: `Age ${b.label}`, male: b.male, female: b.female }));
     }
-    // Last 12 months ending with the current month, zero-filled.
-    const now = new Date();
+    // Last 12 months ending with the clinic's current month, zero-filled.
+    const now = clinicTodayOf(stats?.clinicToday);
     return Array.from({ length: 12 }, (_, i) => {
       const d = new Date(now.getFullYear(), now.getMonth() - 11 + i, 1);
       const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
@@ -485,140 +295,113 @@ export function Dashboard() {
 
   const today = stats?.screeningsToday ?? 0;
   const donePercent = stats && today > 0 ? Math.min(100, Math.round((stats.completedToday / today) * 100)) : 0;
-  const ongoingPercent = stats && today > 0 ? Math.min(100, Math.round((stats.activeSessions / today) * 100)) : 0;
   const fmt = (n: number | undefined) => (n === undefined ? '—' : n.toLocaleString());
+  const firstName = user?.fullName.split(/\s+/)[0] ?? '';
 
   return (
-    <div className="mx-auto space-y-6 w-full max-w-7xl">
-      {error && (
-        <p role="alert" className="text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2.5">
-          {error}
-        </p>
+    <div className="hw-page">
+      <PageHead
+        title={firstName ? `${greeting()}, ${firstName}` : 'Dashboard'}
+        sub="Today's screening activity at a glance."
+        action={
+          <>
+            <Link className="btn2" to="/appointments">
+              View appointments
+            </Link>
+            <Link className="btn" to="/patients/new">
+              <IcPlus />
+              Register patient
+            </Link>
+          </>
+        }
+      />
+
+      {error && <Note role="alert">{error}</Note>}
+      {inferenceMode === 'mock' && (
+        <Note>
+          AI is running in <b>simulated mode</b>. Screening results on this unit are not produced by the trained model and
+          are labelled as simulated.
+        </Note>
       )}
 
-      {/* Row 1 — stat cards */}
-      {/* Three-up from lg; below that the sidebar leaves too little width for three cards */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-        <StatCard
-          label="Total Patients"
-          value={fmt(stats?.totalPatients)}
-          trend={stats?.trends.patients}
-          icon={statIcon(
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z"
-            />,
-          )}
-        />
-        <StatCard
-          label="Active Sessions"
-          value={fmt(stats?.activeSessions)}
-          trend={stats?.trends.sessions}
-          icon={statIcon(
-            <>
-              <circle cx="12" cy="12" r="10" />
-              <path strokeLinecap="round" strokeLinejoin="round" d="M12 6v6l4 2" />
-            </>,
-          )}
-        />
-        <StatCard
-          label="Completed Screenings"
+      <div className="kpis three">
+        <Kpi label="Total patients" value={fmt(stats?.totalPatients)} sub={stats ? trendText(stats.trends.patients) : ' '} />
+        <Kpi label="Active sessions" value={fmt(stats?.activeSessions)} sub={stats ? trendText(stats.trends.sessions) : ' '} />
+        <Kpi
+          label="Completed screenings (7 days)"
           value={fmt(stats?.trends.completed.current)}
-          trend={stats?.trends.completed}
-          icon={statIcon(
-            <path strokeLinecap="round" strokeLinejoin="round" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />,
-          )}
+          sub={stats ? trendText(stats.trends.completed) : ' '}
         />
       </div>
 
-      {/* Row 2 — chart + session history */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        <div className="lg:col-span-8 bg-white p-5 rounded-2xl border border-slate-200/80 shadow-soft-card flex flex-col min-w-0">
-          <div className="flex items-center justify-between gap-3 pb-3 border-b border-slate-100">
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
-              <h2 className="text-sm font-semibold text-slate-800 tracking-tight">Patients by Age</h2>
-              <div className="flex items-center gap-3 text-xs">
-                <div className="flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-full bg-sky-600" />
-                  <span className="text-slate-600 font-medium text-[11px]">Male</span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-full bg-rose-500" />
-                  <span className="text-slate-600 font-medium text-[11px]">Female</span>
-                </div>
-              </div>
-            </div>
-            <ModeMenu mode={mode} onChange={setMode} />
-          </div>
-          <TrendChart
-            series={series}
-            emptyNote={mode === 'monthly' ? 'No patient registrations in the last 12 months' : 'No patient records yet'}
-          />
-        </div>
-
-        <div className="lg:col-span-4 bg-white p-5 rounded-2xl border border-slate-200/80 shadow-soft-card flex flex-col justify-between">
-          <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-            <h2 className="text-sm font-semibold text-slate-800 tracking-tight">Session History</h2>
-            <Link to="/activity-logs" className="text-slate-400 hover:text-slate-600" aria-label="View activity logs">
-              <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
-                <circle cx="5" cy="12" r="2" />
-                <circle cx="12" cy="12" r="2" />
-                <circle cx="19" cy="12" r="2" />
-              </svg>
+      <div className="hw-grid">
+        <Panel labelledBy="recent-h">
+          <PanelHeader id="recent-h" icon={<IcEye />} title="Recent screenings">
+            <Link to="/reports" className="more">
+              All reports
+              <IcChevronRight />
             </Link>
-          </div>
-          <div className="space-y-4 my-auto py-2">
-            <div className="flex items-center gap-3.5 p-3 rounded-xl bg-slate-50/80 border border-slate-100">
-              <Ring percent={ongoingPercent} color="text-amber-500" label="text-amber-700" />
-              <div className="min-w-0 flex-1">
-                <div className="text-xs font-semibold text-slate-800 leading-snug">Ongoing Sessions</div>
-                <div className="text-[11px] text-slate-500 leading-tight mt-0.5 tabular-nums">
-                  {stats ? `${stats.activeSessions} screening${stats.activeSessions === 1 ? '' : 's'} in progress` : '—'}
-                </div>
-              </div>
-            </div>
-            <div className="flex items-center gap-3.5 p-3 rounded-xl bg-slate-50/80 border border-slate-100">
-              <Ring percent={donePercent} color="text-emerald-500" label="text-emerald-700" />
-              <div className="min-w-0 flex-1">
-                <div className="text-xs font-semibold text-slate-800 leading-snug">Completed Diagnostics</div>
-                <div className="text-[11px] text-slate-500 leading-tight mt-0.5 tabular-nums">
-                  {stats ? `${stats.completedToday}/${stats.screeningsToday} finalized today` : '—'}
-                </div>
-              </div>
-            </div>
-          </div>
-          <div className="pt-3 border-t border-slate-100">
-            <Link to="/activity-logs" className="text-xs font-medium text-sky-700 hover:text-sky-800 flex items-center justify-between group">
-              <span>View detailed logs</span>
-              {chevron}
-            </Link>
-          </div>
-        </div>
-      </div>
-
-      {/* Row 3 — recent screenings + calendar */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        <div className="lg:col-span-8 bg-white p-5 rounded-2xl border border-slate-200/80 shadow-soft-card flex flex-col min-w-0">
-          <div className="flex items-center justify-between gap-3 pb-3 border-b border-slate-100">
-            <div className="flex items-center gap-2 min-w-0">
-              <h2 className="text-sm font-semibold text-slate-800 tracking-tight truncate">Recent Screenings</h2>
-              <span className="px-2 py-0.5 text-[11px] font-bold rounded-full bg-sky-100 text-sky-800 shrink-0 tabular-nums">
-                {stats ? `${stats.activeSessions} Active` : '—'}
-              </span>
-            </div>
-            <Link to="/reports" className="text-xs font-medium text-sky-700 hover:text-sky-800 flex items-center gap-1 group shrink-0">
-              <span>See more</span>
-              {chevron}
-            </Link>
-          </div>
+          </PanelHeader>
           <ScreeningsTable rows={stats ? stats.recentScreenings : null} />
-        </div>
+        </Panel>
 
-        <CalendarCard screeningDays={stats?.screeningDays ?? {}} />
+        <div className="stack">
+          <Panel labelledBy="today-h">
+            <PanelHeader id="today-h" icon={<IcPulse />} orange title="Today" />
+            <div className="kv">
+              <span>Sessions in progress</span>
+              <span className="tabular-nums">{stats ? stats.activeSessions : '—'}</span>
+            </div>
+            <div className="kv">
+              <span>Screenings started</span>
+              <span className="tabular-nums">{stats ? stats.screeningsToday : '—'}</span>
+            </div>
+            <div className="kv">
+              <span>Finalized</span>
+              <span className="tabular-nums">{stats ? `${stats.completedToday}/${stats.screeningsToday}` : '—'}</span>
+            </div>
+            <div style={{ marginTop: 6 }}>
+              <ProgressBar percent={donePercent} label="Screenings finalized today" />
+            </div>
+            {canSeeLogs && (
+              <Link to="/activity-logs" className="more" style={{ marginTop: 6 }}>
+                <IcList />
+                View detailed logs
+              </Link>
+            )}
+          </Panel>
+          {/* Re-mounts once the clinic's date is known so the month shown starts there. */}
+          <CalendarPanel key={stats?.clinicToday ?? 'browser'} screeningDays={stats?.screeningDays ?? {}} clinicToday={stats?.clinicToday} />
+        </div>
       </div>
 
-      {role && CAMERA_ROLES.includes(role) && <CameraCard />}
+      <Panel labelledBy="chart-h">
+        <PanelHeader id="chart-h" icon={<IcClock />} title={mode === 'monthly' ? 'Patients registered by month' : 'Patients by age group'}>
+          <span className="flex items-center gap-4 text-sm text-pk-muted" aria-hidden="true">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-full" style={{ background: MALE }} />
+              Male
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-full" style={{ background: FEMALE }} />
+              Female
+            </span>
+          </span>
+          <div className="seg" role="radiogroup" aria-label="Chart view">
+            {(
+              [
+                ['monthly', 'Monthly'],
+                ['age', 'Age group'],
+              ] as const
+            ).map(([value, label]) => (
+              <button key={value} type="button" role="radio" aria-checked={mode === value} onClick={() => setMode(value)}>
+                {label}
+              </button>
+            ))}
+          </div>
+        </PanelHeader>
+        <TrendChart series={series} emptyNote={mode === 'monthly' ? 'No patient registrations in the last 12 months' : 'No patient records yet'} />
+      </Panel>
     </div>
   );
 }

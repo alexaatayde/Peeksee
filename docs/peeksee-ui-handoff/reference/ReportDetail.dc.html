@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Peeksee Screening Report</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#F5F8FC}
+a{color:#0B2545}a:hover{color:#2F6FD0}
+*{box-sizing:border-box}
+button,input{font-family:inherit}
+.app{font-family:'Inter',system-ui,sans-serif;color:#0B2545;background:#F5F8FC;font-size:15px;line-height:1.45;-webkit-font-smoothing:antialiased}
+.wrap{max-width:1440px;margin:0 auto;padding:0 32px 40px}
+.hdr{display:flex;flex-wrap:wrap;align-items:center;gap:16px 24px;padding:24px 0 4px}
+.track{display:flex;gap:2px;padding:4px;border:1px solid #DDE7F4;border-radius:999px;background:#F0F5FB;overflow-x:auto;max-width:100%;margin:0 auto}
+.tb{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:0 20px;border-radius:999px;border:1px solid transparent;background:transparent;color:#2C4A75;text-decoration:none;font-size:15px;font-weight:400;white-space:nowrap;cursor:pointer}
+.tb:hover{color:#0B2545;background:#E3ECF8}
+.tb.on{background:#fff;border-color:#D5E1F1;color:#0B2545;font-weight:600;box-shadow:0 1px 2px rgba(11,37,69,.05)}
+.tools{display:flex;align-items:center;gap:10px}
+.rb{width:48px;height:48px;border-radius:50%;border:1px solid #D9E4F3;background:#fff;color:#0B2545;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;position:relative;flex:none}
+.rb:hover{background:#EAF1FA}
+.dot{position:absolute;top:6px;right:6px;min-width:18px;height:18px;padding:0 4px;border-radius:9px;background:#F5793B;color:#0B2545;font-size:10px;font-weight:700;display:flex;align-items:center;justify-content:center;border:2px solid #fff}
+.who{display:flex;align-items:center;gap:12px;min-height:52px;padding:4px 12px 4px 4px;border:0;background:transparent;cursor:pointer;border-radius:999px;text-align:left;color:#0B2545}
+.who:hover{background:#E6EEF9}
+.av{width:44px;height:44px;border-radius:50%;background:#DCE7F6;border:1px solid #D3E0F2;display:flex;align-items:center;justify-content:center;font-weight:600;font-size:14px;color:#0B2545;flex:none}
+.who-n{display:block;font-size:15px;font-weight:500;line-height:1.25}
+.who-r{display:block;font-size:13px;color:#4A6488;line-height:1.3}
+.menu{position:absolute;right:0;top:60px;min-width:200px;z-index:30;background:#fff;border:1px solid #DDE7F4;border-radius:18px;box-shadow:0 16px 40px rgba(11,37,69,.10);padding:6px;display:flex;flex-direction:column}
+.mi{display:block;text-align:left;padding:12px 14px;border:0;border-radius:12px;background:transparent;font-size:15px;color:#0B2545;text-decoration:none;cursor:pointer}
+.mi:hover{background:#EAF1FA;color:#0B2545}
+.greet{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:16px;padding:32px 0 28px}
+.h1{margin:0;font-size:34px;font-weight:600;letter-spacing:-0.025em;line-height:1.15}
+.sub{margin:8px 0 0;font-size:16px;color:#4A6488}
+.crumb{margin:0 0 8px;font-size:13px;color:#4A6488}
+.pill{display:inline-flex;align-items:center;gap:12px;min-height:56px;padding:5px 20px 5px 5px;border:1px solid #D9E4F3;border-radius:999px;background:#fff;font-size:15px;font-weight:500;color:#0B2545;text-decoration:none}
+.pill:hover{background:#F2F6FC;color:#0B2545}
+.pill-i{width:44px;height:44px;border-radius:50%;background:#EAF1FA;display:flex;align-items:center;justify-content:center}
+.cta{display:inline-flex;align-items:center;gap:14px;min-height:52px;padding:4px 4px 4px 22px;border-radius:999px;background:linear-gradient(90deg,#FFA36F,#F5793B);color:#0B2545;font-weight:600;font-size:15px;border:0;cursor:pointer}
+.cta:hover{filter:brightness(.97)}
+.cta-i{width:44px;height:44px;border-radius:50%;background:#fff;display:flex;align-items:center;justify-content:center;color:#0B2545}
+.panel{background:#FBFDFF;border:1.5px solid #DEE8F5;border-radius:28px;padding:24px}
+.fill{background:#EAF1FA;border-radius:28px;padding:24px}
+.ph{display:flex;align-items:center;gap:12px;margin-bottom:18px}
+.ph-i{width:44px;height:44px;border-radius:50%;background:#E6EEF9;display:flex;align-items:center;justify-content:center;color:#F06A28;flex:none}
+.pt{margin:0;font-size:17px;font-weight:500;letter-spacing:-0.01em;flex:1}
+.inner{background:#fff;border:1px solid #DDE7F4;border-radius:20px}
+.lbl{font-size:13px;color:#4A6488}
+.val{font-size:15px;font-weight:500;margin-top:3px}
+.bd{display:inline-flex;align-items:center;gap:6px;min-height:28px;padding:0 11px;border-radius:999px;font-size:12px;font-weight:500;white-space:nowrap}
+.bd::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+.b-done{background:#E2EDD6;color:#3B5E1C}
+.b-ref{background:#F5793B;color:#0B2545}
+.back{display:inline-flex;align-items:center;gap:6px;min-height:44px;margin-bottom:4px;font-size:14px;font-weight:500;color:#2F6FD0;text-decoration:none}
+.back:hover{color:#123A6B}
+.rule{height:1px;background:#E6EEF9;margin:20px 0}
+.two{display:flex;flex-wrap:wrap;gap:24px;align-items:flex-start}
+.left{flex:1 1 380px;max-width:100%;display:flex;flex-direction:column;gap:20px}
+.right{flex:999 1 600px;min-width:0}
+.doc h4{margin:14px 0 4px;font-size:12px;font-weight:600;color:#0B2545}
+.doc p{margin:0;font-size:11px;line-height:1.55;color:#23406A}
+.fundus{width:100%;aspect-ratio:1;border-radius:50%;background:radial-gradient(circle at 34% 46%,#F6D08A 0 7%,#D9853E 16%,#A9481E 45%,#6E2410 75%,#1E0904 100%)}
+.fundus.hazy{background:radial-gradient(circle at 34% 46%,#EFE0B8 0 9%,#CFA56E 25%,#A97A4C 55%,#6C4A2C 85%,#2A1C10 100%)}
+.cam{width:100%;aspect-ratio:1;border-radius:50%;background:radial-gradient(circle at 50% 50%,#E0402A 0 18%,#F29B3A 34%,#B9D36A 52%,#4C9AC4 74%,#1E327C 100%)}
+.cam.wide{background:radial-gradient(circle at 52% 48%,#E0402A 0 32%,#F29B3A 50%,#B9D36A 64%,#4C9AC4 82%,#1E327C 100%)}
+.cap{font-size:10px;color:#4A6488;text-align:center;margin-top:6px}
+@media (max-width:760px){.wrap{padding:0 16px 32px}.h1{font-size:28px}}
+</style>
+</helmet>
+<div class="app">
+<div class="wrap">
+  <header class="hdr">
+    <a href="Main.dc.html" style="display:block;flex:none"><img src="../assets/peeksee-logo.png" alt="Peeksee" style="height:28px;width:auto;display:block"></a>
+    <nav class="track" aria-label="Main">
+      <a class="tb" href="Main.dc.html">Dashboard</a>
+      <a class="tb on" href="Reports.dc.html" aria-current="page"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6zm-1 7V3.5L18.5 9H13z"></path></svg>My Reports</a>
+      <a class="tb" href="Appointments.dc.html">My Appointments</a>
+      <a class="tb" href="Book.dc.html">Book Appointment</a>
+      <a class="tb" href="Settings.dc.html">Settings</a>
+    </nav>
+    <div class="tools">
+      <button class="rb" type="button" aria-label="Notifications, 5 unread"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"></path><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"></path></svg><span class="dot">5</span></button>
+      <button class="rb" type="button" aria-label="How to use Peeksee"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path><path d="M12 17h.01"></path></svg></button>
+      <div style="position:relative">
+        <button class="who" type="button" onClick="{{toggleMenu}}" aria-expanded="{{menuOpen}}"><span class="av">TS</span><span><span class="who-n">Tony Stark</span><span class="who-r">Patient</span></span><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></button>
+        <sc-if value="{{menuOpen}}" hint-placeholder-val="{{false}}">
+          <div class="menu"><a class="mi" href="Settings.dc.html">Profile</a><button class="mi" type="button" onClick="{{toggleMenu}}">Log out</button></div>
+        </sc-if>
+      </div>
+    </div>
+  </header>
+
+  <div class="greet">
+    <div>
+      <a class="back" href="Reports.dc.html"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M11 18l-6-6 6-6"></path></svg>My Reports</a>
+      <h1 class="h1">Screening Result</h1>
+      <p class="sub">Cataract Eye Fundus Screening · 8/2/2026 · 10:30 AM – 11:30 AM</p>
+    </div>
+    <button class="cta" type="button">Download Report<span class="cta-i"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"></path></svg></span></button>
+  </div>
+
+  <div class="two">
+    <div class="left">
+      <section class="panel" aria-labelledby="pn">
+        <div style="display:flex;align-items:center;gap:16px">
+          <span class="av" style="width:56px;height:56px;font-size:17px">TS</span>
+          <div>
+            <h2 id="pn" style="margin:0;font-size:22px;font-weight:600;letter-spacing:-0.02em;display:flex;align-items:center;gap:8px">Tony Stark <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#2F6FD0" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="Male"><circle cx="10" cy="14" r="6"></circle><path d="M14.5 9.5 20 4M15 4h5v5"></path></svg></h2>
+            <div class="lbl" style="margin-top:2px">Patient ID: P001</div>
+          </div>
+        </div>
+        <div class="rule"></div>
+        <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px 20px">
+          <div><div class="lbl">Full name</div><div class="val">Anthony Edward Stark</div></div>
+          <div><div class="lbl">Date of birth</div><div class="val">May 29, 1970</div></div>
+          <div><div class="lbl">Gender</div><div class="val">Male</div></div>
+          <div><div class="lbl">Contact number</div><div class="val">212-970-4133</div></div>
+          <div><div class="lbl">Age</div><div class="val">56</div></div>
+          <div><div class="lbl">Address</div><div class="val">10880 Malibu Point, Malibu, California 90265</div></div>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="rm">
+        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px">
+          <h2 class="pt" id="rm" style="flex:none">Remarks</h2>
+          <div style="display:flex;gap:8px;flex-wrap:wrap"><span class="bd b-done">Completed</span><span class="bd b-ref">Referral Needed</span></div>
+        </div>
+        <div class="rule"></div>
+        <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px">
+          <span class="av" style="width:36px;height:36px;font-size:12px;background:#FFE4D4;border-color:#FFD3BA">JG</span>
+          <div style="font-size:14px"><span style="font-weight:500">Jean Grey</span> <span class="lbl">· Health worker</span></div>
+        </div>
+        <p style="margin:0;font-size:14px;line-height:1.65;color:#23406A">Screening completed following standard protocol. Fundus image(s) captured and processed by the AI-assisted screening system.<br>AI Result: <strong style="color:#0B2545;font-weight:600">Referral Needed</strong> — further evaluation recommended.<br>Per screening protocol, please consult a licensed ophthalmologist or eye care specialist at [Referred Facility] for confirmatory examination.<br>This is a preliminary screening result generated with AI assistance, not a clinical diagnosis.</p>
+      </section>
+    </div>
+
+    <section class="right fill" style="padding:0;overflow:hidden" aria-label="Report file">
+      <div style="padding:18px 24px 6px;display:flex;align-items:center;gap:10px;min-width:0">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#2F6FD0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><path d="M14 2v6h6"></path></svg>
+        <span style="font-size:14px;font-weight:500;color:#23406A;word-break:break-all">P001_20260802_1030-1130_ScreeningResult.pdf</span>
+      </div>
+      <div style="padding:8px 24px 28px;overflow-x:auto">
+        <article class="doc" style="min-width:620px;max-width:820px;margin:0 auto;background:#fff;border-radius:16px;border:1px solid #D7E2F2;font-family:'Inter',Arial,sans-serif">
+          <header style="text-align:center;padding:26px 24px 16px;border-bottom:1px solid #D7E2F2">
+            <img src="../assets/peeksee-logo.png" alt="Peeksee" style="height:34px;width:auto;display:block;margin:0 auto">
+            <div style="font-size:13px;color:#23406A;margin-top:10px">AI-Assisted Preliminary Cataract Screening System</div>
+            <div style="font-size:16px;letter-spacing:.04em;margin-top:14px;font-weight:600">PRELIMINARY CATARACT SCREENING REPORT</div>
+          </header>
+          <div style="padding:20px 40px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 24px;font-size:12px;color:#23406A">
+            <div>Name: Anthony Edward Stark</div><div>Age: 56</div>
+            <div>Gender: Male</div><div>Screening Date: 8/2/26 / 10:30 AM – 11:30 AM</div>
+            <div>Patient ID: 001</div><div>Result Date: 8/2/26 / 10:30 AM – 11:30 AM</div>
+          </div>
+          <div style="margin:0 28px 28px;border:1px solid #C9D7EB;border-radius:12px;overflow:hidden;display:grid;grid-template-columns:repeat(2,minmax(0,1fr))">
+            <div style="border-right:1px solid #C9D7EB">
+              <div style="text-align:center;font-size:12px;font-weight:600;letter-spacing:.04em;padding:9px;border-bottom:1px solid #C9D7EB;background:#F0F5FB">LEFT EYE</div>
+              <div style="padding:16px 18px 20px">
+                <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px">
+                  <div><div class="fundus" role="img" aria-label="Left eye fundus photograph placeholder"></div><div class="cap">Fundus Photograph</div></div>
+                  <div><div class="cam" role="img" aria-label="Left eye Grad-CAM visualization placeholder"></div><div class="cap">Grad-CAM Visualization</div></div>
+                </div>
+                <h4>I. Optic Disc:</h4><p>Left optic disc is well-defined with a pinkish coloration and preserved neuroretinal rim. Cup-to-disc ratio measures approximately 0.3. No apparent disc edema, hemorrhage, or pallor.</p>
+                <h4>II. Retinal Vessels:</h4><p>Retinal arteries and veins demonstrate regular caliber, course, and branching pattern. No apparent vascular tortuosity, hemorrhage, abnormal neovascular proliferation, or other evident vascular abnormalities.</p>
+                <h4>III. Macula and Fovea:</h4><p>Maculae appear flat with preserved foveal reflexes. No apparent macular hemorrhage, exudation, pigmentary abnormality, or focal lesion identified within the captured field.</p>
+                <h4>IV. Retina:</h4><p>Visible retinal background demonstrates uniform coloration and preserved vascular distribution. No apparent retinal hemorrhages, cotton-wool spots, hard exudates, focal lesions, or other gross abnormalities identified.</p>
+                <h4>V. Fundus Visibility / Media Clarity:</h4><p>Left eye: Fundus visualization is clear and adequate for assessment.</p>
+                <h4 style="margin-top:20px">Interpretation:</h4><p>The left fundus demonstrates no apparent abnormality.</p>
+                <h4>AI-Assisted Screening Analysis Classification:</h4><p>Normal</p>
+                <h4>Confidence Score:</h4><p>90%</p>
+              </div>
+            </div>
+            <div>
+              <div style="text-align:center;font-size:12px;font-weight:600;letter-spacing:.04em;padding:9px;border-bottom:1px solid #C9D7EB;background:#F0F5FB">RIGHT EYE</div>
+              <div style="padding:16px 18px 20px">
+                <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px">
+                  <div><div class="fundus hazy" role="img" aria-label="Right eye fundus photograph placeholder"></div><div class="cap">Fundus Photograph</div></div>
+                  <div><div class="cam wide" role="img" aria-label="Right eye Grad-CAM visualization placeholder"></div><div class="cap">Grad-CAM Visualization</div></div>
+                </div>
+                <h4>I. Optic Disc:</h4><p>Right optic disc is partially visualized with reduced definition of the disc margins secondary to decreased fundus clarity.</p>
+                <h4>II. Retinal Vessels:</h4><p>Right retinal vessels are faintly visualized with reduced contrast and apparent obscuration.</p>
+                <h4>III. Macula and Fovea:</h4><p>The right macular and foveal regions are partially obscured, limiting detailed assessment.</p>
+                <h4>IV. Retina:</h4><p>The visible right retinal background demonstrates diffuse haziness and reduced contrast, with limited visualization of the posterior pole. No definite focal retinal lesion can be reliably assessed due to the reduced fundus visibility.</p>
+                <h4>V. Fundus Visibility / Media Clarity:</h4><p>Right eye: Fundus visualization is significantly reduced, with diffuse haze and decreased visibility of the retinal structures, suggestive of possible ocular media opacity.</p>
+                <h4 style="margin-top:20px">Interpretation:</h4><p>Asymmetric fundus visibility is noted, with significant reduction in visualization of the right fundus suggestive of possible ocular media opacity.</p>
+                <h4>AI-Assisted Screening Analysis Classification:</h4><p>Referral Needed</p>
+                <h4>Confidence Score:</h4><p>90%</p>
+              </div>
+            </div>
+          </div>
+        </article>
+      </div>
+    </section>
+  </div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1360}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { menuOpen: false };
+  }
+  renderVals() {
+    return {
+      menuOpen: this.state.menuOpen,
+      toggleMenu: () => this.setState({ menuOpen: !this.state.menuOpen })
+    };
+  }
+}
+</script>
+</body>
+</html>

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import { createTestContext, insertActiveUser, type TestContext } from './helpers.js';
+import { createTestContext, insertActiveUser, type TestContext, loginPath } from './helpers.js';
 import { createCupsPrinterProvider, type ExecFn } from '../src/services/printerService.js';
 
 /**
@@ -12,20 +12,23 @@ async function setup(overrides: Parameters<typeof createTestContext>[0] = {}) {
   const ctx = await createTestContext(overrides);
   await insertActiveUser(ctx.db, 'healthworker', 'hw@test.local');
   const hw = request.agent(ctx.app);
-  await hw.post('/api/auth/login').send({ email: 'hw@test.local', password: 'password-123' });
+  await hw.post(loginPath('hw@test.local')).send({ email: 'hw@test.local', password: 'password-123' });
   return { ctx, hw };
 }
 
 async function screeningWithReport(hw: ReturnType<typeof request.agent>, ctx: TestContext) {
   await insertActiveUser(ctx.db, 'admin', 'admin@test.local');
   const admin = request.agent(ctx.app);
-  await admin.post('/api/auth/login').send({ email: 'admin@test.local', password: 'password-123' });
+  await admin.post(loginPath('admin@test.local')).send({ email: 'admin@test.local', password: 'password-123' });
   const created = await admin.post('/api/patients').send({ fullName: 'Print Patient', dob: '1950-01-01', gender: 'male' });
-  const verified = await admin.post(`/api/patients/${created.body.patient.id}/verify`);
+  const verified = created; // the Patient ID is assigned at registration
   const session = await hw.post('/api/screenings').send({ patientId: verified.body.patient.id, laterality: 'os' });
   const id = session.body.screening.id as number;
   await hw.post(`/api/screenings/${id}/capture`).send({ eye: 'os' });
   await hw.post(`/api/screenings/${id}/analyze`).send({ eye: 'os' });
+  // Printing a report that shows the AI result needs released results.
+  await hw.post(`/api/screenings/${id}/finish`);
+  await hw.post(`/api/screenings/${id}/release`);
   return { screeningId: id };
 }
 
@@ -110,19 +113,22 @@ describe('printer forced failure (MOCK_PRINTER_FAIL=true)', () => {
 });
 
 describe('cups printer provider (injected exec)', () => {
-  it('sends the PDF to lp with -d/-n/-t and parses the job id', async () => {
-    const calls: { cmd: string; args: string[] }[] = [];
-    const exec = (async (cmd: string, args: string[]) => {
-      calls.push({ cmd, args });
+  it('sends the PDF to lp on stdin with -d/-n/-t and parses the job id', async () => {
+    const calls: { cmd: string; args: string[]; input?: Buffer }[] = [];
+    const exec = (async (cmd: string, args: string[], opts: { input?: Buffer }) => {
+      calls.push({ cmd, args, input: opts.input });
       return { stdout: 'request id is HP-LaserJet-42 (1 file(s))\n', stderr: '' };
     }) as unknown as ExecFn;
 
     const printer = createCupsPrinterProvider({ exec, defaultPrinter: 'HP-LaserJet' });
-    const result = await printer.print({ pdfPath: '/data/reports/x.pdf', jobName: 'PSR-000042-MC', copies: 2 });
+    const pdf = Buffer.from('%PDF-1.7 test');
+    const result = await printer.print({ pdfData: pdf, jobName: 'PSR-000042-MC', copies: 2 });
     expect(result.jobId).toBe('HP-LaserJet-42');
     expect(result.printer).toBe('HP-LaserJet');
     const lpCall = calls.find((c) => c.cmd === 'lp')!;
-    expect(lpCall.args).toEqual(['-d', 'HP-LaserJet', '-n', '2', '-t', 'PSR-000042-MC', '/data/reports/x.pdf']);
+    // No file path: the decrypted PDF goes to lp on stdin.
+    expect(lpCall.args).toEqual(['-d', 'HP-LaserJet', '-n', '2', '-t', 'PSR-000042-MC']);
+    expect(lpCall.input).toEqual(pdf);
   });
 
   it('reports PRINTER_UNAVAILABLE when lp fails', async () => {
@@ -132,7 +138,7 @@ describe('cups printer provider (injected exec)', () => {
       throw err;
     }) as unknown as ExecFn;
     const printer = createCupsPrinterProvider({ exec });
-    await expect(printer.print({ pdfPath: 'x.pdf' })).rejects.toMatchObject({ status: 503, code: 'PRINTER_UNAVAILABLE' });
+    await expect(printer.print({ pdfData: Buffer.from('x') })).rejects.toMatchObject({ status: 503, code: 'PRINTER_UNAVAILABLE' });
     const health = await printer.health();
     expect(health.available).toBe(false);
   });

@@ -2,8 +2,21 @@ import { Router } from 'express';
 import type Database from 'better-sqlite3-multiple-ciphers';
 import type { AppConfig } from '../config.js';
 import { createAuthMiddleware } from '../middleware/auth.js';
+import { clinicDate, clinicDayRange, clinicMonth, clinicTodayRange, clinicYear, inRangeSql, parseStoredUtc } from '../lib/clinicTime.js';
 
-/** Real aggregates for the Stitch dashboard cards (Phase 2). */
+/** First day ("YYYY-MM-01") of the clinic month `back` months before `month` ("YYYY-MM"). */
+function monthStart(month: string, back: number): string {
+  const [y, m] = month.split('-').map(Number);
+  const t = new Date(Date.UTC(y, m - 1 - back, 1));
+  return `${t.getUTCFullYear()}-${String(t.getUTCMonth() + 1).padStart(2, '0')}-01`;
+}
+
+/**
+ * Real aggregates for the Stitch dashboard cards (Phase 2).
+ * Calendar-based numbers ("today", per day, per month) follow the clinic's
+ * calendar in config.CLINIC_TIMEZONE, not UTC or the server's OS zone
+ * (audit M4; see lib/clinicTime.ts). Rolling 7-day trends are calendar-free.
+ */
 export function createDashboardRouter(db: Database.Database, config: AppConfig): Router {
   const router = Router();
   const { requirePortal } = createAuthMiddleware(db, config);
@@ -11,29 +24,37 @@ export function createDashboardRouter(db: Database.Database, config: AppConfig):
   // Operator route group: patient-portal sessions are rejected here even
   // though the dashboard previously had no role restriction.
   router.get('/stats', requirePortal('admin', 'healthworker'), (_req, res) => {
-    const one = (sql: string): number => (db.prepare(sql).get() as { n: number }).n;
+    const one = (sql: string, ...params: unknown[]): number => (db.prepare(sql).get(...params) as { n: number }).n;
+    const tz = config.CLINIC_TIMEZONE;
+    const now = new Date();
+    const today = clinicTodayRange(tz, now);
 
     const totalPatients = one(`SELECT count(*) AS n FROM patients WHERE deleted_at IS NULL`);
     const activeSessions = one(`SELECT count(*) AS n FROM screenings WHERE status = 'in_progress'`);
+    // The clinic's calendar day as UTC bounds [start, end).
     const screeningsToday = one(
-      `SELECT count(*) AS n FROM screenings WHERE date(created_at) = date('now', 'localtime')`,
+      `SELECT count(*) AS n FROM screenings WHERE ${inRangeSql('created_at')}`,
+      today.start,
+      today.end,
     );
     const completedToday = one(
-      `SELECT count(*) AS n FROM screenings WHERE status = 'completed' AND date(completed_at) = date('now', 'localtime')`,
+      `SELECT count(*) AS n FROM screenings WHERE status IN ('pending_review', 'released') AND ${inRangeSql('completed_at')}`,
+      today.start,
+      today.end,
     );
 
     // Patients by age: counts per decade by gender (active, non-deleted).
     const ageRows = db
       .prepare(
         `SELECT
-           CAST((strftime('%Y', 'now') - strftime('%Y', dob)) / 10 AS INTEGER) AS bucket,
+           CAST((? - strftime('%Y', dob)) / 10 AS INTEGER) AS bucket,
            gender,
            count(*) AS n
          FROM patients
          WHERE deleted_at IS NULL
          GROUP BY bucket, gender`,
       )
-      .all() as { bucket: number; gender: string; n: number }[];
+      .all(clinicYear(tz, now)) as { bucket: number; gender: string; n: number }[];
     const buckets = [0, 1, 2, 3, 4, 5, 6, 7, 8];
     const ageDistribution = buckets.map((b) => {
       const male = ageRows.find((r) => r.bucket === b && r.gender === 'male')?.n ?? 0;
@@ -41,18 +62,20 @@ export function createDashboardRouter(db: Database.Database, config: AppConfig):
       return { label: `${b * 10}–${b * 10 + 9}`, male, female };
     });
 
-    // Monthly registrations by gender (last 12 months) for the trend chart.
+    // Monthly registrations by gender for the trend chart: the current clinic
+    // month and the 11 before it, each bucketed by its clinic-calendar month.
+    const thisMonth = clinicMonth(tz, now);
+    const monthsFrom = clinicDayRange(tz, monthStart(thisMonth, 11));
     const monthRows = db
       .prepare(
-        `SELECT strftime('%Y-%m', created_at) AS month, gender, count(*) AS n
-         FROM patients
-         WHERE deleted_at IS NULL AND created_at >= date('now', '-12 months')
-         GROUP BY month, gender ORDER BY month`,
+        `SELECT created_at, gender FROM patients
+         WHERE deleted_at IS NULL AND datetime(created_at) >= ?`,
       )
-      .all() as { month: string; gender: string; n: number }[];
+      .all(monthsFrom.start) as { created_at: string; gender: string }[];
     const monthly = monthRows.reduce<Record<string, { male: number; female: number }>>((acc, r) => {
-      acc[r.month] ??= { male: 0, female: 0 };
-      acc[r.month][r.gender === 'female' ? 'female' : 'male'] += r.n;
+      const month = clinicMonth(tz, parseStoredUtc(r.created_at));
+      acc[month] ??= { male: 0, female: 0 };
+      acc[month][r.gender === 'female' ? 'female' : 'male'] += 1;
       return acc;
     }, {});
 
@@ -72,14 +95,14 @@ export function createDashboardRouter(db: Database.Database, config: AppConfig):
     const trends = {
       patients: window7('patients', 'created_at', 'AND deleted_at IS NULL'),
       sessions: window7('screenings', 'created_at'),
-      completed: window7('screenings', 'completed_at', "AND status = 'completed'"),
+      completed: window7('screenings', 'completed_at', "AND status IN ('pending_review', 'released')"),
     };
 
     // Most recent screenings (the dashboard's queue table + right-rail style list).
     const recentScreenings = db
       .prepare(
         `SELECT s.id, s.status, s.laterality, s.created_at AS createdAt, s.completed_at AS completedAt,
-                p.id AS patientId, p.patient_code AS patientCode, p.full_name AS patientName
+                p.uuid AS patientId, p.patient_code AS patientCode, p.full_name AS patientName
          FROM screenings s JOIN patients p ON p.id = s.patient_id
          WHERE p.deleted_at IS NULL
          ORDER BY s.created_at DESC, s.id DESC
@@ -87,16 +110,16 @@ export function createDashboardRouter(db: Database.Database, config: AppConfig):
       )
       .all();
 
-    // Screening counts per local day (last ~13 months) for the calendar card.
+    // Screening counts per clinic day (this month and the 12 before) for the calendar card.
+    const daysFrom = clinicDayRange(tz, monthStart(thisMonth, 12));
     const dayRows = db
-      .prepare(
-        `SELECT date(created_at, 'localtime') AS day, count(*) AS n
-         FROM screenings
-         WHERE created_at >= date('now', '-13 months')
-         GROUP BY day`,
-      )
-      .all() as { day: string; n: number }[];
-    const screeningDays = Object.fromEntries(dayRows.map((r) => [r.day, r.n]));
+      .prepare(`SELECT created_at FROM screenings WHERE datetime(created_at) >= ?`)
+      .all(daysFrom.start) as { created_at: string }[];
+    const screeningDays: Record<string, number> = {};
+    for (const r of dayRows) {
+      const day = clinicDate(tz, parseStoredUtc(r.created_at));
+      screeningDays[day] = (screeningDays[day] ?? 0) + 1;
+    }
 
     res.json({
       totalPatients,
@@ -108,6 +131,9 @@ export function createDashboardRouter(db: Database.Database, config: AppConfig):
       trends,
       recentScreenings,
       screeningDays,
+      // The clinic's calendar (M4): the UI anchors "today" and month charts on this.
+      clinicToday: today.date,
+      timeZone: tz,
       appointments: { total: 0, note: 'Appointments arrive in Phase 3' },
     });
   });

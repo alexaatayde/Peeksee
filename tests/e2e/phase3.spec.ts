@@ -11,20 +11,21 @@ import { expect, test, type APIRequestContext, type Page } from '@playwright/tes
  */
 
 const SUPERADMIN = { email: 'superadmin@peeksee.local', password: 'superadmin123456' };
-const EYE_LABEL = { od: 'LEFT EYE', os: 'RIGHT EYE' } as const;
+const EYE_LABEL = { od: 'RIGHT EYE', os: 'LEFT EYE' } as const;
 
 async function loginViaUi(page: Page, baseUrl: string) {
   await page.goto(`${baseUrl}/login/admin`);
   await page.getByLabel(/^Email address/).fill(SUPERADMIN.email);
   await page.getByLabel(/^Password/).fill(SUPERADMIN.password);
   await page.getByRole('button', { name: /Sign In/i }).click();
-  await expect(page).toHaveURL(/dashboard/, { timeout: 15_000 });
+  // SuperAdmins land on the SuperAdmin portal; the clinical pages below are opened by URL.
+  await expect(page).toHaveURL(/:\/\/[^/]+\/admin$/, { timeout: 15_000 });
 }
 
 /** API-side setup for the forced-failure scenarios (the happy path does the
  *  full registration through the UI). */
 async function apiSetup(base: string, request: APIRequestContext) {
-  const login = await request.post(`${base}/api/auth/login`, { data: SUPERADMIN });
+  const login = await request.post(`${base}/api/auth/admin/login`, { data: SUPERADMIN });
   expect(login.ok()).toBeTruthy();
   const created = await request.post(`${base}/api/patients`, {
     data: { fullName: 'E2E Failure Patient', dob: '1950-01-01', gender: 'male' },
@@ -68,15 +69,12 @@ test.describe('happy path: full screening workflow (3100)', () => {
     const verified = await context.request.post(`${base}/api/auth/patient/verify-email`, { data: { token } });
     expect(verified.status()).toBe(200);
 
-    /* ---- 3. SuperAdmin verifies identity and issues the Patient ID ---- */
+    /* ---- 3. SuperAdmin opens the record: the Patient ID was assigned at registration ---- */
     await page.goto(`${base}/patients`);
     await page.getByPlaceholder(/Search/i).fill('E2E Happy Patient');
     await expect(page.getByText('E2E Happy Patient')).toBeVisible();
     await page.getByRole('button', { name: 'View Patient Record' }).first().click();
     await expect(page).toHaveURL(/patients\/\d+/);
-    await page.getByRole('button', { name: /Verify & Issue Patient ID/i }).click();
-    // Confirmation dialog inside the profile page.
-    await page.getByRole('button', { name: /Confirm|Verify/i }).last().click();
     await expect(page.getByText(/P\d{3}/).first()).toBeVisible();
 
     /* ---- 3. Start the screening wizard ---- */
@@ -108,11 +106,16 @@ test.describe('happy path: full screening workflow (3100)', () => {
     await expect(page.getByText('Simulated', { exact: true })).toBeVisible();
 
     /* ---- 5. Finish → results page ---- */
-    await page.getByRole('button', { name: /Finish & view reports/i }).click();
+    await page.getByRole('button', { name: /Finish Screening/i }).click();
     await expect(page.getByText('Workflow timing')).toBeVisible({ timeout: 20_000 });
     await expect(page.getByText(/\/ 02:30/)).toBeVisible();
     await expect(page.getByText(/real-hardware numbers are unmeasured/i)).toBeVisible();
     await expect(page.getByText('Overall screening recommendation')).toBeVisible();
+
+    // Printing and downloading wait for the results to be released (review step).
+    const screeningId = Number(new URL(page.url()).pathname.split('/').pop());
+    expect((await context.request.post(`${base}/api/screenings/${screeningId}/release`)).status()).toBe(200);
+    await page.reload();
 
     /* ---- 6. Reports: generate both PDFs, download, regenerate, print ---- */
     const chartCard = page.getByTestId('report-card-provider_chart');
@@ -195,6 +198,7 @@ test.describe('forced failure: printer error (3102)', () => {
     await request.post(`${base}/api/screenings/${screening.id}/capture`, { data: { eye: 'od' } });
     await request.post(`${base}/api/screenings/${screening.id}/analyze`, { data: { eye: 'od' } });
     await request.post(`${base}/api/screenings/${screening.id}/finish`);
+    await request.post(`${base}/api/screenings/${screening.id}/release`);
     await request.post(`${base}/api/screenings/${screening.id}/reports/provider_chart/generate`);
 
     await loginViaUi(page, base);

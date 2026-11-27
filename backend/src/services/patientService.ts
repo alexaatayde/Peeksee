@@ -4,6 +4,8 @@ import type { AuditService } from './auditService.js';
 
 export interface PatientRow {
   id: number;
+  /** Public identity (migration 010): the only patient id used outside this server. */
+  uuid: string;
   patient_code: string | null;
   user_id: number | null;
   full_name: string;
@@ -20,6 +22,8 @@ export interface PatientRow {
   created_at: string;
   updated_at: string;
   deleted_at: string | null;
+  /** Record version (migration 022): bumped on every update. */
+  version: number;
 }
 
 export interface PatientInput {
@@ -33,18 +37,9 @@ export interface PatientInput {
 
 /** Next Patient ID: max numeric suffix of existing codes + 1, zero-padded to 3.
  *  Collision-safe via the UNIQUE constraint and a bounded retry. */
-export function nextPatientCode(db: Database.Database): string {
-  const rows = db.prepare(`SELECT patient_code FROM patients WHERE patient_code IS NOT NULL`).all() as {
-    patient_code: string;
-  }[];
-  let max = 0;
-  for (const row of rows) {
-    const m = /^P(\d+)$/.exec(row.patient_code);
-    if (m) max = Math.max(max, Number(m[1]));
-  }
-  return `P${String(max + 1).padStart(3, '0')}`;
-}
-
+/** Creates a patient record. The Patient ID (P###) and active status are set
+ *  by the patients_assign_code trigger (migration 008) in the same statement,
+ *  so the returned row already carries its code. */
 export function createPatient(
   db: Database.Database,
   audit: AuditService,
@@ -86,49 +81,43 @@ export function createPatient(
   return patient;
 }
 
-/** Admin verification: issues the Patient ID, activates the patient and their
- *  login account (self-registered patients only). Cannot be re-issued. */
-export function verifyPatient(db: Database.Database, audit: AuditService, patientId: number, actorId: number): PatientRow {
-  const patient = getPatientById(db, patientId);
-  if (!patient) throw Errors.notFound('Patient');
-  if (patient.patient_code) {
-    throw Errors.conflict('Patient ID has already been issued');
+/** Thrown by updatePatient when `expectedVersion` no longer matches (audit M3.1). */
+export class PatientVersionConflict extends ApiError {
+  constructor(readonly current: PatientRow) {
+    super(409, 'VERSION_CONFLICT', 'This record was changed after the edit was made');
   }
-
-  const code = nextPatientCode(db);
-  const update = db.transaction(() => {
-    db.prepare(
-      `UPDATE patients
-       SET patient_code = ?, status = 'active', verified_by = ?, verified_at = datetime('now'), updated_at = datetime('now')
-       WHERE id = ?`,
-    ).run(code, actorId, patientId);
-    // Identity verification only: link the record to the login account if
-    // the patient self-registered. Sign-in is activated by EMAIL
-    // verification, not here — the users.status stays untouched.
-    if (patient.user_id != null) {
-      db.prepare(`UPDATE users SET patient_id = ? WHERE id = ?`).run(patientId, patient.user_id);
-    }
-  });
-  update();
-  audit.log({
-    actorId,
-    action: 'patient.verified',
-    entityType: 'patient',
-    entityId: patientId,
-    details: { patientCode: code },
-  });
-  return getPatientById(db, patientId)!;
 }
 
+export interface UpdatePatientOptions {
+  /** Compare-and-set: apply only if the record is still at this version. */
+  expectedVersion?: number;
+  /** Audit entry to write instead of 'patient.updated' (offline sync). */
+  auditAction?: string;
+  auditDetails?: Record<string, unknown>;
+  /** Idempotency key stored on the audit row (UNIQUE). */
+  auditClientUuid?: string;
+}
+
+/**
+ * The one patient-edit path, online and offline (audit M3.1): same email
+ * uniqueness rule, same columns, same audit. With `expectedVersion` the
+ * UPDATE is a compare-and-set on `version`, so a concurrent edit (even in
+ * the same second) is never overwritten. Callers run it in a transaction
+ * when they need the audit row and the update to land together.
+ */
 export function updatePatient(
   db: Database.Database,
   audit: AuditService,
   patientId: number,
   input: Partial<PatientInput>,
   actorId: number,
+  opts: UpdatePatientOptions = {},
 ): PatientRow {
   const patient = getPatientById(db, patientId);
   if (!patient) throw Errors.notFound('Patient');
+  if (opts.expectedVersion !== undefined && patient.version !== opts.expectedVersion) {
+    throw new PatientVersionConflict(patient);
+  }
 
   const emailExists =
     input.email &&
@@ -137,22 +126,38 @@ export function updatePatient(
       .get(input.email, patientId) as { 1: number } | undefined);
   if (emailExists) throw Errors.conflict('A patient with this email already exists');
 
-  db.prepare(
-    `UPDATE patients
-     SET full_name = ?, dob = ?, gender = ?, phone = ?, email = ?, address = ?,
-         updated_by = ?, updated_at = datetime('now')
-     WHERE id = ?`,
-  ).run(
-    input.fullName ?? patient.full_name,
-    input.dob ?? patient.dob,
-    input.gender ?? patient.gender,
-    input.phone ?? patient.phone,
-    input.email ?? patient.email,
-    input.address ?? patient.address,
+  const result = db
+    .prepare(
+      `UPDATE patients
+       SET full_name = ?, dob = ?, gender = ?, phone = ?, email = ?, address = ?,
+           updated_by = ?, updated_at = datetime('now'), version = version + 1
+       WHERE id = ? AND deleted_at IS NULL AND (? IS NULL OR version = ?)`,
+    )
+    .run(
+      input.fullName ?? patient.full_name,
+      input.dob ?? patient.dob,
+      input.gender ?? patient.gender,
+      input.phone ?? patient.phone,
+      input.email ?? patient.email,
+      input.address ?? patient.address,
+      actorId,
+      patientId,
+      opts.expectedVersion ?? null,
+      opts.expectedVersion ?? null,
+    );
+  if (result.changes === 0) {
+    const current = getPatientById(db, patientId);
+    if (!current) throw Errors.notFound('Patient');
+    throw new PatientVersionConflict(current);
+  }
+  audit.log({
     actorId,
-    patientId,
-  );
-  audit.log({ actorId, action: 'patient.updated', entityType: 'patient', entityId: patientId });
+    action: opts.auditAction ?? 'patient.updated',
+    entityType: 'patient',
+    entityId: patientId,
+    ...(opts.auditDetails ? { details: opts.auditDetails } : {}),
+    ...(opts.auditClientUuid ? { clientUuid: opts.auditClientUuid } : {}),
+  });
   return getPatientById(db, patientId)!;
 }
 
@@ -180,6 +185,8 @@ export function getPatientByUserId(db: Database.Database, userId: number): Patie
 export interface PatientListParams {
   q?: string;
   status?: string;
+  /** Online account state (linked = account tied to the record after the staff ID check). */
+  account?: 'linked' | 'not_linked' | 'none';
   page: number;
   pageSize: number;
   sort: 'name' | 'code' | 'created';
@@ -199,11 +206,20 @@ export function listPatients(db: Database.Database, params: PatientListParams) {
     where.push('status = ?');
     args.push(params.status);
   }
+  if (params.account === 'linked') where.push('user_id IS NOT NULL AND verified_at IS NOT NULL');
+  if (params.account === 'not_linked') where.push('user_id IS NOT NULL AND verified_at IS NULL');
+  if (params.account === 'none') where.push('user_id IS NULL');
   if (params.ownUserId != null) {
     where.push('user_id = ?');
     args.push(params.ownUserId);
   }
-  const orderBy = params.sort === 'name' ? 'full_name COLLATE NOCASE' : params.sort === 'code' ? 'patient_code' : 'created_at DESC';
+  // A unique tiebreak keeps pages stable (no row on two pages, none skipped).
+  const orderBy =
+    params.sort === 'name'
+      ? 'full_name COLLATE NOCASE, id'
+      : params.sort === 'code'
+        ? 'patient_code IS NULL, patient_code, id'
+        : 'created_at DESC, id DESC';
   const total = (
     db.prepare(`SELECT count(*) AS n FROM patients WHERE ${where.join(' AND ')}`).get(...args) as { n: number }
   ).n;

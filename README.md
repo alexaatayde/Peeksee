@@ -24,7 +24,7 @@ diagnosis** — results must be reviewed by an ophthalmologist.
 - **Camera**: libcamera-vid MJPEG preview (15 fps) and libcamera-still
   captures (3280×2464), triple-shot temporal averaging.
 - **PDF/print**: PDFKit reports (Provider Medical Chart + Patient
-  Information Sheet with pairing QR), CUPS printing via `lp`.
+  Information Sheet), CUPS printing via `lp`.
 - **Tests**: Vitest + Supertest (backend), Vitest (frontend), pytest
   (sidecar), Playwright (workflows, viewports, axe-core, offline sync).
 
@@ -38,7 +38,7 @@ npm install
 npm run keygen                # prints a DB_KEY
 cp .env.example backend/.env  # fill in DB_KEY, JWT_SECRET, SUPERADMIN_*
 npm run db:init               # create + migrate the database
-npm run seed:dev              # optional: dev users/facilities (SEED_* in .env)
+npm run seed:dev              # required for the Admin/Healthworker/Patient test logins (SEED_* in .env)
 npm run dev                   # backend on :3000 (mocks) + Vite on :5173
 ```
 
@@ -78,7 +78,7 @@ See `.env.example` for the full annotated list. The important ones:
 | `DB_KEY` | SQLCipher key (required, ≥16 chars) |
 | `JWT_SECRET` | session signing secret (required, ≥16 chars) |
 | `SUPERADMIN_EMAIL` / `SUPERADMIN_PASSWORD` | seeded SuperAdmin bootstrap |
-| `HARDWARE_MODE` | `mock` \| `raspberrypi` |
+| `HARDWARE_MODE` | `mock` \| `raspberrypi` (IMX219 + LEDs; needs `GPIO_MODE=raspberrypi`) \| `pi-camera-only` (real IMX219 without the illumination hardware; needs `GPIO_MODE=mock`, never drives GPIO, every capture is "Development / Not for clinical use" and can't be released) |
 | `INFERENCE_MODE` | `mock` \| `onnx` |
 | `PRINTER_MODE` | `mock` \| `cups` |
 | `GPIO_MODE` | `mock` \| `raspberrypi` |
@@ -86,7 +86,7 @@ See `.env.example` for the full annotated list. The important ones:
 | `GRADCAM_BUDGET_MS` | Grad-CAM latency budget |
 | `CAPTURE_SHOTS` | exposures per capture (3 = triple shot) |
 | `MOCK_CAMERA_FAIL` / `MOCK_PRINTER_FAIL` | exercise failure UI states (mock providers only) |
-| `SMTP_HOST` / `SMTP_PORT` / `SMTP_SECURE` / `SMTP_USER` / `SMTP_PASS` / `MAIL_FROM` | patient verification email relay (real SMTP via nodemailer — there is no mock mode). Unset → the app still boots and sign-up still works, but the UI says honestly that no email could be sent; pending mail retries automatically once configured. Gmail + generic examples in `.env.example` |
+| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` / `SMTP_FROM` | patient verification email relay (real SMTP via nodemailer — there is no mock mode). **Optional, all-or-nothing**: set all five or none (email off; messages wait in the outbox and are sent once SMTP is set and reachable). A partial set stops startup. `SMTP_FROM` is the sender on every email; `MAIL_FROM` is no longer supported. `backend/.env` overrides variables already set in the shell (development only — with `NODE_ENV=production` the backend refuses to start while `backend/.env` exists). Gmail example in `.env.example` |
 | `APP_BASE_URL` | base URL for the verification link inside emails. **Must be an address the patient's phone can actually reach** — the unit's LAN address or hostname (e.g. `http://192.168.1.50:3000`), never `localhost` in production. Unset → the request origin is used (local development only) |
 
 Patient sign-in requires **two separate checks**: the emailed verification link

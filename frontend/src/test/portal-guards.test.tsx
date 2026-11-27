@@ -65,16 +65,14 @@ describe('portal access guards', () => {
     expect(await screen.findByText('DASHBOARD')).toBeInTheDocument();
   });
 
-  it('a patient-portal user is redirected away from operator routes to their own record', async () => {
+  it('a patient-portal user is redirected away from operator routes to the patient portal', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn((input: RequestInfo | URL) => {
         const url = String(input);
         if (url === '/api/auth/me') return Promise.resolve(json({ user: PATIENT_USER, portal: 'patient', patientId: 42 }));
         if (url === '/api/meta') return Promise.resolve(json({ modes: { hardware: 'mock', inference: 'mock', printer: 'mock' } }));
-        if (url.startsWith('/api/patients/42/screenings')) return Promise.resolve(json({ screenings: [] }));
-        if (url.startsWith('/api/patients/42/age')) return Promise.resolve(json({ age: 70 }));
-        if (url.startsWith('/api/patients/42')) {
+        if (url === '/api/patients/me') {
           return Promise.resolve(
             json({
               patient: {
@@ -93,19 +91,22 @@ describe('portal access guards', () => {
                 created_at: '',
                 updated_at: '',
               },
-              screenings: [],
             }),
           );
         }
+        if (url.startsWith('/api/patients/42/screenings')) return Promise.resolve(json({ screenings: [] }));
         return Promise.resolve(json({}, 404));
       }),
     );
-    render(
-      <MemoryRouter initialEntries={['/dashboard']}>
-        <App />
-      </MemoryRouter>,
-    );
-    // The patient lands on their own record page, not an operator screen.
-    expect(await screen.findByText('P042')).toBeInTheDocument();
+    for (const path of ['/dashboard', '/patients/7', '/screenings/3']) {
+      const { unmount } = render(
+        <MemoryRouter initialEntries={[path]}>
+          <App />
+        </MemoryRouter>,
+      );
+      // The patient lands on the patient dashboard, never an operator screen.
+      expect(await screen.findByRole('heading', { level: 1, name: 'Hello, Portal!' })).toBeInTheDocument();
+      unmount();
+    }
   });
 });

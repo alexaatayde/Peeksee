@@ -36,8 +36,8 @@ def test_clahe_enhance_shape_and_dtype(synthetic_image):
     # CLAHE must increase local contrast: std of the luminance channel grows.
     from app.preprocess.pipeline import cv2
 
-    before = cv2.cvtColor(synthetic_image, cv2.COLOR_BGR2GRAY).std()
-    after = cv2.cvtColor(out, cv2.COLOR_BGR2GRAY).std()
+    before = cv2.cvtColor(synthetic_image, cv2.COLOR_RGB2GRAY).std()
+    after = cv2.cvtColor(out, cv2.COLOR_RGB2GRAY).std()
     assert after > before * 0.9
 
 
@@ -78,9 +78,14 @@ def test_normalize_shape_dtype_and_statistics():
     out = normalize(image)
     assert out.shape == (1, 3, 224, 224)
     assert out.dtype == np.float32
-    # NCHW: channel means after standardization are ~0, std ~1.
-    assert np.all(np.abs(out.mean(axis=(0, 2, 3))) < 1e-3)
-    assert np.all(np.abs(out.std(axis=(0, 2, 3)) - 1.0) < 1e-2)
+    # NCHW, RGB order: each channel is (x/255 - mean[c]) / std[c].
+    from app.preprocess.pipeline import MEAN, STD
+
+    expected = (128 / 255.0 - MEAN) / STD
+    np.testing.assert_allclose(out.mean(axis=(0, 2, 3)), expected, atol=1e-3)
+    # A pixel at exactly the ImageNet mean normalizes to 0 in every channel.
+    at_mean = np.broadcast_to(np.round(MEAN * 255).astype(np.uint8), (224, 224, 3)).copy()
+    assert np.all(np.abs(normalize(at_mean).mean(axis=(0, 2, 3))) < 0.01)
 
 
 def test_full_preprocess_returns_tensor_and_visual(triple_exposure):

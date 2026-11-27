@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import express, { Router } from 'express';
 import type { RequestHandler } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,10 +9,27 @@ import { createAuthMiddleware } from '../middleware/auth.js';
 import { asyncHandler } from '../middleware/error.js';
 import { auditCamera, type AuditService } from '../services/auditService.js';
 import type { CameraService } from '../services/camera/index.js';
+import { createFileVault } from '../lib/fileVault.js';
+import { ApiError } from '../lib/ApiError.js';
+import { sidecarPost } from '../services/sidecarClient.js';
 
 const BOUNDARY = 'peeksee-frame';
 /** Camera access: operator roles only (patient portal never touches the camera). */
 const CAMERA_ROLES = ['superadmin', 'admin', 'healthworker'];
+/** Pupil guidance: concurrent sidecar calls across all viewers (excess → 429, the client skips that frame). */
+const PUPIL_MAX_IN_FLIGHT = 2;
+const PUPIL_TIMEOUT_MS = 2_000;
+
+/** Sidecar /pupil answer, passed on field by field (nothing else leaks through). */
+interface PupilResult {
+  detected: boolean;
+  confidence: number;
+  center: { x: number; y: number } | null;
+  ellipse: { cx: number; cy: number; major: number; minor: number; angle: number } | null;
+  frame: { width: number; height: number };
+  metrics: Record<string, unknown> | null;
+  elapsedMs: number;
+}
 
 export function createCameraRouter(
   db: Database.Database,
@@ -21,6 +38,7 @@ export function createCameraRouter(
   audit: AuditService,
 ): Router {
   const router = Router();
+  const vault = createFileVault(config);
   const { requireRole, requirePortal } = createAuthMiddleware(db, config);
   // Operator route group: patient-portal sessions are rejected even if the
   // URL is manipulated (role checks still run first, unchanged).
@@ -30,7 +48,7 @@ export function createCameraRouter(
     res.json(await camera.health());
   }));
 
-  /** Live preview as multipart/x-mixed-replace — consumed by <img> directly. */
+  /** Live preview: multipart/x-mixed-replace for <img>; ?transport=fetch = same parts as a byte stream (fetch reader). */
   router.get('/preview', ...operator, asyncHandler(async (req, res) => {
     const handle = await camera.startPreview();
 
@@ -44,21 +62,33 @@ export function createCameraRouter(
     // A dead client (tab closed, <img> unmounted, proxy dropped) must stop the
     // stream — otherwise the provider keeps generating frames forever and
     // starves the event loop (observed: leaked streams froze other requests).
-    req.on('close', stop);
     res.on('close', stop);
-    res.on('error', stop);
+    res.on('error', (error) => {
+      console.error('[camera] Preview response error:', error.message);
+      stop();
+    });
     // Hard lifetime cap: no preview stream outlives 10 minutes, no matter
     // how the socket behaves.
     const killTimer = setTimeout(stop, 10 * 60_000);
     killTimer.unref?.();
     res.on('finish', () => clearTimeout(killTimer));
-
+    // Same Content-Length-framed parts either way. <img> consumers get
+    // multipart/x-mixed-replace (native MJPEG). The fetch() reader
+    // (frontend lib/cameraStream) asks for ?transport=fetch and gets an opaque
+    // byte stream: Safari/WebKit parses multipart/x-mixed-replace itself,
+    // treats each part as a new response and fails a fetch() body read with
+    // "TypeError: Load failed" right after the first frame.
+    const fetchTransport = req.query.transport === 'fetch';
     res.writeHead(200, {
-      'Content-Type': `multipart/x-mixed-replace; boundary=${BOUNDARY}`,
+      'Content-Type': fetchTransport ? 'application/octet-stream' : `multipart/x-mixed-replace; boundary=${BOUNDARY}`,
       'Cache-Control': 'no-store, no-cache, must-revalidate',
+      'X-Content-Type-Options': 'nosniff',
       Connection: 'keep-alive',
     });
     auditCamera.previewStarted(audit, req.user!.id);
+    // The camera ended the stream (released for a still capture, unplugged):
+    // close the response so the browser's <img> errors and the UI reconnects.
+    handle.onEnd?.(stop);
 
     handle.onFrame((frame) => {
       if (stopped || res.writableEnded || res.destroyed) return;
@@ -76,6 +106,54 @@ export function createCameraRouter(
     });
   }));
 
+  /**
+   * Alignment guidance: pupil position in ONE live-preview frame the browser
+   * already received from /preview (no second camera process, no camera
+   * subscriber). The JPEG goes to the vision sidecar in memory and is never
+   * stored, logged or audited. Guidance only — not a clinical measurement and
+   * never a capture trigger.
+   */
+  let pupilInFlight = 0;
+  router.post(
+    '/pupil',
+    ...operator,
+    express.raw({ type: 'image/jpeg', limit: '1mb' }),
+    asyncHandler(async (req, res) => {
+      const body = req.body as unknown;
+      if (!Buffer.isBuffer(body) || body.length < 4 || body[0] !== 0xff || body[1] !== 0xd8) {
+        throw new ApiError(400, 'VALIDATION', 'Send one live-preview frame as image/jpeg');
+      }
+      if (pupilInFlight >= PUPIL_MAX_IN_FLIGHT) {
+        res.status(429).json({ error: { code: 'PUPIL_BUSY', message: 'Pupil guidance is busy; frame skipped' } });
+        return;
+      }
+      pupilInFlight++;
+      const t0 = Date.now();
+      try {
+        const r = await sidecarPost<PupilResult>(config.SIDECAR_URL, '/pupil', { imageB64: body.toString('base64') }, PUPIL_TIMEOUT_MS);
+        res.json({
+          detected: Boolean(r.detected),
+          confidence: Number(r.confidence) || 0,
+          center: r.center ?? null,
+          ellipse: r.ellipse ?? null,
+          frame: r.frame,
+          metrics: r.metrics ?? null,
+          detectMs: r.elapsedMs,
+          roundTripMs: Date.now() - t0,
+        });
+      } catch (err) {
+        const status = (err as { status?: number }).status;
+        // Sidecar down / slow: guidance is unavailable, the preview carries on.
+        if (status === 503 || status === 504) {
+          throw new ApiError(503, 'PUPIL_UNAVAILABLE', 'Pupil guidance is unavailable (vision sidecar not reachable)');
+        }
+        throw err;
+      } finally {
+        pupilInFlight--;
+      }
+    }),
+  );
+
   /** Capture a still to disk with a metadata sidecar; audit-logged. */
   router.post('/capture', ...operator, asyncHandler(async (req, res) => {
     const capturesDir = path.join(config.DATA_DIR, 'captures');
@@ -85,12 +163,14 @@ export function createCameraRouter(
     const filename = result.path.split(/[\\/]/).pop() ?? `${randomUUID()}.bin`;
     const targetPath = path.join(capturesDir, filename);
 
-    // The route owns persistence in the canonical captures dir:
-    // mock providers hand over frame bytes; libcamera-still writes its own file.
+    // The route owns persistence in the canonical captures dir, encrypted at
+    // rest (lib/fileVault). Providers hand over the image bytes; a provider
+    // that wrote a temporary file has it encrypted here and the plaintext removed.
     if (result.data) {
-      fs.writeFileSync(targetPath, result.data);
+      vault.write(targetPath, result.data);
     } else if (fs.existsSync(result.path)) {
-      fs.renameSync(result.path, targetPath);
+      vault.write(targetPath, fs.readFileSync(result.path));
+      fs.unlinkSync(result.path);
     }
     const metaPath = `${targetPath}.meta.json`;
     const meta = {
@@ -102,6 +182,8 @@ export function createCameraRouter(
       provider: result.provider,
       capturedAt: result.capturedAt,
       capturedBy: req.user!.id,
+      // Camera-only development mode: real camera, no illumination — never clinical.
+      ...(camera.mode === 'pi-camera-only' ? { cameraOnly: true, clinical: false } : {}),
     };
     fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2));
     auditCamera.capture(audit, req.user!.id, {
@@ -126,7 +208,8 @@ export function createCameraRouter(
       res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Capture not found' } });
       return;
     }
-    res.type(path.extname(filename)).sendFile(filePath);
+    // Decrypted in memory only; nothing plaintext touches the disk.
+    res.type(path.extname(filename)).send(vault.read(filePath));
   });
 
   return router;

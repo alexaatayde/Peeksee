@@ -34,12 +34,14 @@ function screeningPayload(status: string, aiResults: unknown[] = []) {
       confidence: aiResults.length ? (aiResults[0] as { confidence: number }).confidence : null,
       timings: JSON.stringify({ patient_id_entry: 4200, capture_od: 1800, preprocessing_od: 40, inference_od: 15 }),
       started_at: new Date(Date.now() - 65_000).toISOString().slice(0, 19),
-      completed_at: status === 'completed' ? new Date().toISOString().slice(0, 19) : null,
+      completed_at: status === 'pending_review' || status === 'released' ? new Date().toISOString().slice(0, 19) : null,
       created_at: '2026-10-05 10:30:00',
     },
-    images: [
-      { id: 11, screening_id: 1, eye: 'od', image_path: 'a.png', shot_index: 0, capture_group: 'g1', captured_at: '2026-10-05 10:31:00' },
-    ],
+    // A capture moves the session to 'captured' (backend), so an in_progress session has none yet.
+    images:
+      status === 'in_progress'
+        ? []
+        : [{ id: 11, screening_id: 1, eye: 'od', image_path: 'a.png', shot_index: 0, capture_group: 'g1', captured_at: '2026-10-05 10:31:00' }],
     aiResults,
     reports: [],
     patient: { id: 1, patient_code: 'P001', full_name: 'Test Patient', dob: '1955-03-12', gender: 'female' },
@@ -115,6 +117,7 @@ const AI_RESULT = {
   processed_image_path: 'proc.png',
   seed: 'seed-1',
   created_at: '2026-10-05 10:32:00',
+  current: true,
 };
 
 describe('screening wizard', () => {
@@ -148,8 +151,8 @@ describe('screening wizard', () => {
     expect(await screen.findByText('Unavailable')).toBeInTheDocument();
   });
 
-  it('renders the results page for a completed screening: classification, disclaimer, timings, reports', async () => {
-    mockFetch('completed', [AI_RESULT]);
+  it('renders the results page for a finished screening (pending review): classification, disclaimer, timings, reports', async () => {
+    mockFetch('pending_review', [AI_RESULT]);
     renderSession();
     expect(await screen.findByText('Referral Needed')).toBeInTheDocument();
     // Screening-vs-diagnosis disclaimer with ophthalmologist confirmation.
@@ -158,10 +161,13 @@ describe('screening wizard', () => {
     // Timings vs the 150 s target (async fetch — wait for the value).
     expect(screen.getByText('Total workflow')).toBeInTheDocument();
     expect(await screen.findByText('01:06 / 02:30')).toBeInTheDocument();
-    // Reports section with both document types.
-    expect(screen.getByText('Provider Medical Chart')).toBeInTheDocument();
-    expect(screen.getByText('Patient Information Sheet')).toBeInTheDocument();
-    expect(screen.getAllByText('Generate PDF').length).toBe(2); // one per report type
+    // Only the Screening Report is offered; no printer or patient sheet here.
+    expect(screen.getByText('Screening Report')).toBeInTheDocument();
+    expect(screen.queryByText('Provider Medical Chart')).toBeNull();
+    expect(screen.queryByText('Patient Information Sheet')).toBeNull();
+    expect(screen.getAllByText('Generate PDF').length).toBe(1);
+    expect(screen.queryByRole('button', { name: /^Print/ })).toBeNull();
+    expect(screen.queryByText('Printer')).toBeNull();
     // Mock provider labeling.
     expect(screen.getByText('Simulated')).toBeInTheDocument();
     // Mock-mode timing note.

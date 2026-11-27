@@ -12,11 +12,40 @@ import type {
   ScreeningResultEvent,
   ScreeningStaleEvent,
 } from '../lib/types';
+import { eyeName, type EyeCode } from '../lib/eyes';
+import {
+  EYES,
+  eyeProgress,
+  eyesAwaitingAnalysis,
+  otherEye,
+  resumeEye,
+  resumeStep,
+  stepForEye,
+  type EyeProgress,
+} from '../lib/screeningEyes';
 import { useAuth } from '../stores/auth';
+import { useMeta } from '../stores/meta';
+import { CameraPreview } from '../components/CameraPreview';
+import { PupilGuidanceStatus, PupilOverlay, usePupilGuidance } from '../components/PupilGuidance';
+import { currentResultFor } from '../lib/aiResults';
+import {
+  CameraError,
+  createCameraSource,
+  loadSourcePreference,
+  saveSourcePreference,
+  toCameraError,
+  type CameraSource,
+  type CameraSourceKind,
+  type PreviewState,
+} from '../lib/camera';
+import { IcBulb, IcCamera, IcCameraBold, IcCheckCircle, IcChevronRight, IcClock, IcEye, IcList, IcUser } from '../components/admin/icons';
+import { Modal, Note, Panel, PanelHeader } from '../components/admin/ui';
+import { Avatar, EmptyState, PageHead } from '../components/hw/ui';
 import { ScreeningResult } from './ScreeningResult';
 
 const CAN_OPERATE = ['superadmin', 'admin', 'healthworker'];
-const BUDGET_MS = 150_000;
+/** Workflow target when System Settings hasn't been loaded (the default). */
+const DEFAULT_BUDGET_SECONDS = 150;
 
 const LED_MODES = [
   { key: 'off', label: 'Off', icon: 'light_off' },
@@ -27,6 +56,34 @@ const LED_MODES = [
 export function fmtMs(ms: number): string {
   const s = Math.floor(ms / 1000);
   return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+}
+
+/** Development camera sources (offered only while the unit camera is mocked). */
+const SOURCE_OPTIONS: { key: CameraSourceKind; label: string }[] = [
+  { key: 'device', label: 'Unit camera (mock)' },
+  { key: 'webcam', label: 'Webcam' },
+  { key: 'test-image', label: 'Test image' },
+];
+
+/** Operator-facing text for analysis failures. Never implies a result exists. */
+export function analysisErrorMessage(err: unknown): string {
+  const code = err instanceof ApiError ? err.code : '';
+  switch (code) {
+    case 'MODEL_UNAVAILABLE':
+      return 'AI model unavailable on this unit. No result was produced. The captures are saved; retry the analysis later or contact technical support.';
+    case 'SIDECAR_UNAVAILABLE':
+      return 'The AI service is not running, so no result was produced. The captures are saved; retry the analysis or contact technical support.';
+    case 'SIDECAR_TIMEOUT':
+      return 'The AI service did not answer in time, so no result was produced. The captures are saved; retry the analysis.';
+    case 'INFERENCE_FAILED':
+    case 'SIDECAR_BAD_RESPONSE':
+    case 'SIDECAR_ERROR':
+      return 'The AI analysis failed, so no result was produced. The captures are saved; retry the analysis or retake the images.';
+    case 'BAD_IMAGE':
+      return 'The captured images could not be processed. Retake this eye.';
+    default:
+      return err instanceof ApiError ? err.message : 'Analysis failed — no result was produced.';
+  }
 }
 
 type WizardStep = 'confirm' | 'preparation' | 'alignment' | 'capture' | 'processing' | 'result';
@@ -44,7 +101,7 @@ function stepIndex(step: WizardStep): number {
  * then: preparation → IR alignment → triple-shot capture (live progress) →
  * processing (sidecar stages) → result. Back/Cancel are handled safely.
  * Once the screening carries AI results and is finished, the same route
- * renders the full results page (reports, print, timings).
+ * renders the full results page (report, timings).
  */
 export function ScreeningSession() {
   const { id } = useParams<{ id: string }>();
@@ -57,23 +114,113 @@ export function ScreeningSession() {
   const [step, setStep] = useState<WizardStep>('preparation');
   const [eye, setEye] = useState<'od' | 'os'>('od');
   const [actionError, setActionError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<'capture' | 'analyze' | 'finish' | 'cancel' | 'start' | 'gpio' | null>(null);
+  const [busy, setBusy] = useState<'capture' | 'analyze' | 'finish' | 'cancel' | 'gpio' | null>(null);
   const [shotProgress, setShotProgress] = useState<{ shot: number; of: number } | null>(null);
   const [processingStage, setProcessingStage] = useState<'preprocessing' | 'inference' | null>(null);
   const [elapsed, setElapsed] = useState(0);
   const [gpio, setGpio] = useState<GpioStatus | null>(null);
   const [ending, setEnding] = useState<'finish' | 'cancel' | null>(null);
-  const previewRef = useRef<HTMLImageElement | null>(null);
   const stepRef = useRef(step);
   stepRef.current = step;
 
-  const load = useCallback(async () => {
+  /* Camera source: the unit camera always; webcam / test image in development. */
+  const browserSources = useMeta((s) => s.camera?.browserSources ?? false);
+  const captureShots = useMeta((s) => s.camera?.captureShots ?? 3);
+  // Workflow target from System Settings (150 or 180 s).
+  const budgetSeconds = useMeta((s) => s.screening?.timerSeconds ?? DEFAULT_BUDGET_SECONDS);
+  const BUDGET_MS = budgetSeconds * 1000;
+  const [sourceKind, setSourceKind] = useState<CameraSourceKind>(loadSourcePreference);
+  const activeKind: CameraSourceKind = browserSources ? sourceKind : 'device';
+  const [testImageFile, setTestImageFile] = useState<File | null>(null);
+  /** ready = a live picture is arriving; notice = transient state (reconnecting, capturing); error = needs Try again. */
+  const [camera, setCamera] = useState<{ source: CameraSource; ready: boolean; error: string | null; notice?: string | null } | null>(null);
+  /** HARDWARE_MODE=pi-camera-only: real camera, no illumination hardware, never clinical. */
+  const cameraOnly = useMeta((s) => s.camera?.cameraOnly ?? false);
+  const cameraOnlyRef = useRef(cameraOnly);
+  cameraOnlyRef.current = cameraOnly;
+  const [cameraRetry, setCameraRetry] = useState(0);
+  const liveStep = step === 'alignment' || step === 'capture';
+  /* Pupil-centering aid on the Alignment step: unit camera only, live picture
+     only. Reads the frames already on screen; never captures. */
+  const pupilEnabled = step === 'alignment' && activeKind === 'device' && Boolean(camera?.ready);
+  const pupil = usePupilGuidance(pupilEnabled ? (camera?.source.preview() ?? null) : null, pupilEnabled);
+  /** AI readiness from /api/health (INFERENCE_MODE=onnx: sidecar + model). */
+  const [aiStatus, setAiStatus] = useState<{ ok: boolean; code?: string | null } | null>(null);
+  const inferenceMode = useMeta((s) => s.modes?.inference);
+
+  useEffect(() => {
+    let cancelled = false;
+    get<{ inference: { ok: boolean; code?: string | null } }>('/api/health')
+      .then((h) => !cancelled && setAiStatus(h.inference))
+      .catch(() => !cancelled && setAiStatus(null));
+    return () => {
+      cancelled = true;
+    };
+  }, [step]);
+
+  /* Leaving the wizard turns the illumination off (IR stays on only while a
+     session is open). Best-effort: the LED panel shows any failure.
+     Camera-only mode never touches the LEDs. */
+  useEffect(() => {
+    if (!operator) return;
+    return () => {
+      if (cameraOnlyRef.current) return;
+      void post('/api/gpio/mode', { mode: 'off' }).catch(() => undefined);
+    };
+  }, [operator]);
+
+  /* The camera runs only on the alignment/capture steps; leaving them, switching
+     source or unmounting releases it (webcam light goes off, MJPEG stream closes). */
+  useEffect(() => {
+    if (!liveStep) {
+      setCamera(null);
+      return;
+    }
+    let cancelled = false;
+    const source = createCameraSource(activeKind, {
+      file: testImageFile,
+      onEnded: () => {
+        if (cancelled) return;
+        setCamera({ source, ready: false, error: 'The webcam disconnected or was turned off. Reconnect it and press Try again.' });
+      },
+      // Unit camera: frames arriving = ready; a frozen or dropped stream is
+      // cleared at once and reconnects, then fails with the camera's reason.
+      onStatus: (state: PreviewState) => {
+        if (cancelled) return;
+        setCamera((c) => (c && c.source === source ? { source, ...cameraViewState(state) } : c));
+      },
+    });
+    setCamera({ source, ready: false, error: null });
+    source.start().then(
+      () => {
+        // The unit camera reports live/frozen/reconnecting through onStatus.
+        if (!cancelled && source.kind !== 'device') setCamera({ source, ready: true, error: null });
+      },
+      (err: unknown) => {
+        if (!cancelled) setCamera({ source, ready: false, error: toCameraError(err).message });
+      },
+    );
+    return () => {
+      cancelled = true;
+      source.stop();
+    };
+  }, [liveStep, activeKind, testImageFile, cameraRetry]);
+
+  function chooseSource(kind: CameraSourceKind) {
+    setSourceKind(kind);
+    saveSourcePreference(kind);
+    setActionError(null);
+  }
+
+  const load = useCallback(async (): Promise<ScreeningDetail | null> => {
     try {
       const res = await get<ScreeningDetail>(`/api/screenings/${id}`);
       setDetail(res);
       setLoadError(null);
+      return res;
     } catch (err) {
       setLoadError(err instanceof ApiError ? err.message : 'Unable to load the session');
+      return null;
     }
   }, [id]);
 
@@ -85,36 +232,39 @@ export function ScreeningSession() {
     }
   }, []);
 
-  /* Initial load + step derivation from server state. */
+  /* Initial load. */
   useEffect(() => {
     void load();
     void refreshGpio();
   }, [load, refreshGpio]);
 
+  /* Eye + step come from the server state ONCE per session (open or browser
+     refresh): both eyes live in this one session, so later reloads (after a
+     capture, an analysis or a patient update) must not move the operator off
+     the eye they're working on. Actions set the step themselves after that. */
+  const resumedFor = useRef<number | null>(null);
   useEffect(() => {
-    if (!detail) return;
-    const screening = detail.screening;
-    if (screening.laterality === 'od' || screening.laterality === 'os') setEye(screening.laterality);
-    // Derive the step from what the server knows: a finished analysis lands
-    // on the result step for that eye; a fresh session (or one opened via
-    // "Screen other eye") starts at preparation.
-    const latest = [...detail.aiResults].sort((a, b) => b.id - a.id)[0];
-    if (latest && latest.eye === screening.laterality) {
-      setStep('result');
-    } else if (!detail.images.length) {
-      setStep(screening.laterality === 'unspecified' ? 'confirm' : 'preparation');
-    }
+    if (!detail || resumedFor.current === detail.screening.id) return;
+    resumedFor.current = detail.screening.id;
+    const start = resumeEye(detail);
+    setEye(start);
+    setStep(resumeStep(detail, start));
   }, [detail]);
 
-  /* 150 s workflow timer (warn-only when exceeded). */
+  /* 150 s workflow timer (warn-only when exceeded). It starts at the first
+     capture of the session, not when the session is opened. */
+  const firstCaptureAt = detail?.firstCaptureAt ?? null;
   useEffect(() => {
-    if (!detail) return;
-    const started = detail.screening.started_at ? new Date(detail.screening.started_at + 'Z').getTime() : Date.now();
+    if (!firstCaptureAt) {
+      setElapsed(0);
+      return;
+    }
+    const started = new Date(firstCaptureAt).getTime();
     const tick = () => setElapsed(Math.max(0, Date.now() - started));
     tick();
     const timer = setInterval(tick, 1000);
     return () => clearInterval(timer);
-  }, [detail?.screening.started_at]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [firstCaptureAt]);
 
   /* Socket.IO: live progress + failure/stale handling (dedupe by eventId). */
   useEffect(() => {
@@ -157,6 +307,7 @@ export function ScreeningSession() {
   }, [detail?.screening.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function setMode(mode: 'off' | 'ir' | 'white') {
+    if (cameraOnly) return; // camera-only development mode: GPIO/LEDs are never used
     setBusy('gpio');
     setActionError(null);
     try {
@@ -170,18 +321,26 @@ export function ScreeningSession() {
   }
 
   async function capture() {
+    if (!camera?.ready || !id) {
+      setActionError(camera?.error ?? 'The camera is not ready yet.');
+      return;
+    }
     setBusy('capture');
     setActionError(null);
-    setShotProgress({ shot: 0, of: 3 });
+    setShotProgress({ shot: 0, of: captureShots });
     try {
-      await post(`/api/screenings/${id}/capture`, { eye });
+      // Same per-eye capture for every source: LED sequence, triple shot,
+      // encrypted storage — the source only decides where frames come from.
+      await camera.source.captureEye(id, eye, captureShots);
       await load();
       setShotProgress(null);
     } catch (err) {
       setShotProgress(null);
-      setActionError(err instanceof ApiError ? err.message : 'Capture failed');
+      setActionError(err instanceof ApiError || err instanceof CameraError ? err.message : 'Capture failed');
     } finally {
       setBusy(null);
+      // The unit camera's live view reconnects after the still (new stream URL).
+      setCamera((c) => (c ? { ...c, error: null } : c));
     }
   }
 
@@ -192,31 +351,38 @@ export function ScreeningSession() {
     setStep('processing');
     try {
       await post(`/api/screenings/${id}/analyze`, { eye });
-      await load();
+      const next = await load();
       setProcessingStage(null);
+      // This eye's current result (CR1) is now on the server: show it.
+      setStep(next && currentResultFor(next.aiResults, eye) ? 'result' : 'capture');
     } catch (err) {
       setProcessingStage(null);
       setStep('capture');
-      setActionError(err instanceof ApiError ? err.message : 'Analysis failed');
+      setActionError(analysisErrorMessage(err));
     } finally {
       setBusy(null);
     }
   }
 
-  async function screenOtherEye() {
-    const other = eye === 'od' ? 'os' : 'od';
-    setBusy('start');
+  /** Switch the active eye inside THIS session (audit B1: no new screening).
+   *  Lands on the step that fits the eye: its result, its capture (captured,
+   *  not analyzed yet) or preparation (not screened yet). Nothing is finished,
+   *  released or deleted; the other eye's capture and result stay as they are. */
+  function goToEye(target: EyeCode) {
+    if (!detail || busy !== null) return;
     setActionError(null);
-    try {
-      const res = await post<{ screening: { id: number } }>('/api/screenings', {
-        patientId: detail!.patient.id,
-        laterality: other,
-      });
-      navigate(`/screenings/${res.screening.id}`, { replace: true });
-    } catch (err) {
-      setActionError(err instanceof ApiError ? err.message : 'Unable to start the other-eye session');
-      setBusy(null);
-    }
+    setShotProgress(null);
+    setProcessingStage(null);
+    setEye(target);
+    setStep(stepForEye(detail, target));
+  }
+
+  /** Finish: straight from the result step when every captured eye has a
+   *  result; otherwise through the confirmation, which says why release
+   *  would be refused (CR2) — after finishing, no more captures or analyses. */
+  function requestFinish() {
+    if (detail && eyesAwaitingAnalysis(detail).length === 0) void end('finish');
+    else setEnding('finish');
   }
 
   async function end(action: 'finish' | 'cancel') {
@@ -238,18 +404,30 @@ export function ScreeningSession() {
 
   if (loadError) {
     return (
-      <div className="mx-auto w-full max-w-7xl">
-        <div className="bg-white shadow-soft-card border border-slate-200/80 rounded-2xl p-10 text-center space-y-3">
-          <p role="alert" className="text-sm font-semibold text-rose-700">{loadError}</p>
-          <Link to="/appointments" className="text-xs font-semibold text-[#185699] hover:underline inline-block">
-            Back to appointments
-          </Link>
-        </div>
+      <div className="hw-page">
+        <PageHead title="Screening session" />
+        <Panel>
+          <EmptyState
+            role="alert"
+            title={loadError}
+            hint={
+              <Link to="/appointments" className="more">
+                Back to appointments
+              </Link>
+            }
+          />
+        </Panel>
       </div>
     );
   }
   if (!detail) {
-    return <div className="mx-auto w-full max-w-7xl py-10 text-center text-xs text-slate-400">Loading session…</div>;
+    return (
+      <div className="hw-page">
+        <Panel>
+          <EmptyState title="Loading session…" role="status" />
+        </Panel>
+      </div>
+    );
   }
 
   const { screening, patient, images } = detail;
@@ -257,172 +435,154 @@ export function ScreeningSession() {
   // was cancelled/reviewed elsewhere). While analyzed/in_progress the wizard
   // stays — its result step offers Retake / Screen other eye / Finish.
   const finished =
-    screening.status === 'completed' || screening.status === 'cancelled' || screening.status === 'pending_review';
+    screening.status === 'released' || screening.status === 'cancelled' || screening.status === 'pending_review';
 
   // Results page once the screening is finished (revisitable from the
-  // patient profile; reports/print/timings live there).
+  // patient profile; report/timings live there).
   if (finished) {
-    return <ScreeningResult detail={detail} />;
+    return (
+      <ScreeningResult
+        detail={detail}
+        onChanged={async () => {
+          await load();
+        }}
+      />
+    );
   }
 
   const overBudget = elapsed > BUDGET_MS;
   const capturesForEye = images.filter((i) => i.eye === eye);
   const hasCaptureGroup = capturesForEye.length > 0;
+  const stageTimings = Object.entries(JSON.parse(screening.timings || '{}') as Record<string, number>);
+  const other = otherEye(eye);
+  const otherProgress = eyeProgress(detail, other);
+  const awaitingAnalysis = eyesAwaitingAnalysis(detail);
+  const otherEyeAction = `${OTHER_EYE_VERB[otherProgress]} ${eyeLabel(other)}`;
 
   return (
-    <div className="mx-auto space-y-4 w-full max-w-7xl">
-      {/* Header: patient + wizard steps + timer */}
-      <div className="bg-white rounded-2xl shadow-soft-card border border-slate-200/80 p-5 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3.5">
-          <div className="w-11 h-11 rounded-full border border-slate-200 bg-sky-50 flex items-center justify-center font-bold text-sky-800 text-sm ring-2 ring-white shadow-inner">
-            {patient.full_name
-              .split(/\s+/)
-              .slice(0, 2)
-              .map((s) => s[0]?.toUpperCase() ?? '')
-              .join('')}
-          </div>
-          <div>
-            <h2 className="text-base font-bold text-slate-900 leading-tight">{patient.full_name}</h2>
-            <p className="text-xs font-medium text-slate-500 mt-0.5">
-              <span className="font-mono font-semibold text-slate-700">{patient.patient_code}</span> ·{' '}
-              <span className="font-mono text-slate-600">{screening.screening_code}</span> ·{' '}
-              <span className="uppercase">{eye}</span>
+    <div className="hw-page">
+      {/* Header: patient + status + workflow timer */}
+      <div className="top">
+        <div className="cell2" style={{ minWidth: 0, gap: 16 }}>
+          <Avatar name={patient.full_name} size="md" />
+          <div style={{ minWidth: 0 }}>
+            <h1 className="h1" style={{ fontSize: 26 }}>
+              {patient.full_name}
+            </h1>
+            <p className="sub" style={{ marginTop: 4 }}>
+              <span className="mono" style={{ color: '#0B2545' }}>{patient.patient_code}</span> ·{' '}
+              <span className="mono">{screening.screening_code}</span> · {eyeName(eye)}
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="acts-row">
           <StatusBadge status={screening.status} />
-          <div
-            role="timer"
-            aria-label="Session elapsed time"
-            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border text-sm font-bold tabular-nums ${
-              overBudget ? 'bg-amber-50 border-amber-300 text-amber-800' : 'bg-white border-slate-200 text-slate-800'
-            }`}
-          >
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" />
-            </svg>
-            {fmtMs(elapsed)} / 02:30
-            {overBudget && <span className="text-[10px] font-semibold uppercase">Over target</span>}
+          <div role="timer" aria-label="Session elapsed time" className={overBudget ? 'hw-timer over' : 'hw-timer'}>
+            <IcClock />
+            {fmtMs(elapsed)} / {fmtMs(BUDGET_MS)}
+            {overBudget && <span className="hw-timer-tag">Over target</span>}
+            {!firstCaptureAt && <span className="hw-timer-tag">Not started</span>}
           </div>
         </div>
       </div>
 
       {/* Step progress rail */}
-      <div className="bg-white rounded-2xl shadow-soft-card border border-slate-200/80 px-5 py-3 flex items-center gap-2 overflow-x-auto">
-        {(['preparation', 'alignment', 'capture', 'processing', 'result'] as WizardStep[]).map((s, i) => (
-          <div key={s} className="flex items-center gap-2 shrink-0">
-            {i > 0 && <div className="w-6 h-px bg-slate-200" aria-hidden />}
-            <span
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-semibold leading-none border ${
-                stepIndex(step) === stepIndex(s)
-                  ? 'bg-[#185699] text-white border-[#154c84]'
-                  : stepIndex(step) > stepIndex(s)
-                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                    : 'bg-white text-slate-500 border-slate-200'
-              }`}
-            >
-              {stepIndex(step) > stepIndex(s) && <span aria-hidden>✓</span>}
-              {s.charAt(0).toUpperCase() + s.slice(1)}
-            </span>
-          </div>
-        ))}
-      </div>
+      <ol className="steps" aria-label="Screening steps">
+        {(['preparation', 'alignment', 'capture', 'processing', 'result'] as WizardStep[]).map((s, i) => {
+          const state = stepIndex(step) === stepIndex(s) ? 'on' : stepIndex(step) > stepIndex(s) ? 'done' : '';
+          return (
+            <li key={s}>
+              <span className={`step ${state}`} aria-current={state === 'on' ? 'step' : undefined}>
+                <span className="n" aria-hidden="true">
+                  {state === 'done' ? '✓' : i + 1}
+                </span>
+                <span>{s.charAt(0).toUpperCase() + s.slice(1)}</span>
+              </span>
+            </li>
+          );
+        })}
+      </ol>
 
-      {actionError && (
-        <p role="alert" className="text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2.5">
-          {actionError}
-        </p>
+      {/* Both eyes of this session: where each stands, and a way back to either. */}
+      {images.length > 0 && step !== 'confirm' && (
+        <EyeSwitcher detail={detail} active={eye} disabled={busy !== null} onSelect={goToEye} />
       )}
+
+      {cameraOnly && (
+        <div role="note" className="note" data-testid="camera-only-banner">
+          <span>
+            <strong>Camera-only development mode — Development / Not for clinical use.</strong> The Pi camera runs without
+            illumination hardware (no IR or white LEDs). Every image from this session is marked non-clinical, and its results
+            cannot be released to the patient.
+          </span>
+        </div>
+      )}
+
+      {actionError && <Note role="alert">{actionError}</Note>}
 
       {/* ============ CONFIRM (only when the eye was not chosen upfront) ============ */}
       {step === 'confirm' && (
-        <div className="bg-white rounded-2xl shadow-soft-card border border-slate-200/80 p-6 space-y-5">
-          <div>
-            <h3 className="text-sm font-bold text-slate-900">Confirm Patient ID</h3>
-            <p className="text-xs text-slate-500 mt-1">
-              Verify the patient record, then choose the eye to screen. The 150-second workflow target starts at the
-              first capture.
-            </p>
-          </div>
-          <div className="grid grid-cols-2 gap-3 max-w-md">
+        <Panel labelledBy="st-confirm">
+          <PanelHeader id="st-confirm" icon={<IcUser />} title="Confirm Patient ID" />
+          <p className="ps" style={{ marginTop: -8 }}>
+            Verify the patient record, then choose the eye to screen. The {budgetSeconds}-second workflow target starts at the
+            first capture.
+          </p>
+          <div className="grid grid-cols-2 gap-3" style={{ maxWidth: 440 }}>
             {(
               [
-                ['od', 'Scan Left Eye', 'Live'],
-                ['os', 'Scan Right Eye', 'Ready'],
+                ['od', 'Scan Right Eye', 'Right (OD)'],
+                ['os', 'Scan Left Eye', 'Left (OS)'],
               ] as const
-            ).map(([key, label, badge]) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setEye(key)}
-                className={`p-3.5 rounded-xl flex flex-col items-center gap-1.5 transition touch-target ${
-                  eye === key ? 'border-2 border-sky-600 bg-sky-50/50' : 'border border-slate-200 hover:border-slate-300 bg-white'
-                }`}
-              >
-                <span className={`text-xs text-center leading-snug ${eye === key ? 'font-bold text-slate-900' : 'font-semibold text-slate-700'}`}>
-                  {label}
-                </span>
-                <span
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold leading-none ${
-                    eye === key ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-slate-100 text-slate-500'
-                  }`}
-                >
-                  <span className={`w-1.5 h-1.5 rounded-full ${eye === key ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'}`} />
-                  {badge}
-                </span>
+            ).map(([key, label, sub]) => (
+              <button key={key} type="button" aria-pressed={eye === key} onClick={() => setEye(key)} className={eye === key ? 'choice on' : 'choice'}>
+                {label}
+                <span className="t2">{sub}</span>
               </button>
             ))}
           </div>
-          <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-200/80">
-            <Link
-              to={`/patients/${patient.id}`}
-              className="px-4 py-2 rounded-full border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 transition leading-none shadow-xs touch-target inline-flex items-center"
-            >
+          <div className="acts-row" style={{ justifyContent: 'flex-end', marginTop: 22 }}>
+            <Link to={`/patients/${patient.id}`} className="btn2">
               Cancel
             </Link>
-            <button
-              type="button"
-              onClick={() => setStep('preparation')}
-              className="px-5 py-2.5 rounded-full text-xs font-semibold text-white bg-[#185699] hover:bg-[#154c84] transition shadow-sm touch-target"
-            >
+            <button type="button" onClick={() => setStep('preparation')} className="btn">
               Confirm Patient ID
             </button>
           </div>
-        </div>
+        </Panel>
       )}
 
       {/* ============ PREPARATION ============ */}
       {step === 'preparation' && (
-        <div className="bg-white rounded-2xl shadow-soft-card border border-slate-200/80 p-6 space-y-5">
-          <div>
-            <h3 className="text-sm font-bold text-slate-900">Preparation — {eye === 'od' ? 'Left' : 'Right'} Eye</h3>
-            <p className="text-xs text-slate-500 mt-1">
-              Complete the setup below. The infrared alignment light comes on next.
-            </p>
-          </div>
-          <ul className="grid sm:grid-cols-2 gap-3">
+        <Panel labelledBy="st-prep">
+          <PanelHeader id="st-prep" icon={<IcCheckCircle />} title={`Preparation — ${eyeName(eye)}`} />
+          <p className="ps" style={{ marginTop: -8 }}>
+            {cameraOnly
+              ? 'Complete the setup below. The live camera preview opens next — camera-only mode has no illumination.'
+              : 'Complete the setup below. The infrared alignment light comes on next.'}
+          </p>
+          <ol className="grid sm:grid-cols-2 gap-3" style={{ listStyle: 'none', margin: 0, padding: 0 }}>
             {[
-              'Seat the patient comfortably and explain the brief white flash.',
+              cameraOnly ? 'Seat the patient comfortably.' : 'Seat the patient comfortably and explain the brief white flash.',
               'Adjust the chin rest so the eye is centered in the viewport.',
               'Dim the room lighting to improve contrast.',
               'Ask the patient to fixate on the internal target.',
             ].map((item, i) => (
-              <li key={item} className="flex items-start gap-2.5 text-xs text-slate-700 leading-relaxed">
-                <span className="w-5 h-5 rounded-full bg-[#185699] text-white text-[10px] font-bold flex items-center justify-center shrink-0 mt-px">
+              <li key={item} className="lrow" style={{ justifyContent: 'flex-start', alignItems: 'flex-start', fontSize: 15 }}>
+                <span className="ph-i" style={{ width: 28, height: 28, fontSize: 13, fontWeight: 600 }} aria-hidden="true">
                   {i + 1}
                 </span>
-                {item}
+                <span>{item}</span>
               </li>
             ))}
-          </ul>
-          <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-200/80">
+          </ol>
+          <div className="acts-row" style={{ justifyContent: 'flex-end', marginTop: 22 }}>
             <button
               type="button"
-              onClick={() => setStep('confirm')}
-              className="px-4 py-2 rounded-full border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 transition leading-none shadow-xs touch-target"
+              onClick={() => (otherProgress !== 'not_started' ? goToEye(other) : setStep('confirm'))}
+              className="btn2"
             >
-              Back
+              {otherProgress !== 'not_started' ? `Back to ${eyeLabel(other)}` : 'Back'}
             </button>
             <button
               type="button"
@@ -430,253 +590,282 @@ export function ScreeningSession() {
                 void setMode('ir');
                 setStep('alignment');
               }}
-              className="px-5 py-2.5 rounded-full text-xs font-semibold text-white bg-[#185699] hover:bg-[#154c84] transition shadow-sm touch-target"
+              className="btn"
             >
               Continue to alignment
+              <IcChevronRight />
             </button>
           </div>
-        </div>
+        </Panel>
       )}
 
       {/* ============ ALIGNMENT / CAPTURE / PROCESSING (viewport steps) ============ */}
       {(step === 'alignment' || step === 'capture' || step === 'processing') && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          <div className="lg:col-span-7 bg-white rounded-2xl shadow-soft-card border border-slate-200/80 p-5 space-y-4">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <h3 className="text-sm font-semibold text-slate-800 tracking-tight">
-                {step === 'alignment' && `Alignment — ${eye.toUpperCase()} (IR)`}
-                {step === 'capture' && `Capture — ${eye.toUpperCase()}`}
-                {step === 'processing' && `Processing — ${eye.toUpperCase()}`}
-              </h3>
-              <div className="flex items-center gap-2">
+        <div className="hw-grid wide">
+          <Panel labelledBy="st-view">
+            <PanelHeader
+              id="st-view"
+              icon={<IcCamera />}
+              title={
+                step === 'alignment'
+                  ? `Alignment — ${eye.toUpperCase()}${cameraOnly ? '' : ' (IR)'}`
+                  : step === 'capture'
+                    ? `Capture — ${eye.toUpperCase()}`
+                    : `Processing — ${eye.toUpperCase()}`
+              }
+            >
+              <span className="acts-row" style={{ gap: 6 }}>
                 {capturesForEye.slice(0, 3).map((img) => (
                   <img
                     key={img.id}
                     alt={`${img.eye.toUpperCase()} capture shot ${img.shot_index + 1}`}
-                    className="w-12 h-12 rounded-lg border border-slate-200 object-cover"
+                    className="w-11 h-11 rounded-xl border border-pk-border object-cover"
                     src={`/api/camera/captures/${img.image_path.split(/[\\/]/).pop()}`}
                   />
                 ))}
-              </div>
-            </div>
+              </span>
+            </PanelHeader>
 
-            <div className="flex items-center justify-center">
-              <div className="relative w-full max-w-[340px] aspect-square bg-black rounded-3xl p-2 shadow-2xl flex items-center justify-center overflow-hidden border border-slate-800 ring-4 ring-slate-900/10">
-                {(step === 'alignment' || step === 'capture') && (
-                  <img
-                    ref={previewRef}
-                    alt="Live fundus camera preview"
-                    className="w-full h-full object-cover rounded-full shadow-inner"
-                    src={`/api/camera/preview?t=${Date.now()}`}
-                  />
-                )}
-                {step === 'processing' && (
-                  <div className="flex flex-col items-center gap-4 text-sky-200">
-                    <span aria-hidden className="inline-block h-10 w-10 animate-spin rounded-full border-[3px] border-sky-500/30 border-t-sky-400" />
-                    <div className="text-center">
-                      <p className="text-xs font-bold text-sky-100 uppercase tracking-wider">
-                        {processingStage === 'inference' ? 'Running inference' : 'Preprocessing images'}
-                      </p>
-                      <p className="text-[11px] text-sky-300/80 mt-1">
-                        Temporal average · CLAHE · bilateral · artifact suppression · model inference
+            <div className="stack tight">
+              {inferenceMode === 'onnx' && aiStatus && !aiStatus.ok && (
+                <Note role="status">
+                  {aiStatus.code === 'MODEL_UNAVAILABLE'
+                    ? 'AI model unavailable on this unit — images can be captured and saved, but no result can be produced yet.'
+                    : 'AI service not reachable — images can be captured and saved, but no result can be produced yet.'}
+                </Note>
+              )}
+
+              {browserSources && liveStep && (
+                <div className="acts-row" style={{ gap: 10 }}>
+                  <span className="t2">Camera source</span>
+                  <div role="radiogroup" aria-label="Camera source" className="seg">
+                    {SOURCE_OPTIONS.map((o) => (
+                      <button
+                        key={o.key}
+                        type="button"
+                        role="radio"
+                        aria-checked={activeKind === o.key}
+                        disabled={busy !== null}
+                        onClick={() => chooseSource(o.key)}
+                      >
+                        {o.label}
+                      </button>
+                    ))}
+                  </div>
+                  {activeKind === 'test-image' && (
+                    <label className="btn2 sm" style={{ cursor: 'pointer' }}>
+                      {testImageFile ? testImageFile.name : 'Choose image…'}
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        className="sr-only"
+                        disabled={busy !== null}
+                        onChange={(e) => setTestImageFile(e.target.files?.[0] ?? null)}
+                      />
+                    </label>
+                  )}
+                  {activeKind !== 'device' && <span className="bd b-warn">Development source · not a fundus camera</span>}
+                </div>
+              )}
+
+              {cameraOnly && liveStep && (
+                <div className="acts-row" style={{ gap: 10 }}>
+                  <span className="t2">Camera source</span>
+                  <span className="bd b-warn">Pi camera · camera-only · Development / Not for clinical use</span>
+                </div>
+              )}
+
+              <div className="flex items-center justify-center py-2">
+                <div className="relative w-full max-w-[360px] aspect-square bg-pk-ink rounded-[28px] p-2 flex items-center justify-center overflow-hidden">
+                  {liveStep && (
+                    <>
+                      <CameraPreview
+                        preview={camera?.ready ? camera.source.preview() : null}
+                        className="w-full h-full object-cover rounded-full"
+                      />
+                      {pupilEnabled && <PupilOverlay state={pupil} />}
+                      {camera && !camera.ready && !camera.error && (
+                        <p role="status" className="absolute inset-x-8 text-center text-sm font-medium text-[#C9D7EB]">
+                          {camera.notice ?? 'Starting camera…'}
+                        </p>
+                      )}
+                      {camera?.error && (
+                        <div role="alert" className="absolute inset-x-6 z-10 flex flex-col items-center gap-3 rounded-[20px] bg-pk-ink/90 px-4 py-4 text-center">
+                          <p className="text-sm leading-snug text-white">{camera.error}</p>
+                          <button type="button" onClick={() => setCameraRetry((n) => n + 1)} className="btn2 sm">
+                            Try again
+                          </button>
+                        </div>
+                      )}
+                    </>
+                  )}
+                  {step === 'processing' && (
+                    <div className="flex flex-col items-center gap-4 text-[#C9D7EB]">
+                      <span aria-hidden className="inline-block h-10 w-10 animate-spin rounded-full border-[3px] border-[#C9D7EB]/30 border-t-pk-accent" />
+                      <p className="text-sm font-medium text-white">
+                        {processingStage === 'inference' ? 'Analyzing images' : 'Preparing images'}
                       </p>
                     </div>
+                  )}
+                  <div className="absolute inset-0 pointer-events-none rounded-full border border-[#C9D7EB]/25 m-2 flex items-center justify-center" aria-hidden>
+                    <div className="w-8 h-8 border border-white/25 rounded-full" />
                   </div>
+                </div>
+              </div>
+
+              {pupilEnabled && <PupilGuidanceStatus state={pupil} showStats={cameraOnly} />}
+
+              {/* Capture progress (triple shot) */}
+              {shotProgress && step === 'capture' && (
+                <div role="progressbar" aria-label="Capture progress" aria-valuenow={shotProgress.shot} aria-valuemax={shotProgress.of} className="stack" style={{ gap: 8 }}>
+                  <div className="flex justify-between text-sm text-pk-muted">
+                    <span>
+                      Capturing exposure {shotProgress.shot} of {shotProgress.of}
+                    </span>
+                    <span className="tabular-nums">{Math.round((shotProgress.shot / shotProgress.of) * 100)}%</span>
+                  </div>
+                  <div className="bar">
+                    <span style={{ width: `${(shotProgress.shot / shotProgress.of) * 100}%`, transition: 'width .3s' }} />
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {step === 'alignment' && (
+                  <>
+                    <button type="button" disabled={busy !== null} onClick={() => setStep('preparation')} className="btn2">
+                      Back
+                    </button>
+                    <button type="button" disabled={busy !== null} onClick={() => setStep('capture')} className="btn">
+                      Alignment confirmed — ready to capture
+                    </button>
+                  </>
                 )}
-                <div className="absolute inset-0 pointer-events-none rounded-full border border-sky-500/20 m-2 flex items-center justify-center" aria-hidden>
-                  <div className="w-8 h-8 border border-white/20 rounded-full" />
-                </div>
+                {step === 'capture' && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={busy !== null || !camera?.ready}
+                      onClick={() => void capture()}
+                      className={hasCaptureGroup ? 'btn2' : 'btn'}
+                    >
+                      {busy === 'capture' ? <span className="spin" aria-hidden="true" /> : <IcCameraBold />}
+                      <span>{busy === 'capture' ? 'Capturing…' : hasCaptureGroup ? 'Retake (triple shot)' : 'Capture (triple shot)'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy !== null || !hasCaptureGroup}
+                      onClick={() => void analyze()}
+                      className={hasCaptureGroup ? 'btn' : 'btn2'}
+                    >
+                      Proceed to analysis
+                      <IcChevronRight />
+                    </button>
+                  </>
+                )}
+                {step === 'processing' && (
+                  <>
+                    <button type="button" disabled={busy !== null} onClick={() => setStep('capture')} className="btn2">
+                      Back to capture
+                    </button>
+                    <button type="button" disabled={busy !== null} onClick={() => void analyze()} className="btn3">
+                      Retry analysis
+                    </button>
+                  </>
+                )}
               </div>
+              <p className="t2">
+                {cameraOnly
+                  ? `Camera-only development mode: no illumination. Capture takes ${captureShots} exposures from the Pi camera for temporal averaging; the LEDs and GPIO are not used.`
+                  : 'Sequence: IR on → operator confirms alignment → capture switches the illumination to white, takes three exposures for temporal averaging, and restores IR.'}
+              </p>
             </div>
+          </Panel>
 
-            {/* Capture progress (triple shot) */}
-            {shotProgress && step === 'capture' && (
-              <div role="progressbar" aria-label="Capture progress" aria-valuenow={shotProgress.shot} aria-valuemax={shotProgress.of} className="space-y-2">
-                <div className="flex justify-between text-[11px] font-semibold text-slate-600">
-                  <span>
-                    Capturing exposure {shotProgress.shot} of {shotProgress.of}
+          <div className="stack">
+            {operator && cameraOnly && (
+              <Panel labelledBy="st-led">
+                <PanelHeader id="st-led" icon={<IcBulb />} orange title="Illumination (LED)">
+                  <span role="status" className="bd b-off">
+                    Not used
                   </span>
-                  <span className="tabular-nums">
-                    {Math.round((shotProgress.shot / shotProgress.of) * 100)}%
-                  </span>
-                </div>
-                <div className="h-1.5 rounded-full bg-slate-100 overflow-hidden">
-                  <div
-                    className="h-full bg-[#185699] rounded-full transition-all duration-300"
-                    style={{ width: `${(shotProgress.shot / shotProgress.of) * 100}%` }}
-                  />
-                </div>
-              </div>
+                </PanelHeader>
+                <p className="t2" style={{ margin: 0 }}>
+                  Camera-only development mode: no IR or white LEDs are installed and GPIO is never switched. Images are
+                  captured under room light only.
+                </p>
+              </Panel>
             )}
-
-            <div className="grid grid-cols-2 gap-3">
-              {step === 'alignment' && (
-                <>
-                  <button
-                    type="button"
-                    disabled={busy !== null}
-                    onClick={() => setStep('preparation')}
-                    className="px-3.5 py-2.5 border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 rounded-xl transition touch-target"
-                  >
-                    Back
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy !== null}
-                    onClick={() => setStep('capture')}
-                    className="px-3.5 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-semibold rounded-xl shadow-sm transition touch-target"
-                  >
-                    Alignment confirmed — ready to capture
-                  </button>
-                </>
-              )}
-              {step === 'capture' && (
-                <>
-                  <button
-                    type="button"
-                    disabled={busy !== null}
-                    onClick={() => void capture()}
-                    className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 bg-[#185699] hover:bg-[#154c84] disabled:bg-slate-400 disabled:cursor-not-allowed text-white text-xs font-semibold rounded-xl shadow-sm transition touch-target"
-                  >
-                    {busy === 'capture' ? (
-                      <span aria-hidden className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-2 border-white/40 border-t-white" />
-                    ) : (
-                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path
-                          d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          strokeWidth="1.8"
-                        />
-                        <path d="M15 13a3 3 0 11-6 0 3 3 0 016 0z" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" />
-                      </svg>
-                    )}
-                    <span>{busy === 'capture' ? 'Capturing…' : hasCaptureGroup ? 'Retake (triple shot)' : 'Capture (triple shot)'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy !== null || !hasCaptureGroup}
-                    onClick={() => void analyze()}
-                    className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-400 disabled:cursor-not-allowed text-white text-xs font-semibold rounded-xl shadow-sm transition touch-target"
-                  >
-                    Proceed to analysis
-                    <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path d="M9 5l7 7-7 7" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" />
-                    </svg>
-                  </button>
-                </>
-              )}
-              {step === 'processing' && (
-                <>
-                  <button
-                    type="button"
-                    disabled={busy !== null}
-                    onClick={() => setStep('capture')}
-                    className="px-3.5 py-2.5 border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 rounded-xl transition touch-target"
-                  >
-                    Back to capture
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy !== null}
-                    onClick={() => void analyze()}
-                    className="px-3.5 py-2.5 bg-[#185699] hover:bg-[#154c84] text-white text-xs font-semibold rounded-xl shadow-sm transition touch-target"
-                  >
-                    Retry analysis
-                  </button>
-                </>
-              )}
-            </div>
-            <p className="text-[11px] text-slate-500 leading-relaxed">
-              Sequence: IR on → operator confirms alignment → capture switches the illumination to white, takes three
-              exposures for temporal averaging, and restores IR.
-            </p>
-          </div>
-
-          <div className="lg:col-span-5 space-y-4">
-            {operator && (
-              <div className="bg-white rounded-2xl shadow-soft-card border border-slate-200/80 p-5 space-y-4">
-                <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-                  <h3 className="text-sm font-semibold text-slate-800 tracking-tight">Illumination (LED)</h3>
-                  <span
-                    role="status"
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border leading-none ${
-                      gpio?.available ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-rose-50 text-rose-700 border-rose-200'
-                    }`}
-                  >
-                    <span className={`w-1.5 h-1.5 rounded-full ${gpio?.available ? 'bg-emerald-500 animate-pulse' : 'bg-rose-500'}`} />
+            {operator && !cameraOnly && (
+              <Panel labelledBy="st-led">
+                <PanelHeader id="st-led" icon={<IcBulb />} orange title="Illumination (LED)">
+                  <span role="status" className={`bd ${gpio?.available ? 'b-ok' : 'b-off'}`}>
                     {gpio?.available ? `Active · ${gpio.provider}` : 'Unavailable'}
                   </span>
-                </div>
+                </PanelHeader>
                 <div className="grid grid-cols-3 gap-2">
                   {LED_MODES.map((m) => (
                     <button
                       key={m.key}
                       type="button"
+                      aria-pressed={gpio?.mode === m.key}
                       disabled={!gpio?.available || busy !== null}
                       onClick={() => void setMode(m.key)}
-                      className={`flex flex-col items-center gap-1.5 py-2.5 px-2 rounded-xl border text-xs font-semibold transition shadow-xs touch-target ${
-                        gpio?.mode === m.key
-                          ? 'border-sky-600 bg-sky-50/50 text-[#185699]'
-                          : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                      } ${!gpio?.available ? 'opacity-50 cursor-not-allowed' : ''}`}
+                      className={gpio?.mode === m.key ? 'choice on' : 'choice'}
+                      style={{ minHeight: 76, fontSize: 13 }}
                     >
-                      <span className="material-symbols-outlined text-[20px]">{m.icon}</span>
+                      <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
+                        {m.icon}
+                      </span>
                       {m.label}
                     </button>
                   ))}
                 </div>
-              </div>
+              </Panel>
             )}
 
-            <div className="bg-white rounded-2xl shadow-soft-card border border-slate-200/80 p-5 space-y-3">
-              <h3 className="text-sm font-semibold text-slate-800 tracking-tight">Session</h3>
-              <div className="space-y-1.5 text-xs">
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Stage</span>
-                  <span className="font-semibold text-slate-800 capitalize">{screening.status.replace('_', ' ')}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Captures</span>
-                  <span className="font-semibold text-slate-800 tabular-nums">
-                    {images.length} ({images.filter((i) => i.eye === 'od').length} OD · {images.filter((i) => i.eye === 'os').length} OS)
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Stage timings</span>
-                  <span className="font-semibold text-slate-800 font-mono tabular-nums text-[10px]">
-                    {JSON.stringify(JSON.parse(screening.timings || '{}'))}
-                  </span>
-                </div>
+            <Panel labelledBy="st-session">
+              <PanelHeader id="st-session" icon={<IcList />} title="Session" />
+              <div className="kv">
+                <span>Stage</span>
+                <span style={{ textTransform: 'capitalize' }}>{screening.status.replace('_', ' ')}</span>
               </div>
-              <div className="grid grid-cols-2 gap-2 pt-2">
-                <button
-                  type="button"
-                  disabled={busy !== null}
-                  onClick={() => setEnding('cancel')}
-                  className="px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 transition touch-target"
-                >
+              <div className="kv">
+                <span>Captures</span>
+                <span className="tabular-nums">
+                  {images.length} ({images.filter((i) => i.eye === 'od').length} OD · {images.filter((i) => i.eye === 'os').length} OS)
+                </span>
+              </div>
+              <div className="kv">
+                <span>Stage timings</span>
+                <span className="tabular-nums" style={{ fontSize: 13 }}>
+                  {stageTimings.length === 0
+                    ? '—'
+                    : stageTimings.map(([k, v]) => (
+                        <span key={k} style={{ display: 'block' }}>
+                          {k.replace(/_/g, ' ')}: {Math.round(Number(v))} ms
+                        </span>
+                      ))}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2" style={{ marginTop: 14 }}>
+                <button type="button" disabled={busy !== null} onClick={() => setEnding('cancel')} className="btn2 danger">
                   Cancel Session
                 </button>
-                <button
-                  type="button"
-                  disabled={busy !== null}
-                  onClick={() => setEnding('finish')}
-                  className="px-3 py-2 rounded-xl text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 transition shadow-sm touch-target"
-                >
-                  Finish Session
+                <button type="button" disabled={busy !== null} onClick={() => setEnding('finish')} className="btn3">
+                  Finish Screening
                 </button>
               </div>
-            </div>
+            </Panel>
           </div>
         </div>
       )}
 
       {/* ============ RESULT ============ */}
       {step === 'result' && (
-        <div className="bg-white rounded-2xl shadow-soft-card border border-slate-200/80 p-6 space-y-5">
+        <Panel>
           <EyeResultCard detail={detail} eye={eye} />
-          <div className="flex flex-wrap items-center justify-end gap-3 pt-3 border-t border-slate-200/80">
+          <div className="acts-row" style={{ justifyContent: 'flex-end', marginTop: 22, paddingTop: 18, borderTop: '1px solid #E6EEF9' }}>
             <button
               type="button"
               disabled={busy !== null}
@@ -684,86 +873,136 @@ export function ScreeningSession() {
                 setStep('capture');
                 setActionError(null);
               }}
-              className="px-4 py-2 rounded-full border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 transition leading-none shadow-xs touch-target"
+              className="btn2"
             >
               Retake this eye
             </button>
-            <button
-              type="button"
-              disabled={busy !== null}
-              onClick={() => void screenOtherEye()}
-              className="px-4 py-2 rounded-full border border-sky-300 text-sky-700 hover:bg-sky-50 text-xs font-semibold transition leading-none shadow-xs touch-target"
-            >
-              Screen other eye
+            <button type="button" disabled={busy !== null} onClick={() => goToEye(other)} className="btn2">
+              {otherEyeAction}
             </button>
-            <button
-              type="button"
-              disabled={busy !== null}
-              onClick={() => void end('finish')}
-              className="px-5 py-2 rounded-full text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 transition shadow-sm touch-target"
-            >
-              {busy === 'finish' ? 'Finishing…' : 'Finish & view reports'}
+            <button type="button" disabled={busy !== null} onClick={requestFinish} className="btn">
+              {busy === 'finish' ? 'Finishing…' : 'Finish Screening'}
             </button>
           </div>
-        </div>
+        </Panel>
       )}
 
       {/* End-session confirmation */}
       {ending && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4" role="dialog" aria-modal="true">
-          <div className="relative max-w-sm w-full bg-white rounded-2xl shadow-2xl border border-slate-200/90 overflow-hidden p-6 space-y-4">
-            <h3 className="text-base font-bold text-slate-900">
-              {ending === 'finish' ? 'Finish this session?' : 'Cancel this session?'}
-            </h3>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              {ending === 'finish'
-                ? 'The session is marked completed and its total time is recorded. Screening data is kept for the record.'
-                : 'The session is marked cancelled and its total time is recorded.'}
-            </p>
-            <div className="flex items-center gap-2.5">
-              <button
-                type="button"
-                onClick={() => setEnding(null)}
-                className="px-4 py-2 rounded-full border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 transition leading-none shadow-xs"
-              >
-                Keep session open
-              </button>
-              <button
-                type="button"
-                onClick={() => void end(ending)}
-                className={`flex-1 px-4 py-2 rounded-full text-xs font-semibold text-white shadow-sm transition leading-none ${
-                  ending === 'finish' ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-rose-600 hover:bg-rose-700'
-                }`}
-              >
-                {ending === 'finish' ? 'Finish' : 'Cancel Session'}
-              </button>
-            </div>
+        <Modal title={ending === 'finish' ? 'Finish this screening?' : 'Cancel this session?'} onClose={() => setEnding(null)}>
+          <p className="t2" style={{ fontSize: 14, lineHeight: 1.55 }}>
+            {ending === 'finish'
+              ? 'The session ends and its total time is recorded. Results wait for review and stay hidden from the patient until they are released.'
+              : 'The session is marked cancelled and its total time is recorded.'}
+          </p>
+          {ending === 'finish' && awaitingAnalysis.length > 0 && (
+            <Note role="alert">
+              {awaitingAnalysis.map(eyeLabel).join(' and ')} {awaitingAnalysis.length > 1 ? 'have' : 'has'} images but no AI
+              result. After finishing, no more captures or analyses can be added, and these results can&apos;t be released.
+            </Note>
+          )}
+          <div className="acts-row" style={{ justifyContent: 'flex-end' }}>
+            <button type="button" onClick={() => setEnding(null)} className="btn2">
+              Keep session open
+            </button>
+            <button type="button" onClick={() => void end(ending)} className={ending === 'finish' ? 'btn' : 'btn-danger'}>
+              {ending === 'finish' ? 'Finish' : 'Cancel Session'}
+            </button>
           </div>
-        </div>
+        </Modal>
       )}
     </div>
   );
 }
 
-/** Per-eye result card (Stitch report-modal right-pane elements). */
+/** Unit-camera live-view state → the wizard's camera fields. */
+export function cameraViewState(state: PreviewState): { ready: boolean; error: string | null; notice: string | null } {
+  switch (state.status) {
+    case 'live':
+      return { ready: true, error: null, notice: null };
+    case 'failed':
+      return { ready: false, error: state.message ?? 'Live preview unavailable.', notice: null };
+    case 'connecting':
+      return { ready: false, error: null, notice: null };
+    default:
+      // reconnecting / paused (capturing): no picture shown, no stale frame.
+      return { ready: false, error: null, notice: state.message ?? null };
+  }
+}
+
+/** "Right Eye (OD)" — the label every eye action uses. */
+function eyeLabel(eye: EyeCode): string {
+  return `${eyeName(eye)} (${eye.toUpperCase()})`;
+}
+
+/** Result-step action for the other eye, by where that eye stands. */
+const OTHER_EYE_VERB: Record<EyeProgress, string> = {
+  not_started: 'Screen',
+  captured: 'Continue',
+  analyzed: 'Review',
+};
+
+const PROGRESS_TEXT: Record<Exclude<EyeProgress, 'analyzed'>, string> = {
+  not_started: 'Not screened',
+  captured: 'Captured · not analyzed',
+};
+
+/** Both eyes of the session side by side; selecting one switches to it in
+ *  this same session (its result, its capture, or its preparation). */
+function EyeSwitcher({
+  detail,
+  active,
+  disabled,
+  onSelect,
+}: {
+  detail: ScreeningDetail;
+  active: EyeCode;
+  disabled: boolean;
+  onSelect: (eye: EyeCode) => void;
+}) {
+  return (
+    <div className="grid grid-cols-2 gap-3" role="group" aria-label="Eyes in this screening">
+      {EYES.map((eye) => {
+        const progress = eyeProgress(detail, eye);
+        const result = currentResultFor(detail.aiResults, eye);
+        const status = result ? CLASS_BADGE[result.classification]?.label ?? 'Analyzed' : PROGRESS_TEXT[progress as Exclude<EyeProgress, 'analyzed'>];
+        return (
+          <button
+            key={eye}
+            type="button"
+            aria-pressed={active === eye}
+            disabled={disabled}
+            onClick={() => onSelect(eye)}
+            className={active === eye ? 'choice on' : 'choice'}
+          >
+            {eyeLabel(eye)}
+            <span className="t2">{status}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+const CLASS_BADGE = {
+  referral: { tone: 'b-alert', label: 'Referral Needed' },
+  inconclusive: { tone: 'b-warn', label: 'Inconclusive' },
+  normal: { tone: 'b-ok', label: 'Normal' },
+} as const;
+
+/** Per-eye AI result: classification, images, confidence, recommendation and
+ *  the screening-not-diagnosis disclaimer. Simulated / development inputs are
+ *  always labelled. */
 export function EyeResultCard({ detail, eye }: { detail: ScreeningDetail; eye: 'od' | 'os' }) {
-  const result = [...detail.aiResults].filter((r) => r.eye === eye).sort((a, b) => b.id - a.id)[0];
+  // The server's current result for this eye; a retake clears it until re-analyzed.
+  const result = currentResultFor(detail.aiResults, eye);
   const shot = detail.images.filter((i) => i.eye === eye).sort((a, b) => a.shot_index - b.shot_index)[0];
 
   if (!result) {
-    return (
-      <div className="text-center py-6 space-y-2">
-        <p className="text-xs font-semibold text-slate-600">No AI result for the {eye.toUpperCase()} eye yet.</p>
-      </div>
-    );
+    return <p className="t2" style={{ textAlign: 'center', padding: '20px 0' }}>No AI result for the {eye.toUpperCase()} eye yet.</p>;
   }
 
-  const badge =
-    result.classification === 'referral'
-      ? { wrap: 'bg-rose-100 text-rose-700 border-rose-300', label: 'Referral Needed' }
-      : result.classification === 'inconclusive'
-        ? { wrap: 'bg-amber-50 text-amber-800 border-amber-300', label: 'Inconclusive' }
-        : { wrap: 'bg-emerald-50 text-emerald-700 border-emerald-200', label: 'Normal' };
+  const badge = CLASS_BADGE[result.classification] ?? CLASS_BADGE.normal;
 
   const recommendation =
     result.classification === 'referral'
@@ -772,84 +1011,89 @@ export function EyeResultCard({ detail, eye }: { detail: ScreeningDetail; eye: '
         ? 'Repeat screening recommended: the captured images were insufficient for a reliable assessment.'
         : 'No referral recommended at this time. Routine follow-up per the clinic schedule.';
 
+  const simulated = result.provider === 'mock';
+  const devSource = shot?.capture_source && shot.capture_source !== 'raspberrypi' ? shot.capture_source : null;
+
+  const figures: { src: string; alt: string; caption: string }[] = [];
+  if (shot) {
+    figures.push({
+      src: shot.image_path,
+      alt: `${eye.toUpperCase()} original capture`,
+      caption: devSource ? 'Development capture' : 'Fundus Photograph',
+    });
+  }
+  if (result.processed_image_path) {
+    figures.push({ src: result.processed_image_path, alt: `${eye.toUpperCase()} processed image`, caption: 'Processed image' });
+  }
+  if (result.grad_cam_path) {
+    figures.push({
+      src: result.grad_cam_path,
+      alt: `${eye.toUpperCase()} attention heatmap`,
+      caption: `Attention heatmap${simulated ? ' · simulated' : ''}`,
+    });
+  }
+
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h3 className="text-sm font-bold text-slate-900">
-          {eye === 'od' ? 'LEFT EYE' : 'RIGHT EYE'} — AI Screening Result
+    <div className="stack" style={{ gap: 18 }}>
+      {simulated && (
+        <div role="note" className="note">
+          Simulated result — not produced by the trained model. Do not use for any clinical decision.
+        </div>
+      )}
+      {devSource === 'pi-camera-only' && (
+        <div role="note" className="note">
+          Camera-only development capture (Pi camera, no illumination) — Development / Not for clinical use. This result cannot
+          be released.
+        </div>
+      )}
+      {devSource && devSource !== 'pi-camera-only' && (
+        <div role="note" className="note">
+          Development capture ({devSource === 'mock' ? 'synthetic image' : devSource === 'webcam' ? 'webcam' : 'test image'}) — not a
+          clinical fundus image from the PeekSee camera.
+        </div>
+      )}
+      <div className="ph" style={{ marginBottom: 0 }}>
+        <span className="ph-i">
+          <IcEye />
+        </span>
+        <h3 className="pt">
+          {eyeName(eye)} — {simulated ? 'Simulated Result' : 'AI Screening Result'}
         </h3>
-        <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border leading-none ${badge.wrap}`}>
-          <span className="w-1.5 h-1.5 rounded-full bg-current" />
+        <span className={`bd ${badge.tone}`} style={{ fontSize: 13, minHeight: 30, padding: '0 12px' }}>
           {badge.label}
         </span>
       </div>
 
-      <div className="grid sm:grid-cols-3 gap-3">
-        {shot && (
-          <figure className="space-y-1.5">
-            <img
-              alt={`${eye.toUpperCase()} original capture`}
-              className="w-full h-28 object-cover rounded-lg border border-slate-200"
-              src={`/api/camera/captures/${shot.image_path.split(/[\\/]/).pop()}`}
-            />
-            <figcaption className="text-[10px] font-semibold text-slate-500 text-center">Fundus Photograph</figcaption>
-          </figure>
-        )}
-        {result.processed_image_path && (
-          <figure className="space-y-1.5">
-            <img
-              alt={`${eye.toUpperCase()} processed image`}
-              className="w-full h-28 object-cover rounded-lg border border-slate-200"
-              src={`/api/camera/captures/${result.processed_image_path.split(/[\\/]/).pop()}`}
-            />
-            <figcaption className="text-[10px] font-semibold text-slate-500 text-center">Processed (224×224)</figcaption>
-          </figure>
-        )}
-        {result.grad_cam_path && (
-          <figure className="space-y-1.5">
-            <img
-              alt={`${eye.toUpperCase()} Grad-CAM heatmap`}
-              className="w-full h-28 object-cover rounded-lg border border-slate-200"
-              src={`/api/camera/captures/${result.grad_cam_path.split(/[\\/]/).pop()}`}
-            />
-            <figcaption className="text-[10px] font-semibold text-slate-500 text-center">
-              Grad-CAM{result.provider === 'mock' && ' · simulated overlay'}
-            </figcaption>
-          </figure>
-        )}
-      </div>
-
-      <div className="grid sm:grid-cols-2 gap-x-6 gap-y-2 text-xs">
-        <div className="flex justify-between gap-4 py-1.5 border-b border-slate-100">
-          <span className="text-slate-500 font-medium">Confidence Score</span>
-          <span className="font-bold text-slate-800 tabular-nums">{Math.round(result.confidence * 100)}%</span>
+      {figures.length > 0 && (
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          {figures.map((f) => (
+            <figure key={f.alt} className="m-0 flex flex-col gap-2">
+              <img alt={f.alt} className="w-full h-32 object-cover rounded-2xl border border-pk-border" src={`/api/camera/captures/${f.src.split(/[\\/]/).pop()}`} />
+              <figcaption className="t2" style={{ textAlign: 'center' }}>
+                {f.caption}
+              </figcaption>
+            </figure>
+          ))}
         </div>
-        <div className="flex justify-between gap-4 py-1.5 border-b border-slate-100">
-          <span className="text-slate-500 font-medium">Model</span>
-          <span className="font-semibold text-slate-800 font-mono text-[11px]">
+      )}
+
+      <div className="grid sm:grid-cols-2 gap-x-6">
+        <div className="kv" style={{ paddingTop: 12, borderTop: '1px solid #E6EEF9' }}>
+          <span>Confidence Score</span>
+          <span className="tabular-nums">{Math.round(result.confidence * 100)}%</span>
+        </div>
+        <div className="kv" style={{ paddingTop: 12, borderTop: '1px solid #E6EEF9' }}>
+          <span>Model version</span>
+          <span className="mono" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, justifyContent: 'flex-end' }}>
             {result.model_version}
-            {result.provider === 'mock' && (
-              <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[9px] font-bold uppercase">
-                Simulated
-              </span>
-            )}
-          </span>
-        </div>
-        <div className="flex justify-between gap-4 py-1.5 border-b border-slate-100">
-          <span className="text-slate-500 font-medium">Inference time</span>
-          <span className="font-semibold text-slate-800 tabular-nums">{Math.round(result.inference_time_ms)} ms</span>
-        </div>
-        <div className="flex justify-between gap-4 py-1.5 border-b border-slate-100">
-          <span className="text-slate-500 font-medium">Preprocessing</span>
-          <span className="font-semibold text-slate-800 tabular-nums">
-            {result.preprocess_time_ms != null ? `${Math.round(result.preprocess_time_ms)} ms` : '—'}
+            {result.provider === 'mock' && <span className="bd b-warn">Simulated</span>}
           </span>
         </div>
       </div>
 
-      <p className="text-xs text-slate-700 bg-sky-50/60 border border-sky-200 rounded-xl px-3 py-2.5 leading-relaxed">{recommendation}</p>
+      <div className="note blue">{recommendation}</div>
 
-      <p className="text-[11px] text-slate-500 leading-relaxed italic">
+      <p className="t2" style={{ fontStyle: 'italic', margin: 0 }}>
         This is a preliminary AI-assisted screening result — it is <strong>not a diagnosis</strong>. The result must be
         reviewed and confirmed by a qualified ophthalmologist.
       </p>

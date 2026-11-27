@@ -24,15 +24,22 @@ uvicorn app.main:app --host 127.0.0.1 --port 8400
 ```
 
 Environment: `MODEL_PATH` (default `models/efficientnet/model_int8.onnx`),
-`GRADCAM_BUDGET_MS` (500), `TENSOR_CACHE_DIR`, `INCONCLUSIVE_THRESHOLD` (0.65).
+`GRADCAM_BUDGET_MS` (500), `INCONCLUSIVE_THRESHOLD` (0.65).
+
+**No patient data on disk.** Captures arrive as base64 bytes (`imagesB64`) that Express
+decrypts in memory from its encrypted store; file paths are not accepted and the sidecar holds
+no key. The preprocess → infer hand-off cache is in memory only (bounded, short-lived, and the
+entry is dropped once `/infer` uses it). The processed visual and the Grad-CAM heatmap are
+returned in the response (Express stores them encrypted); the Grad-CAM helper model is loaded
+from memory. Nothing else is written.
 
 ## Endpoints
 
 | Method & path | Purpose |
 |---|---|
 | `GET /health` | liveness + model state (`loaded`, `version`, `path`) |
-| `POST /preprocess` | full pipeline over capture file paths → 224×224 processed PNG visual + cached tensor |
-| `POST /infer` | preprocess (cache-aware) + ONNX inference + budget-gated Grad-CAM |
+| `POST /preprocess` | `{imagesB64, seed?}` → full pipeline → 224×224 processed PNG visual (+ in-memory hand-off to `/infer`) |
+| `POST /infer` | `{imagesB64, seed?, gradCam?, budgetMs?}` → preprocess (cache-aware) + ONNX inference + budget-gated Grad-CAM |
 
 `/infer` contract (mirrored by the Express `inferenceResultSchema`):
 
@@ -48,25 +55,54 @@ Environment: `MODEL_PATH` (default `models/efficientnet/model_int8.onnx`),
 }
 ```
 
-Missing model → `503 {"error": {"code": "MODEL_UNAVAILABLE", ...}}`. Express
-surfaces that verbatim; the UI shows a model-unavailable state, never a fake
-result. Class convention: 3 logits → `[normal, referral, inconclusive]`;
-2 logits → `[normal, referral]` with `inconclusive` when the top probability
-is below `INCONCLUSIVE_THRESHOLD`.
+Missing or incompatible model → `503 {"error": {"code": "MODEL_UNAVAILABLE", ...}}`;
+a model that runs but returns unusable output (NaN, wrong size) → `500 INFERENCE_FAILED`.
+Express surfaces both verbatim; the UI shows the unavailable/failed state, never a fake
+result. The model and the Grad-CAM graph are loaded once (cached, reloaded when the file
+changes) and warmed at startup.
+
+### Model contract (for the trained EfficientNet-B0)
+
+Checked when the model loads — anything else is `MODEL_UNAVAILABLE`:
+
+- **Input:** one float tensor, NCHW `(1, 3, 224, 224)` or NHWC `(1, 224, 224, 3)`,
+  **RGB**, ImageNet mean/std — exactly what `app/preprocess` produces. Dynamic
+  batch/height/width dims are fine; a fixed size other than 224 is rejected.
+- **Output:** 1, 2 or 3 values per image:
+  - 1 → referral score (sigmoid) → Normal / Referral Needed
+  - 2 → `[normal, referral]` (softmax)
+  - 3 → `[normal, referral, inconclusive]` (softmax)
+- With no inconclusive output, a top probability below `INCONCLUSIVE_THRESHOLD`
+  (0.65) is reported as `inconclusive`. `confidence` is the real probability of
+  the reported class.
+- Optional ONNX metadata (`metadata_props`):
+  `model_version` (shown on results/reports), `output_type` = `logits` (default)
+  or `probabilities` (graph already ends in softmax/sigmoid), `class_labels`
+  (e.g. `referral,normal` if the training class order differs).
+
+Put the file at `sidecar/models/efficientnet/model_int8.onnx` (or set
+`MODEL_PATH`), then check it with `curl http://127.0.0.1:8400/health` →
+`model.loaded`, `inputLayout`, `outputs`, `outputType`.
 
 ## Preprocessing module (`app/preprocess/`)
 
 The pipeline lives in `app/preprocess/pipeline.py` and is **importable by
-training scripts unchanged**, so training and inference preprocess identically:
+training scripts unchanged**, so training and inference preprocess identically.
+
+**Color: RGB everywhere.** OpenCV decodes BGR; the one BGR → RGB conversion
+happens in `load_image` / `load_image_file`. Every stage takes and returns
+uint8 RGB, and the ImageNet mean/std are applied in RGB order. Training must
+load images with the same helper (not raw `cv2.imread`):
 
 ```python
 import sys
 sys.path.insert(0, "sidecar/app")
-from preprocess.pipeline import preprocess, MEAN, STD, INPUT_SIZE
+from preprocess.pipeline import load_image_file, preprocess, MEAN, STD, INPUT_SIZE
 
-tensor, visual = preprocess([img1, img2, img3])  # uint8 BGR frames
-# tensor: float32 (1, 3, 224, 224) NCHW, ImageNet-normalized
-# visual: uint8 (224, 224, 3) processed visual for display/reports
+frames = [load_image_file(p) for p in paths]   # uint8 RGB (BGR→RGB once, here)
+tensor, visual = preprocess(frames)
+# tensor: float32 (1, 3, 224, 224) NCHW, RGB, ImageNet-normalized
+# visual: uint8 RGB (224, 224, 3) processed visual for display/reports
 ```
 
 Locked stage order: **triple-exposure temporal average → CLAHE (LAB luminance,

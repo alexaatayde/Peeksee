@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>PeekSee Backup and Restore</title>
+
+<link rel="stylesheet" href="../assets/peeksee-admin.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#F5F8FC}
+a{color:#0B2545}a:hover{color:#2F6FD0}
+.ck{display:flex;align-items:center;gap:12px;min-height:44px;font-size:15px}
+.ck input{width:20px;height:20px;accent-color:#123A6B}
+</style>
+</helmet>
+<div class="app">
+<div class="wrap">
+  <header class="hdr">
+    <a href="Main.html" style="display:block;flex:none"><img src="../assets/peeksee-logo.png" alt="Peeksee" style="height:28px;width:auto;display:block"></a>
+    <span class="chip">SuperAdmin</span>
+    <span class="sp"></span>
+    <label class="srch"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg><input type="search" placeholder="Search users, facilities, logs" aria-label="Search"></label>
+    <div class="tools">
+      <button class="rb" type="button" aria-label="Notifications, 3 unread"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"></path><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"></path></svg><span class="dot">3</span></button>
+      <button class="who" type="button"><span class="av">SA</span><span><span class="who-n">System Admin</span><span class="who-r">SuperAdmin</span></span></button>
+    </div>
+  </header>
+
+  <div class="row">
+    <nav class="side" aria-label="SuperAdmin">
+      <p class="ng">Overview</p>
+      <a class="ni" href="Main.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"></path></svg>Dashboard</a>
+      <p class="ng">People</p>
+      <a class="ni" href="Users.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"></circle><path d="M2.5 20c.8-3.5 3.4-5.5 6.5-5.5s5.7 2 6.5 5.5"></path><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14.8c1.9.7 3.1 2.5 3.5 5.2"></path></svg>Users</a>
+      <a class="ni" href="Facilities.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 21V5a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v16M15 9h4a1 1 0 0 1 1 1v11M2 21h20M8 8h3M8 12h3M8 16h3"></path></svg>Facilities</a>
+      <a class="ni" href="Sessions.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="4" width="19" height="13" rx="2"></rect><path d="M8 21h8M12 17v4"></path></svg>Sessions</a>
+      <p class="ng">Audit</p>
+      <a class="ni" href="ActivityLogs.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"></path></svg>Activity Logs</a>
+      <p class="ng">System</p>
+      <a class="ni" href="AIModel.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"></rect><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"></path></svg>AI Model</a>
+      <a class="ni" href="Device.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8a2 2 0 0 1 2-2h2l2-2h6l2 2h2a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><circle cx="12" cy="13" r="3.5"></circle></svg>Device &amp; Hardware</a>
+      <a class="ni" href="Consent.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 6v6c0 4.5 3.4 8 8 9 4.6-1 8-4.5 8-9V6z"></path><path d="m9 12 2 2 4-4"></path></svg>Consent Notice</a>
+      <a class="ni" href="Email.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"></rect><path d="m3.5 6.5 8.5 6.5 8.5-6.5"></path></svg>Email / SMTP</a>
+      <a class="ni on" href="Backup.html" aria-current="page"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5.5" rx="8" ry="3"></ellipse><path d="M4 5.5v13c0 1.7 3.6 3 8 3s8-1.3 8-3v-13M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"></path></svg>Backup &amp; Restore</a>
+      <a class="ni" href="Settings.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"></path></svg>Settings</a>
+    </nav>
+
+    <main class="content">
+      <div class="top">
+        <div>
+          <p class="crumb">System / Backup &amp; Restore</p>
+          <h1 class="h1">Backup &amp; Restore</h1>
+          <p class="sub">Encrypted copies of the database, fundus images and reports.</p>
+        </div>
+      </div>
+
+      <div class="grid2">
+        <section class="panel" aria-labelledby="h-new">
+          <div class="ph"><span class="ph-i or"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5.5" rx="8" ry="3"></ellipse><path d="M4 5.5v13c0 1.7 3.6 3 8 3s8-1.3 8-3v-13"></path></svg></span><h2 class="pt" id="h-new">Create backup</h2></div>
+          <label class="ck"><input type="checkbox" checked>Database (SQLCipher)</label>
+          <label class="ck"><input type="checkbox" checked>Fundus images &amp; Grad-CAM</label>
+          <label class="ck"><input type="checkbox" checked>PDF reports</label>
+          <div class="fld" style="margin-top:12px"><label for="b-dst">Save to</label><select class="inp" id="b-dst"><option>USB drive</option><option>Download to this computer</option></select></div>
+          <sc-if value="{{running}}" hint-placeholder-val="{{false}}"><div style="margin-top:16px"><div class="kv" style="padding-top:0;border:0"><span>Backing up…</span><span>64%</span></div><div class="bar"><span style="width:64%"></span></div></div></sc-if>
+          <button class="btn" type="button" style="margin-top:18px" onClick="{{start}}">Back up now</button>
+        </section>
+
+        <section class="panel" aria-labelledby="h-sch">
+          <div class="ph"><span class="ph-i"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg></span><h2 class="pt" id="h-sch">Automatic backups</h2></div>
+          <div class="sw"><span><span class="t1" style="display:block">Daily backup</span><span class="t2">Runs after clinic hours</span></span><button class="{{autoCls}}" type="button" onClick="{{toggleAuto}}" aria-pressed="{{auto}}" aria-label="Daily backup"></button></div>
+          <div class="form" style="margin-top:14px">
+            <div class="fld"><label for="b-time">Time</label><input class="inp" id="b-time" type="time" value="18:00"></div>
+            <div class="fld"><label for="b-keep">Keep last</label><select class="inp" id="b-keep"><option>7 backups</option><option>14 backups</option><option>30 backups</option></select></div>
+          </div>
+        </section>
+      </div>
+
+      <section class="panel" aria-labelledby="h-hist">
+        <div class="ph"><span class="ph-i"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"></path></svg></span><h2 class="pt" id="h-hist">Backup history</h2></div>
+        <div class="tw"><div class="tbl" style="min-width:760px">
+          <div class="tr h" style="grid-template-columns:1.4fr 1fr .8fr .9fr 220px" role="presentation"><span>Created</span><span>Type</span><span>Size</span><span>Status</span><span></span></div>
+          <sc-for list="{{rows}}" as="b" hint-placeholder-count="3">
+            <div class="tr r" style="grid-template-columns:1.4fr 1fr .8fr .9fr 220px">
+              <span class="t1">{{b.at}}</span><span class="t2">{{b.type}}</span><span>{{b.size}}</span>
+              <span><span class="bd b-on">Verified</span></span>
+              <span class="acts"><button class="btn2" type="button">Download</button><button class="btn2 danger" type="button">Restore</button></span>
+            </div>
+          </sc-for>
+        </div></div>
+      </section>
+
+      <div class="note"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="flex:none;margin-top:1px"><path d="M12 3 2 20h20z"></path><path d="M12 10v4M12 17h.01"></path></svg><span>Restoring replaces all current data and signs everyone out. Take a fresh backup first.</span></div>
+    </main>
+  </div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1100}}'>
+class Component extends DCLogic {
+  constructor(props) { super(props); this.state = { running: false, auto: true }; }
+  renderVals() {
+    return {
+      running: this.state.running,
+      start: () => this.setState({ running: true }),
+      auto: this.state.auto,
+      autoCls: this.state.auto ? 'tg on' : 'tg',
+      toggleAuto: () => this.setState({ auto: !this.state.auto }),
+      rows: [
+        { at: 'Oct 31, 2026 · 6:00 PM', type: 'Automatic', size: '1.25 GB' },
+        { at: 'Oct 30, 2026 · 6:00 PM', type: 'Automatic', size: '1.21 GB' },
+        { at: 'Oct 28, 2026 · 2:15 PM', type: 'Manual', size: '1.18 GB' }
+      ]
+    };
+  }
+}
+</script>
+</body>
+</html>
