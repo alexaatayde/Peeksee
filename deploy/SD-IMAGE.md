@@ -44,7 +44,9 @@ npm run build
 # Sidecar venv
 cd ../sidecar
 python3.11 -m venv .venv
-.venv/bin/pip install -r requirements.txt
+.venv/bin/python -m pip install --upgrade pip
+# Exact, hash-checked versions (see sidecar/README.md, "Install")
+.venv/bin/pip install --require-hashes -r requirements.lock.txt
 
 # Frontend build (the backend serves the built PWA)
 cd ../frontend

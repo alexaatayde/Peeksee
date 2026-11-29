@@ -185,3 +185,53 @@ def test_no_patient_data_is_written_to_disk(client, capture_files, monkeypatch):
     assert res.status_code == 200
     assert res.json().get("gradCam") is not None  # Grad-CAM produced, in memory
     assert snapshot() == before
+
+
+def test_health_reports_running_python_version(client):
+    """/health reports the interpreter actually running, not a hard-coded value."""
+    import platform
+
+    body = client.get("/health").json()
+    assert body["python"] == platform.python_version()
+    assert body["pythonSupported"] is (platform.python_version_tuple()[:2] == ("3", "11"))
+
+
+def test_python_version_check_accepts_only_311():
+    from app.main import python_supported
+
+    assert python_supported((3, 11, 18, "final", 0)) is True
+    assert python_supported((3, 12, 0, "final", 0)) is False
+    assert python_supported((3, 13, 5, "final", 0)) is False
+    assert python_supported((3, 10, 14, "final", 0)) is False
+
+
+def test_unsupported_python_logs_a_warning(caplog):
+    from app.main import warn_if_unsupported_python
+
+    with caplog.at_level("WARNING", logger="peeksee.sidecar"):
+        assert warn_if_unsupported_python((3, 13, 5, "final", 0)) is True
+    assert "UNSUPPORTED PYTHON 3.13" in caplog.text
+    assert "tested on Python 3.11" in caplog.text
+
+    caplog.clear()
+    with caplog.at_level("WARNING", logger="peeksee.sidecar"):
+        assert warn_if_unsupported_python((3, 11, 18, "final", 0)) is False
+    assert caplog.text == ""
+
+
+def test_pinned_requirements_are_exact():
+    """Every dependency is pinned with ==, and the lock file covers each one with hashes."""
+    root = Path(__file__).resolve().parent.parent
+    direct = [
+        line.strip()
+        for line in (root / "requirements.txt").read_text().splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    assert direct, "requirements.txt is empty"
+    lock = (root / "requirements.lock.txt").read_text()
+    for req in direct:
+        assert "==" in req and not any(op in req for op in (">", "<", "~", "!")), req
+        name, version = req.split("==")
+        normalized = name.lower().replace("_", "-")
+        assert f"{normalized}=={version} \\\n    --hash=sha256:" in lock, f"{req} missing from lock"
+    assert (root / ".python-version").read_text().strip() == "3.11"

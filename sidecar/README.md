@@ -8,10 +8,37 @@ talks to the sidecar directly.
 
 ## Install
 
+Python **3.11** is required (`.python-version`; Raspberry Pi OS Bookworm ships it). On macOS:
+`brew install python@3.11`. On the Pi: `sudo apt install python3.11 python3.11-venv`.
+
 ```
 python3.11 -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
+python -m pip install --upgrade pip
+pip install --require-hashes -r requirements.lock.txt
+python --version                                        # must print 3.11.x
 ```
+
+`requirements.lock.txt` pins every package, transitive ones included, to an exact version with
+SHA-256 hashes for every platform's wheels (macOS arm64, Linux aarch64 for the Pi 5, x86-64), so
+every install gets the same tested packages and nothing builds from source. `requirements.txt`
+lists only the direct dependencies (also exact pins) and is the input the lock is generated from.
+
+On any Python other than 3.11 the service still starts but logs an `UNSUPPORTED PYTHON` warning,
+and `GET /health` reports `"pythonSupported": false` next to the running `"python"` version.
+
+### Updating dependencies
+
+1. Change the pin in `requirements.txt` (direct dependencies only).
+2. Regenerate the lock with pip-tools, on Python 3.11:
+   ```
+   pip install pip-tools
+   pip-compile --generate-hashes --strip-extras --no-emit-index-url \
+     --output-file=requirements.lock.txt requirements.txt
+   ```
+3. Reinstall from the lock in a fresh venv, run `pytest`, then a capture → analyze on the Pi.
+
+Keep `onnx` and `onnxruntime` in step: a model saved by a newer `onnx` (higher IR/opset) can be
+rejected by an older `onnxruntime`.
 
 ## Run
 
@@ -37,7 +64,7 @@ from memory. Nothing else is written.
 
 | Method & path | Purpose |
 |---|---|
-| `GET /health` | liveness + model state (`loaded`, `version`, `path`) |
+| `GET /health` | liveness, running `python` version + `pythonSupported`, model state (`loaded`, `version`, `path`) |
 | `POST /preprocess` | `{imagesB64, seed?}` → full pipeline → 224×224 processed PNG visual (+ in-memory hand-off to `/infer`) |
 | `POST /infer` | `{imagesB64, seed?, gradCam?, budgetMs?}` → preprocess (cache-aware) + ONNX inference + budget-gated Grad-CAM |
 

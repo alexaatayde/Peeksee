@@ -29,6 +29,8 @@ import binascii
 import hashlib
 import logging
 import os
+import platform
+import sys
 import threading
 import uuid
 import time
@@ -50,6 +52,30 @@ from .schemas import MAX_MODEL_BYTES, ImageInput, InferRequest, ModelUpload, Pup
 
 logger = logging.getLogger("peeksee.sidecar")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+
+# The pinned dependencies (requirements.lock.txt) are tested on this Python
+# minor version only (Raspberry Pi OS Bookworm ships 3.11; see .python-version).
+SUPPORTED_PYTHON = (3, 11)
+
+
+def python_supported(version_info=sys.version_info) -> bool:
+    return tuple(version_info[:2]) == SUPPORTED_PYTHON
+
+
+def warn_if_unsupported_python(version_info=sys.version_info) -> bool:
+    """Logs a warning when the running Python is not the tested version.
+    The service still starts; returns True when a warning was logged."""
+    if python_supported(version_info):
+        return False
+    logger.warning(
+        "UNSUPPORTED PYTHON %d.%d: the sidecar's pinned dependencies are tested on Python %d.%d only. "
+        "Recreate the virtualenv with python%d.%d (see sidecar/README.md).",
+        version_info[0], version_info[1], *SUPPORTED_PYTHON, *SUPPORTED_PYTHON,
+    )
+    return True
+
+
+warn_if_unsupported_python()
 
 
 @asynccontextmanager
@@ -176,7 +202,15 @@ def pupil(body: PupilRequest):
 
 @app.get("/health")
 def health() -> dict:
-    state = {"ok": True, "python": "3.11", "onnxruntime": True, "model": {}, "cachedPipelines": len(pipeline_cache)}
+    state = {
+        "ok": True,
+        # The interpreter actually running (it used to be a hard-coded "3.11").
+        "python": platform.python_version(),
+        "pythonSupported": python_supported(),
+        "onnxruntime": True,
+        "model": {},
+        "cachedPipelines": len(pipeline_cache),
+    }
     try:
         session = get_session(config.MODEL_PATH)
         state["model"] = {

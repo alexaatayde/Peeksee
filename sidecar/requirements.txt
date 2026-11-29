@@ -1,10 +1,34 @@
-# PeekSee vision sidecar (Python 3.11)
-fastapi>=0.110
-uvicorn>=0.29
-numpy>=1.26
-opencv-python-headless>=4.9
-onnxruntime>=1.17
-onnx>=1.16
-pydantic>=2.6
-pytest>=8.0
-httpx>=0.27
+# PeekSee vision sidecar: direct dependencies, EXACT pins. Python 3.11.
+#
+# Install the full hashed lock, not this file:
+#   pip install --require-hashes -r requirements.lock.txt
+# This file is the human-edited input the lock is generated from (see README,
+# "Updating dependencies").
+#
+# Floor-only pins (">=") made installs depend on the install date: a fresh Pi
+# install could pull releases nobody had tested. Every compiled package below
+# ships a prebuilt wheel for CPython 3.11 on macOS arm64 and on Linux aarch64
+# (manylinux_2_28 or older; Raspberry Pi OS Bookworm has glibc 2.36), so
+# nothing builds from source on the Pi.
+#
+# These are the versions the sidecar tests pass on. Upgrade deliberately:
+# change a pin, regenerate the lock, run `pytest`, then a capture → analyze
+# on the Pi.
+
+# Service
+fastapi==0.162.0
+uvicorn==0.54.0
+pydantic==2.14.2
+
+# Image processing and inference
+numpy==2.4.6
+opencv-python-headless==5.0.0.93
+onnxruntime==1.31.1
+# onnx: graph checks on model upload and the Grad-CAM truncated graph. Keep it
+# in step with onnxruntime: a model saved by a newer onnx (higher IR/opset)
+# can be rejected by an older onnxruntime.
+onnx==1.23.2
+
+# Tests (pytest; FastAPI's TestClient needs httpx)
+pytest==9.2.0
+httpx==0.28.1
