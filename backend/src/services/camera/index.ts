@@ -69,11 +69,17 @@ export type CameraProviderOptions = MockOptions | RaspberryPiOptions;
  * (non-clinical) and runs no LED sequence. A failing real camera is an error,
  * never a fallback to mock frames.
  */
-export function createCameraService(config: Pick<AppConfig, 'HARDWARE_MODE'>, options: CameraProviderOptions = {}): CameraService {
+export function createCameraService(
+  config: Pick<AppConfig, 'HARDWARE_MODE'> & Partial<Pick<AppConfig, 'CAMERA_TUNING_FILE' | 'CAMERA_AWB_GAINS'>>,
+  options: CameraProviderOptions = {},
+): CameraService {
   if (config.HARDWARE_MODE === 'raspberrypi' || config.HARDWARE_MODE === 'pi-camera-only') {
     // rpicam-* on current Raspberry Pi OS, libcamera-* on older images.
+    // Tuning is optional (unset = auto tuning file + automatic white balance)
+    // and only ever reaches the real camera; the mock ignores it.
     return createRaspberryPiCameraProvider({
       apps: resolveCameraApps(),
+      tuning: { tuningFile: config.CAMERA_TUNING_FILE, awbGains: config.CAMERA_AWB_GAINS },
       ...(options as RaspberryPiOptions),
       mode: config.HARDWARE_MODE,
     });

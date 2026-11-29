@@ -1,5 +1,35 @@
+import fs from 'node:fs';
 import { z } from 'zod';
 import { DEFAULT_CLINIC_TIMEZONE, isValidTimeZone } from './lib/clinicTime.js';
+
+/** Blank env values (`CAMERA_TUNING_FILE=`) mean "not set". */
+const blankToUndefined = (v: unknown) => (typeof v === 'string' && v.trim() === '' ? undefined : v);
+
+/** Manual AWB gain bounds (red, blue). Gains outside this are almost certainly typos. */
+export const AWB_GAIN_MIN = 0.1;
+export const AWB_GAIN_MAX = 8;
+
+/**
+ * CAMERA_TUNING_FILE format: an absolute path to a .json file, without
+ * control characters or `..` segments. Existence is checked separately (and
+ * only for the real camera modes) in assertCameraTuning.
+ */
+export function tuningFilePathProblem(value: string): string | null {
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f]/.test(value)) return 'must not contain control characters';
+  if (!value.startsWith('/')) return 'must be an absolute path (e.g. /usr/share/libcamera/ipa/rpi/pisp/imx219_noir.json)';
+  if (value.split('/').includes('..')) return 'must not contain ".." segments';
+  if (!/\.json$/i.test(value)) return 'must be a libcamera tuning .json file';
+  return null;
+}
+
+/** Parses CAMERA_AWB_GAINS "red,blue" (e.g. "1.45,1.05"); null when invalid. */
+export function parseAwbGains(value: string): [number, number] | null {
+  const m = /^\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*$/.exec(value);
+  if (!m) return null;
+  const gains: [number, number] = [Number(m[1]), Number(m[2])];
+  return gains.every((g) => Number.isFinite(g) && g >= AWB_GAIN_MIN && g <= AWB_GAIN_MAX) ? gains : null;
+}
 
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -34,6 +64,38 @@ const envSchema = z.object({
   // pi-camera-only  the real IMX219 camera WITHOUT illumination hardware: development only, every
   //                 capture is "Development / Not for clinical use" and can never be released.
   HARDWARE_MODE: z.enum(['mock', 'raspberrypi', 'pi-camera-only']).default('mock'),
+  // --- Optional Raspberry Pi camera tuning (EXPERIMENTAL, off by default) ---
+  // Applied to BOTH the live preview and the still capture (real camera modes
+  // only; the mock camera ignores them). Unset = the camera apps' auto-detected
+  // tuning file and automatic white balance — the existing behaviour.
+  CAMERA_TUNING_FILE: z.preprocess(
+    blankToUndefined,
+    z
+      .string()
+      .trim()
+      .superRefine((v, ctx) => {
+        const problem = tuningFilePathProblem(v);
+        if (problem) ctx.addIssue({ code: z.ZodIssueCode.custom, message: `CAMERA_TUNING_FILE ${problem}` });
+      })
+      .optional(),
+  ),
+  CAMERA_AWB_GAINS: z.preprocess(
+    blankToUndefined,
+    z
+      .string()
+      .transform((v, ctx) => {
+        const gains = parseAwbGains(v);
+        if (!gains) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: `CAMERA_AWB_GAINS must be "red,blue" gains between ${AWB_GAIN_MIN} and ${AWB_GAIN_MAX} (e.g. 1.45,1.05)`,
+          });
+          return z.NEVER;
+        }
+        return gains;
+      })
+      .optional(),
+  ),
   INFERENCE_MODE: z.enum(['mock', 'onnx']).default('mock'),
   PRINTER_MODE: z.enum(['mock', 'cups']).default('mock'),
   GPIO_MODE: z.enum(['mock', 'raspberrypi']).default('mock'),
@@ -118,7 +180,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     throw new Error('UNIT_CODE is required in production (e.g. UNIT_CODE=PK01): it prefixes every Patient ID this unit issues');
   }
   const result = envSchema.safeParse(env);
-  if (result.success) assertHardwareModes(result.data);
+  if (result.success) {
+    assertHardwareModes(result.data);
+    assertCameraTuning(result.data);
+  }
   if (!result.success) {
     const issues = result.error.issues
       .map((i) => `${i.path.join('.')}: ${i.message}`)
@@ -151,6 +216,34 @@ export function assertHardwareModes(config: Pick<AppConfig, 'HARDWARE_MODE' | 'G
     throw new Error(
       'HARDWARE_MODE=raspberrypi is the clinical configuration and needs the LED illumination (GPIO_MODE=raspberrypi). For the Pi camera without LEDs set HARDWARE_MODE=pi-camera-only (development, not for clinical use).',
     );
+  }
+}
+
+/**
+ * A configured tuning file must exist and be readable when the real camera
+ * will use it — a missing file would otherwise surface only as a camera-app
+ * failure at the first preview. Mock mode never reads it (a Mac .env may
+ * carry the Pi path), so it is not checked there.
+ */
+export function assertCameraTuning(
+  config: Pick<AppConfig, 'HARDWARE_MODE' | 'CAMERA_TUNING_FILE'>,
+  fileCheck: (p: string) => boolean = isReadableFile,
+): void {
+  if (config.HARDWARE_MODE === 'mock' || !config.CAMERA_TUNING_FILE) return;
+  if (!fileCheck(config.CAMERA_TUNING_FILE)) {
+    throw new Error(
+      `CAMERA_TUNING_FILE not found or not readable: ${config.CAMERA_TUNING_FILE} (on a Pi 5 the tuning files live in /usr/share/libcamera/ipa/rpi/pisp/; remove the variable to use the default tuning)`,
+    );
+  }
+}
+
+function isReadableFile(p: string): boolean {
+  try {
+    if (!fs.statSync(p).isFile()) return false;
+    fs.accessSync(p, fs.constants.R_OK);
+    return true;
+  } catch {
+    return false;
   }
 }
 

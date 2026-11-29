@@ -163,6 +163,20 @@ async function main(): Promise<void> {
       'CAMERA-ONLY DEVELOPMENT MODE — real IMX219 camera, no illumination hardware, GPIO/LEDs never used. Every capture is marked "Development / Not for clinical use" and its results cannot be released.',
     );
   }
+  if (config.CAMERA_TUNING_FILE || config.CAMERA_AWB_GAINS) {
+    const tuning = {
+      tuningFile: config.CAMERA_TUNING_FILE ?? '(camera default)',
+      awbGains: config.CAMERA_AWB_GAINS ? config.CAMERA_AWB_GAINS.join(',') : '(automatic white balance)',
+    };
+    if (config.HARDWARE_MODE === 'mock') {
+      logger.info(tuning, 'CAMERA_TUNING_FILE / CAMERA_AWB_GAINS are set but ignored: HARDWARE_MODE=mock');
+    } else {
+      logger.warn(
+        tuning,
+        'EXPERIMENTAL camera tuning active for preview and capture — values are not calibrated for the LED illumination/enclosure; image quality is not validated',
+      );
+    }
+  }
   if (config.INFERENCE_MODE === 'onnx') {
     // Not fatal: the sidecar may still be starting. The UI shows the state.
     void inference.health().then((h) => {
