@@ -39,6 +39,7 @@ document doesn't mention.
 | `DB_KEY`, `JWT_SECRET` | generate with `npm run keygen` | **Store `DB_KEY` off the Pi.** Backups are useless without it. |
 | `SUPERADMIN_EMAIL`, `SUPERADMIN_PASSWORD` | real account | Created on first start. Change the password after first sign-in. |
 | `HARDWARE_MODE`, `GPIO_MODE` | `raspberrypi` | |
+| `CAMERA_TUNING_FILE`, `CAMERA_AWB_GAINS` | leave empty | Optional, **experimental**. Empty = default tuning + auto white balance. The Nov 9 bench values (`imx219_noir.json`, `1.45,1.05`) are not calibrated for the LED enclosure. See `.env.example`. |
 | `INFERENCE_MODE` | `onnx` | |
 | `PRINTER_MODE` | `cups` (or `mock` if no printer) | Run `deploy/setup-cups.sh` for CUPS. |
 | `SIDECAR_URL` | `http://unix:/run/peeksee/sidecar.sock:` | |

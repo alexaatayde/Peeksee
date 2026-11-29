@@ -25,6 +25,58 @@ export function resolveCameraApps(envPath = process.env.PATH ?? ''): CameraApps 
   return has(RPICAM_APPS.still) && has(RPICAM_APPS.vid) ? RPICAM_APPS : LIBCAMERA_APPS;
 }
 
+/**
+ * Optional sensor tuning shared by the preview and the still (CAMERA_TUNING_FILE /
+ * CAMERA_AWB_GAINS, validated in config.ts). Unset = the camera apps' own
+ * defaults: the auto-detected tuning file and automatic white balance.
+ * EXPERIMENTAL: values are not calibrated for the clinical LED illumination.
+ */
+export interface CameraTuning {
+  /** Absolute path of a libcamera tuning JSON, passed as `--tuning-file`. */
+  tuningFile?: string;
+  /** Manual red/blue gains [red, blue], passed as `--awbgains r,b` (disables AWB). */
+  awbGains?: readonly [number, number];
+}
+
+/**
+ * The tuning arguments for rpicam-* / libcamera-* (both apps accept the same
+ * option names). Returned as separate argv entries for spawn() — no shell
+ * is involved, so a path is never interpreted as a command.
+ */
+export function cameraTuningArgs(tuning: CameraTuning = {}): string[] {
+  const args: string[] = [];
+  if (tuning.tuningFile) args.push('--tuning-file', tuning.tuningFile);
+  if (tuning.awbGains) args.push('--awbgains', `${tuning.awbGains[0]},${tuning.awbGains[1]}`);
+  return args;
+}
+
+/** `*-vid` arguments: MJPEG preview on stdout. */
+export function buildPreviewArgs(o: { width: number; height: number; fps: number; tuning?: CameraTuning }): string[] {
+  return [
+    '-t', '0',
+    '--width', String(o.width),
+    '--height', String(o.height),
+    '--framerate', String(o.fps),
+    '--codec', 'mjpeg',
+    '--output', '-',
+    '--nopreview',
+    ...cameraTuningArgs(o.tuning),
+  ];
+}
+
+/** `*-still` arguments: one full-resolution JPEG on stdout. */
+export function buildStillArgs(o: { width: number; height: number; tuning?: CameraTuning }): string[] {
+  return [
+    '-o', '-',
+    '--width', String(o.width),
+    '--height', String(o.height),
+    '--nopreview',
+    '-t', '1',
+    '--quality', '95',
+    ...cameraTuningArgs(o.tuning),
+  ];
+}
+
 export interface RaspberryPiOptions {
   /** Injectable process runner for tests. Defaults to child_process.spawn. */
   spawnFn?: typeof spawn;
@@ -48,6 +100,8 @@ export interface RaspberryPiOptions {
   stallTimeoutMs?: number;
   /** A detection result is reused this long (health is polled) (ms). */
   detectCacheMs?: number;
+  /** Optional tuning file / manual AWB gains, applied to preview AND still. */
+  tuning?: CameraTuning;
 }
 
 export interface CameraDetection {
@@ -181,6 +235,7 @@ export function createRaspberryPiCameraProvider(options: RaspberryPiOptions = {}
   const captureWidth = options.captureWidth ?? DEFAULTS.captureWidth;
   const captureHeight = options.captureHeight ?? DEFAULTS.captureHeight;
   const captureTimeoutMs = options.captureTimeoutMs ?? DEFAULTS.captureTimeoutMs;
+  const tuning = options.tuning;
 
   let lastHealth: CameraHealth = { status: 'unavailable', mode };
   let sensor: string | undefined;
@@ -250,15 +305,7 @@ export function createRaspberryPiCameraProvider(options: RaspberryPiOptions = {}
   }
 
   function startPreviewProcess() {
-    const args = [
-      '-t', '0',
-      '--width', String(previewWidth),
-      '--height', String(previewHeight),
-      '--framerate', String(previewFps),
-      '--codec', 'mjpeg',
-      '--output', '-',
-      '--nopreview',
-    ];
+    const args = buildPreviewArgs({ width: previewWidth, height: previewHeight, fps: previewFps, tuning });
     const child = spawnFn(apps.vid, args) as ChildProcessWithoutNullStreams;
     const subscribers = new Set<Subscriber>();
     let stderr = '';
@@ -331,14 +378,7 @@ export function createRaspberryPiCameraProvider(options: RaspberryPiOptions = {}
   }
 
   function runStill(): Promise<Buffer> {
-    const args = [
-      '-o', '-',
-      '--width', String(captureWidth),
-      '--height', String(captureHeight),
-      '--nopreview',
-      '-t', '1',
-      '--quality', '95',
-    ];
+    const args = buildStillArgs({ width: captureWidth, height: captureHeight, tuning });
     return new Promise<Buffer>((resolve, reject) => {
       const child = spawnFn(apps.still, args);
       stillChild = child;
