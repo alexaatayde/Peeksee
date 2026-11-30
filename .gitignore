@@ -26,3 +26,20 @@ data-*/
 # Python test cache and on-device debug backups (e.g. camera.ts.before-preview-fix)
 .pytest_cache/
 *.before-*
+
+# Python virtual environments under any name, at any depth (.venv, .venv-py311, venv)
+.venv*/
+venv/
+# Environment variants (.env.production, .env.pi, …) can hold secrets; keep only the templates
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+# Databases and encryption keys anywhere in the tree, including SQLite WAL/journal files
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
+*.key
