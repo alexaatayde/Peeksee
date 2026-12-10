@@ -34,6 +34,19 @@ export const detectPupil = (frame: Blob, signal: AbortSignal) =>
     signal,
   });
 
+/** Why guidance stopped — never a simulated detection, always the real cause. */
+export function pupilUnavailableMessage(err: unknown): string {
+  const code = err instanceof ApiError ? err.code : '';
+  switch (code) {
+    case 'PUPIL_UNAVAILABLE':
+      return 'Pupil guidance unavailable — the vision service is not running.';
+    case 'BACKEND_UNREACHABLE':
+      return 'Pupil guidance unavailable — cannot reach the PeekSee unit.';
+    default:
+      return 'Pupil guidance unavailable right now.';
+  }
+}
+
 export function createPupilSampler(options: PupilSamplerOptions) {
   const detect = options.detect ?? detectPupil;
   const minIntervalMs = options.minIntervalMs ?? 140;
@@ -81,11 +94,7 @@ export function createPupilSampler(options: PupilSamplerOptions) {
         return;
       }
       unavailable = true;
-      options.onUnavailable?.(
-        err instanceof ApiError && err.code === 'PUPIL_UNAVAILABLE'
-          ? 'Pupil guidance unavailable — the vision service is not running.'
-          : 'Pupil guidance unavailable right now.',
-      );
+      options.onUnavailable?.(pupilUnavailableMessage(err));
       schedule(retryMs);
       return;
     } finally {

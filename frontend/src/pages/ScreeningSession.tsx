@@ -58,12 +58,29 @@ export function fmtMs(ms: number): string {
   return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 }
 
+/** Label for the unit camera, from the backend's reported HARDWARE_MODE
+ *  (never assumed: the frontend may be proxied to a real Pi unit). */
+export function deviceSourceLabel(hardware: string | null | undefined): string {
+  switch (hardware) {
+    case 'mock':
+      return 'Unit camera (mock)';
+    case 'raspberrypi':
+      return 'Unit camera (Pi IMX219)';
+    case 'pi-camera-only':
+      return 'Unit camera (Pi IMX219 · camera-only)';
+    default:
+      return 'Unit camera';
+  }
+}
+
 /** Development camera sources (offered only while the unit camera is mocked). */
-const SOURCE_OPTIONS: { key: CameraSourceKind; label: string }[] = [
-  { key: 'device', label: 'Unit camera (mock)' },
-  { key: 'webcam', label: 'Webcam' },
-  { key: 'test-image', label: 'Test image' },
-];
+function sourceOptions(hardware: string | null | undefined): { key: CameraSourceKind; label: string }[] {
+  return [
+    { key: 'device', label: deviceSourceLabel(hardware) },
+    { key: 'webcam', label: 'Webcam' },
+    { key: 'test-image', label: 'Test image' },
+  ];
+}
 
 /** Operator-facing text for analysis failures. Never implies a result exists. */
 export function analysisErrorMessage(err: unknown): string {
@@ -136,9 +153,18 @@ export function ScreeningSession() {
   const [camera, setCamera] = useState<{ source: CameraSource; ready: boolean; error: string | null; notice?: string | null } | null>(null);
   /** HARDWARE_MODE=pi-camera-only: real camera, no illumination hardware, never clinical. */
   const cameraOnly = useMeta((s) => s.camera?.cameraOnly ?? false);
+  const hardwareMode = useMeta((s) => s.modes?.hardware ?? null);
+  /** /api/meta was attempted but failed (backend or remote unit unreachable at app start). */
+  const metaMissing = useMeta((s) => s.loaded && s.modes === null);
   const cameraOnlyRef = useRef(cameraOnly);
   cameraOnlyRef.current = cameraOnly;
   const [cameraRetry, setCameraRetry] = useState(0);
+  /* The unit's hardware mode decides every camera/LED label: if it could not be
+     read when the app started (unit offline), read it again on open and on
+     every camera Try again, instead of guessing. */
+  useEffect(() => {
+    if (useMeta.getState().loaded && !useMeta.getState().modes) void useMeta.getState().fetchMeta();
+  }, [cameraRetry]);
   const liveStep = step === 'alignment' || step === 'capture';
   /* Pupil-centering aid on the Alignment step: unit camera only, live picture
      only. Reads the frames already on screen; never captures. */
@@ -635,11 +661,18 @@ export function ScreeningSession() {
                 </Note>
               )}
 
+              {metaMissing && (
+                <Note role="alert">
+                  Cannot read this unit&apos;s hardware mode — the PeekSee backend did not answer. Camera and illumination
+                  status below may be incomplete. Check that the unit is on and reachable, then press Try again.
+                </Note>
+              )}
+
               {browserSources && liveStep && (
                 <div className="acts-row" style={{ gap: 10 }}>
                   <span className="t2">Camera source</span>
                   <div role="radiogroup" aria-label="Camera source" className="seg">
-                    {SOURCE_OPTIONS.map((o) => (
+                    {sourceOptions(hardwareMode).map((o) => (
                       <button
                         key={o.key}
                         type="button"
@@ -799,10 +832,18 @@ export function ScreeningSession() {
             {operator && !cameraOnly && (
               <Panel labelledBy="st-led">
                 <PanelHeader id="st-led" icon={<IcBulb />} orange title="Illumination (LED)">
-                  <span role="status" className={`bd ${gpio?.available ? 'b-ok' : 'b-off'}`}>
-                    {gpio?.available ? `Active · ${gpio.provider}` : 'Unavailable'}
+                  <span
+                    role="status"
+                    className={`bd ${gpio?.available ? (gpio.provider === 'mock' ? 'b-warn' : 'b-ok') : 'b-off'}`}
+                  >
+                    {gpio?.available ? (gpio.provider === 'mock' ? 'Simulated · mock GPIO' : `Active · ${gpio.provider}`) : 'Unavailable'}
                   </span>
                 </PanelHeader>
+                {gpio?.available && gpio.provider === 'mock' && (
+                  <p className="t2" style={{ margin: '0 0 8px' }}>
+                    Simulated illumination: GPIO is in mock mode, so no IR or white LEDs are switched on this unit.
+                  </p>
+                )}
                 <div className="grid grid-cols-3 gap-2">
                   {LED_MODES.map((m) => (
                     <button
