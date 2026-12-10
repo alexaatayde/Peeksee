@@ -10,7 +10,8 @@ export default defineConfig(({ command, mode }) => {
   // Unset = the local backend (default). See devProxy.ts.
   const envDir = fileURLToPath(new URL('.', import.meta.url));
   const backend = resolveBackendTarget({ ...loadEnv(mode, envDir, ''), ...process.env });
-  if (command === 'serve' && mode !== 'test' && !process.env.VITEST) {
+  const devServer = command === 'serve' && mode !== 'test' && !process.env.VITEST;
+  if (devServer) {
     console.log(
       backend.remote
         ? `[peeksee] ${BACKEND_URL_ENV}: /api + /socket.io → ${backend.api} (remote unit; its database, camera and GPIO are used)`
@@ -18,6 +19,12 @@ export default defineConfig(({ command, mode }) => {
     );
   }
   return {
+    // Which backend this dev server proxies to, for the developer-facing mode
+    // line and the "Raspberry Pi disconnected" state (lib/devBackend.ts).
+    // null in builds and tests: the production app is served by the unit itself.
+    define: {
+      __PEEKSEE_DEV_BACKEND__: JSON.stringify(devServer ? { remote: backend.remote, target: backend.api } : null),
+    },
     plugins: [
       react(),
       VitePWA({

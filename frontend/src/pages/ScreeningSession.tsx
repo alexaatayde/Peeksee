@@ -25,6 +25,7 @@ import {
 } from '../lib/screeningEyes';
 import { useAuth } from '../stores/auth';
 import { useMeta } from '../stores/meta';
+import { backendModeSummary, isUnitUnreachable, targetHost, useDevBackend, useRemoteUnitConnection, type BackendModeSummary } from '../lib/devBackend';
 import { CameraPreview } from '../components/CameraPreview';
 import { PupilGuidanceStatus, PupilOverlay, usePupilGuidance } from '../components/PupilGuidance';
 import { currentResultFor } from '../lib/aiResults';
@@ -71,6 +72,33 @@ export function deviceSourceLabel(hardware: string | null | undefined): string {
     default:
       return 'Unit camera';
   }
+}
+
+/** Developer-only: which backend this dev server uses, and the explicit
+ *  "Raspberry Pi disconnected" state when the configured unit does not answer. */
+function BackendModeBar({ summary, disconnectedFrom }: { summary: BackendModeSummary | null; disconnectedFrom: string | null }) {
+  if (!summary && !disconnectedFrom) return null;
+  return (
+    <div className="stack tight">
+      {summary && (
+        <div className="acts-row" style={{ gap: 10 }} data-testid="backend-mode">
+          <span className="t2">Developer</span>
+          <span role="status" className={`bd ${summary.tone === 'ok' ? 'b-ok' : summary.tone === 'warn' ? 'b-warn' : 'b-off'}`}>
+            {summary.text}
+          </span>
+        </div>
+      )}
+      {disconnectedFrom && (
+        <div data-testid="unit-disconnected">
+          <Note role="alert">
+            <strong>Raspberry Pi disconnected</strong> — cannot reach the PeekSee unit at {targetHost(disconnectedFrom)}. Live
+            preview and capture are off until it answers again; this computer does not switch to a local or simulated
+            camera. Checking again every few seconds.
+          </Note>
+        </div>
+      )}
+    </div>
+  );
 }
 
 /** Development camera sources (offered only while the unit camera is mocked). */
@@ -128,6 +156,10 @@ export function ScreeningSession() {
 
   const [detail, setDetail] = useState<ScreeningDetail | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  /** Remote Pi only: the session could not be loaded because the unit did not
+   *  answer. Not an error page: it loads once the connection monitor sees the
+   *  unit again (see the reconnect effect below). */
+  const [loadWaitingForUnit, setLoadWaitingForUnit] = useState(false);
   const [step, setStep] = useState<WizardStep>('preparation');
   const [eye, setEye] = useState<'od' | 'os'>('od');
   const [actionError, setActionError] = useState<string | null>(null);
@@ -141,7 +173,15 @@ export function ScreeningSession() {
   stepRef.current = step;
 
   /* Camera source: the unit camera always; webcam / test image in development. */
-  const browserSources = useMeta((s) => s.camera?.browserSources ?? false);
+  /* Which backend this is (dev server only) and, for a remote Pi, whether it
+     answers. A configured Pi that is down is "disconnected": nothing falls
+     back to a local or simulated camera. */
+  const devBackend = useDevBackend((s) => s.backend);
+  const unitConnection = useRemoteUnitConnection();
+  const unitDown = unitConnection === 'disconnected';
+  /* Webcam / test image: development aids, offered only by a mocked backend
+     and never while the dev server targets the real unit. */
+  const browserSources = useMeta((s) => s.camera?.browserSources ?? false) && !devBackend?.remote;
   const captureShots = useMeta((s) => s.camera?.captureShots ?? 3);
   // Workflow target from System Settings (150 or 180 s).
   const budgetSeconds = useMeta((s) => s.screening?.timerSeconds ?? DEFAULT_BUDGET_SECONDS);
@@ -154,6 +194,8 @@ export function ScreeningSession() {
   /** HARDWARE_MODE=pi-camera-only: real camera, no illumination hardware, never clinical. */
   const cameraOnly = useMeta((s) => s.camera?.cameraOnly ?? false);
   const hardwareMode = useMeta((s) => s.modes?.hardware ?? null);
+  const raspberryPiHost = useMeta((s) => s.raspberryPiHost);
+  const backendSummary = backendModeSummary({ backend: devBackend, connection: unitConnection, hardware: hardwareMode, raspberryPiHost });
   /** /api/meta was attempted but failed (backend or remote unit unreachable at app start). */
   const metaMissing = useMeta((s) => s.loaded && s.modes === null);
   const cameraOnlyRef = useRef(cameraOnly);
@@ -168,7 +210,7 @@ export function ScreeningSession() {
   const liveStep = step === 'alignment' || step === 'capture';
   /* Pupil-centering aid on the Alignment step: unit camera only, live picture
      only. Reads the frames already on screen; never captures. */
-  const pupilEnabled = step === 'alignment' && activeKind === 'device' && Boolean(camera?.ready);
+  const pupilEnabled = step === 'alignment' && activeKind === 'device' && Boolean(camera?.ready) && !unitDown;
   const pupil = usePupilGuidance(pupilEnabled ? (camera?.source.preview() ?? null) : null, pupilEnabled);
   /** AI readiness from /api/health (INFERENCE_MODE=onnx: sidecar + model). */
   const [aiStatus, setAiStatus] = useState<{ ok: boolean; code?: string | null } | null>(null);
@@ -198,7 +240,9 @@ export function ScreeningSession() {
   /* The camera runs only on the alignment/capture steps; leaving them, switching
      source or unmounting releases it (webcam light goes off, MJPEG stream closes). */
   useEffect(() => {
-    if (!liveStep) {
+    // Remote unit disconnected: no preview, no capture until it answers again
+    // (this effect re-runs and reconnects the moment it does).
+    if (!liveStep || unitDown) {
       setCamera(null);
       return;
     }
@@ -230,7 +274,7 @@ export function ScreeningSession() {
       cancelled = true;
       source.stop();
     };
-  }, [liveStep, activeKind, testImageFile, cameraRetry]);
+  }, [liveStep, activeKind, testImageFile, cameraRetry, unitDown]);
 
   function chooseSource(kind: CameraSourceKind) {
     setSourceKind(kind);
@@ -243,8 +287,17 @@ export function ScreeningSession() {
       const res = await get<ScreeningDetail>(`/api/screenings/${id}`);
       setDetail(res);
       setLoadError(null);
+      setLoadWaitingForUnit(false);
       return res;
     } catch (err) {
+      if (useDevBackend.getState().backend?.remote && isUnitUnreachable(err)) {
+        // The configured Pi is not answering: tell the connection monitor (so
+        // its next successful probe counts as a reconnect) and wait for it.
+        // Never retried here, and never redirected to another backend.
+        useDevBackend.setState({ connection: 'disconnected' });
+        setLoadWaitingForUnit(true);
+        return null;
+      }
       setLoadError(err instanceof ApiError ? err.message : 'Unable to load the session');
       return null;
     }
@@ -263,6 +316,15 @@ export function ScreeningSession() {
     void load();
     void refreshGpio();
   }, [load, refreshGpio]);
+
+  /* The Pi was down when the session opened: load it once each time the
+     connection monitor reports the unit back (one request per reconnect, no
+     retry loop; a failure sends the monitor back to "disconnected"). */
+  useEffect(() => {
+    if (!loadWaitingForUnit || unitConnection !== 'connected') return;
+    void load();
+    void refreshGpio();
+  }, [loadWaitingForUnit, unitConnection, load, refreshGpio]);
 
   /* Eye + step come from the server state ONCE per session (open or browser
      refresh): both eyes live in this one session, so later reloads (after a
@@ -347,6 +409,10 @@ export function ScreeningSession() {
   }
 
   async function capture() {
+    if (unitDown) {
+      setActionError('Raspberry Pi disconnected — capture is unavailable until the unit is reachable again.');
+      return;
+    }
     if (!camera?.ready || !id) {
       setActionError(camera?.error ?? 'The camera is not ready yet.');
       return;
@@ -432,6 +498,7 @@ export function ScreeningSession() {
     return (
       <div className="hw-page">
         <PageHead title="Screening session" />
+        <BackendModeBar summary={backendSummary} disconnectedFrom={unitDown && devBackend ? devBackend.target : null} />
         <Panel>
           <EmptyState
             role="alert"
@@ -449,8 +516,13 @@ export function ScreeningSession() {
   if (!detail) {
     return (
       <div className="hw-page">
+        <BackendModeBar summary={backendSummary} disconnectedFrom={unitDown && devBackend ? devBackend.target : null} />
         <Panel>
-          <EmptyState title="Loading session…" role="status" />
+          <EmptyState
+            title={loadWaitingForUnit ? 'Waiting for the Raspberry Pi…' : 'Loading session…'}
+            hint={loadWaitingForUnit ? 'The session opens by itself as soon as the unit answers again.' : undefined}
+            role="status"
+          />
         </Panel>
       </div>
     );
@@ -487,6 +559,7 @@ export function ScreeningSession() {
 
   return (
     <div className="hw-page">
+      <BackendModeBar summary={backendSummary} disconnectedFrom={unitDown && devBackend ? devBackend.target : null} />
       {/* Header: patient + status + workflow timer */}
       <div className="top">
         <div className="cell2" style={{ minWidth: 0, gap: 16 }}>
@@ -661,7 +734,7 @@ export function ScreeningSession() {
                 </Note>
               )}
 
-              {metaMissing && (
+              {metaMissing && !unitDown && (
                 <Note role="alert">
                   Cannot read this unit&apos;s hardware mode — the PeekSee backend did not answer. Camera and illumination
                   status below may be incomplete. Check that the unit is on and reachable, then press Try again.
@@ -704,13 +777,21 @@ export function ScreeningSession() {
               {cameraOnly && liveStep && (
                 <div className="acts-row" style={{ gap: 10 }}>
                   <span className="t2">Camera source</span>
-                  <span className="bd b-warn">Pi camera · camera-only · Development / Not for clinical use</span>
+                  <span className="bd b-warn">
+                    Pi camera · camera-only · Development / Not for clinical use
+                    {raspberryPiHost === false && ' · backend is NOT running on a Raspberry Pi'}
+                  </span>
                 </div>
               )}
 
               <div className="flex items-center justify-center py-2">
                 <div className="relative w-full max-w-[360px] aspect-square bg-pk-ink rounded-[28px] p-2 flex items-center justify-center overflow-hidden">
-                  {liveStep && (
+                  {liveStep && unitDown && (
+                    <p role="status" className="absolute inset-x-8 text-center text-sm font-medium text-[#C9D7EB]">
+                      Raspberry Pi disconnected — no live picture
+                    </p>
+                  )}
+                  {liveStep && !unitDown && (
                     <>
                       <CameraPreview
                         preview={camera?.ready ? camera.source.preview() : null}
@@ -778,7 +859,7 @@ export function ScreeningSession() {
                   <>
                     <button
                       type="button"
-                      disabled={busy !== null || !camera?.ready}
+                      disabled={busy !== null || !camera?.ready || unitDown}
                       onClick={() => void capture()}
                       className={hasCaptureGroup ? 'btn2' : 'btn'}
                     >

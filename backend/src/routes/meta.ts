@@ -6,6 +6,7 @@ import type { InferenceProvider } from '../services/inferenceService.js';
 import type { PrinterProvider } from '../services/printerService.js';
 import { asyncHandler } from '../middleware/error.js';
 import { getPortalSettings } from '../services/portalSettings.js';
+import { isRaspberryPiHost } from '../services/hostInfo.js';
 
 /** Public-ish metadata: which providers are mocked (UI must label them) and liveness. */
 export function createMetaRouter(
@@ -38,6 +39,9 @@ export function createMetaRouter(
         // "Development / Not for clinical use", results never releasable.
         cameraOnly: config.HARDWARE_MODE === 'pi-camera-only',
       },
+      // Where this backend really runs (not what it is configured as): the UI
+      // only calls it the Raspberry Pi unit when this is true.
+      host: { raspberryPi: isRaspberryPiHost() },
       // System Settings (SuperAdmin) the public screens need.
       screening: { timerSeconds: getPortalSettings(db).captureTimerSeconds },
       patientSignup: getPortalSettings(db).patientSignup,

@@ -16,7 +16,7 @@ import express from 'express';
 import { Server as SocketServer } from 'socket.io';
 import { io as ioClient, type Socket } from 'socket.io-client';
 import { createServer as createViteServer, resolveConfig, type ViteDevServer } from 'vite';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createSameOriginGuard } from '../../../backend/src/middleware/sameOrigin';
 import {
   BACKEND_URL_ENV,
@@ -121,6 +121,30 @@ describe('vite.config.ts', () => {
     const proxy = (await proxyOf()) as Record<string, { target: string; ws?: boolean }>;
     expect(proxy['/api'].target).toBe('http://localhost:3000');
     expect(proxy['/socket.io']).toMatchObject({ target: 'http://127.0.0.1:3000', ws: true });
+  });
+
+  it('tells the app which backend it proxies to (remote unit / local), nothing in a build or test run', async () => {
+    const savedVitest = process.env.VITEST;
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    try {
+      delete process.env.VITEST; // as when a developer runs the dev server
+      const defined = async (command: 'serve' | 'build') => {
+        const cfg = await resolveConfig(
+          { configFile: `${frontendDir}vite.config.ts`, root: frontendDir, logLevel: 'silent' },
+          command,
+          command === 'serve' ? 'development' : 'production',
+        );
+        return JSON.parse(String(cfg.define?.__PEEKSEE_DEV_BACKEND__));
+      };
+      process.env[BACKEND_URL_ENV] = 'http://raspberry5.local:3000';
+      expect(await defined('serve')).toEqual({ remote: true, target: 'http://raspberry5.local:3000' });
+      delete process.env[BACKEND_URL_ENV];
+      expect(await defined('serve')).toEqual({ remote: false, target: 'http://localhost:3000' });
+      expect(await defined('build')).toBeNull();
+    } finally {
+      process.env.VITEST = savedVitest;
+      log.mockRestore();
+    }
   });
 
   it('uses PEEKSEE_BACKEND_URL for both /api and /socket.io', async () => {

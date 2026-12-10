@@ -59,11 +59,35 @@ Unset the variable (or delete `.env.local`) to return to the default: `/api` →
 | `pi-camera-only` | "Pi camera · camera-only · Development / Not for clinical use"; no source picker | "Not used" (GPIO never called) |
 | `mock` | source picker "Unit camera (mock) / Webcam / Test image" | "Simulated · mock GPIO" |
 | `raspberrypi` + real GPIO | "Unit camera (Pi IMX219)" | "Active · raspberrypi" |
-| unreachable | warning note; preview fails with "Cannot reach the PeekSee backend at …" | Unavailable |
+| unreachable (`PEEKSEE_BACKEND_URL` set) | **"Raspberry Pi disconnected"** alert; no preview, Capture disabled, no source picker | — |
 
 If the Pi is offline the proxy answers **502 `BACKEND_UNREACHABLE`** (JSON), never an empty 500.
-The live preview reconnects 3 times and then shows the reason. Pupil guidance says
-"cannot reach the PeekSee unit" and is never replaced by a simulated detection.
+It never falls back to the local backend. While the dev server targets the Pi, the Screening
+Session asks `/api/meta` every 4 s. If the unit stops answering, the session shows **Raspberry Pi disconnected**,
+stops the live preview and disables capture. When the unit answers again, it re-reads the unit's modes and
+reconnects the preview. If the Pi is already down when a session opens, the page shows "Waiting for
+the Raspberry Pi…" instead of an error. It loads the session once, as soon as the unit answers again, without
+a browser refresh. Real errors from the unit, such as 404, are shown as before and are not retried. Pupil guidance says "cannot reach the PeekSee unit" and is never
+replaced by a simulated detection.
+
+## Which backend am I on? (developer line)
+
+The dev server (`npm run dev:frontend`) shows a **Developer** line at the top of the Screening
+Session. Production builds never show it.
+
+| Setup | Developer line |
+|---|---|
+| `PEEKSEE_BACKEND_URL` → Pi, answering, `/api/meta` `host.raspberryPi: true` | `Backend: Raspberry Pi unit · raspberry5.local:3000 · HARDWARE_MODE=pi-camera-only · connected` |
+| `PEEKSEE_BACKEND_URL` → Pi, not answering | `… · disconnected` + the **Raspberry Pi disconnected** alert |
+| `PEEKSEE_BACKEND_URL` → a backend that is not on a Pi | `Backend: remote … · NOT a Raspberry Pi` |
+| `PEEKSEE_BACKEND_URL` → a Pi that runs code from before this change (no `host` in `/api/meta`) | `… · Raspberry Pi not confirmed` |
+| unset (local development) | `Backend: local development (this computer) · localhost:3000 · HARDWARE_MODE=mock · simulated camera, not the Raspberry Pi` |
+
+The words "Raspberry Pi unit" need **both** a configured remote target and the backend's own report
+that it runs on a Raspberry Pi (`/proc/device-tree/model`). A local backend is always shown as
+"local development". If it is configured for the Pi camera on a Mac, the line says so.
+Webcam and test-image sources are offered only by a local backend in `HARDWARE_MODE=mock`. They are
+never offered while the dev server targets a remote unit.
 
 ## Safety
 
