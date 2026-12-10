@@ -7,6 +7,7 @@ import type Database from 'better-sqlite3-multiple-ciphers';
 import type { AppConfig } from '../config.js';
 import { clinicTodayRange, inRangeSql } from '../lib/clinicTime.js';
 import { ApiError } from '../lib/ApiError.js';
+import { illuminationAllowed } from '../services/gpio/illuminationPolicy.js';
 import { createAuthMiddleware } from '../middleware/auth.js';
 import { asyncHandler } from '../middleware/error.js';
 import { validate } from '../middleware/validate.js';
@@ -210,7 +211,7 @@ export function createSystemDeviceRouter(
     });
   }));
 
-  router.put('/leds', ...superadminOnly, validate(levelsSchema), asyncHandler(async (req, res) => {
+  router.put('/leds', ...superadminOnly, illuminationAllowed(config), validate(levelsSchema), asyncHandler(async (req, res) => {
     const levels = req.body as z.infer<typeof levelsSchema>;
     await gpio.setLevel('ir', levels.ir);
     await gpio.setLevel('white', levels.white);
@@ -219,7 +220,7 @@ export function createSystemDeviceRouter(
     res.json({ provider: gpio.mode, levels });
   }));
 
-  router.post('/leds/flash', ...superadminOnly, validate(levelsSchema), asyncHandler(async (req, res) => {
+  router.post('/leds/flash', ...superadminOnly, illuminationAllowed(config), validate(levelsSchema), asyncHandler(async (req, res) => {
     assertIdle();
     const levels = req.body as z.infer<typeof levelsSchema>;
     const before = await gpio.getStatus();

@@ -8,6 +8,7 @@ import { asyncHandler } from '../middleware/error.js';
 import { validate } from '../middleware/validate.js';
 import type { AuditService } from '../services/auditService.js';
 import type { GpioProvider, LedMode } from '../services/gpio/index.js';
+import { illuminationAllowed } from '../services/gpio/illuminationPolicy.js';
 
 const GPIO_ROLES = ['superadmin', 'admin', 'healthworker'];
 
@@ -29,14 +30,14 @@ export function createGpioRouter(
     res.json(await gpio.getStatus());
   }));
 
-  router.post('/mode', ...operator, validate(modeSchema), asyncHandler(async (req, res) => {
+  router.post('/mode', ...operator, illuminationAllowed(config), validate(modeSchema), asyncHandler(async (req, res) => {
     const { mode } = req.body as z.infer<typeof modeSchema>;
     await gpio.setMode(mode);
     audit.log({ actorId: req.user!.id, action: 'gpio.mode_changed', entityType: 'gpio', details: { mode } });
     res.json({ mode });
   }));
 
-  router.post('/intensity', ...operator, validate(intensitySchema), asyncHandler(async (req, res) => {
+  router.post('/intensity', ...operator, illuminationAllowed(config), validate(intensitySchema), asyncHandler(async (req, res) => {
     const { percent } = req.body as z.infer<typeof intensitySchema>;
     await gpio.setIntensity(percent);
     audit.log({ actorId: req.user!.id, action: 'gpio.intensity_changed', entityType: 'gpio', details: { percent } });

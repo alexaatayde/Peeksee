@@ -8,6 +8,8 @@ interface MetaState {
   /** Dev camera sources (webcam / test image) are allowed only while the unit camera is mocked.
    *  cameraOnly: HARDWARE_MODE=pi-camera-only — real camera, no illumination, never clinical. */
   camera: { browserSources: boolean; captureShots: number; cameraOnly?: boolean } | null;
+  /** Where the backend really runs (/api/meta host.raspberryPi); null = not reported (older backend) or unknown. */
+  raspberryPiHost: boolean | null;
   /** System Settings → screening workflow target (seconds). */
   screening: { timerSeconds: number } | null;
   /** System Settings → online patient sign-up on/off (null = unknown). */
@@ -23,6 +25,7 @@ interface MetaState {
 export const useMeta = create<MetaState>((set) => ({
   modes: null,
   camera: null,
+  raspberryPiHost: null,
   screening: null,
   patientSignup: null,
   consentRequired: null,
@@ -33,6 +36,7 @@ export const useMeta = create<MetaState>((set) => ({
       const res = await get<{
         modes: MetaState['modes'];
         camera?: MetaState['camera'];
+        host?: { raspberryPi?: boolean };
         screening?: MetaState['screening'];
         patientSignup?: boolean;
         consent?: { required: boolean };
@@ -41,6 +45,7 @@ export const useMeta = create<MetaState>((set) => ({
       set({
         modes: res.modes,
         camera: res.camera ?? null,
+        raspberryPiHost: typeof res.host?.raspberryPi === 'boolean' ? res.host.raspberryPi : null,
         screening: res.screening ?? null,
         patientSignup: res.patientSignup ?? null,
         consentRequired: res.consent?.required ?? null,
@@ -48,7 +53,7 @@ export const useMeta = create<MetaState>((set) => ({
         loaded: true,
       });
     } catch {
-      set({ loaded: true, modes: null, camera: null, screening: null, patientSignup: null, consentRequired: null, clinicTimeZone: null });
+      set({ loaded: true, modes: null, camera: null, raspberryPiHost: null, screening: null, patientSignup: null, consentRequired: null, clinicTimeZone: null });
     }
   },
 }));
