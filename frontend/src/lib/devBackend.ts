@@ -31,11 +31,20 @@ interface DevBackendState {
   connection: UnitConnection;
   /** How often a remote unit is asked whether it is there (ms). */
   pollMs: number;
+  /** Remote unit only: its /api/meta was read successfully since it last
+   *  (re)connected. Until then the modes in the meta store may be stale and
+   *  nothing hardware-related (illumination) may rely on them. */
+  metaSynced: boolean;
 }
 
 export const UNIT_POLL_MS = 4000;
 
-export const useDevBackend = create<DevBackendState>(() => ({ backend: BUILT_IN, connection: 'checking', pollMs: UNIT_POLL_MS }));
+export const useDevBackend = create<DevBackendState>(() => ({
+  backend: BUILT_IN,
+  connection: 'checking',
+  pollMs: UNIT_POLL_MS,
+  metaSynced: false,
+}));
 
 /** The proxy (502 BACKEND_UNREACHABLE), a dead dev server or a timeout: the unit is not answering. */
 export function isUnitUnreachable(err: unknown): boolean {
@@ -71,9 +80,20 @@ export function useRemoteUnitConnection(): UnitConnection | null {
       }
       if (cancelled) return;
       const before = useDevBackend.getState().connection;
-      useDevBackend.setState({ connection: next });
+      // Down: whatever we knew about its modes is stale from now on.
+      useDevBackend.setState(next === 'connected' ? { connection: next } : { connection: next, metaSynced: false });
       // Back (or first contact): read the unit's real modes again, never keep guessing.
-      if (next === 'connected' && before !== 'connected') void useMeta.getState().fetchMeta();
+      if (next === 'connected' && before !== 'connected') {
+        useDevBackend.setState({ metaSynced: false });
+        void useMeta
+          .getState()
+          .fetchMeta()
+          .then(() => {
+            if (!cancelled && useDevBackend.getState().connection === 'connected') {
+              useDevBackend.setState({ metaSynced: useMeta.getState().modes !== null });
+            }
+          });
+      }
       timer = setTimeout(() => void probe(), intervalMs);
     };
     void probe();
@@ -134,4 +154,24 @@ export function backendModeSummary(input: {
     tone: 'warn',
     text: `Backend: local development (this computer) · ${host} · ${mode}${hardware === 'mock' ? ' · simulated camera, not the Raspberry Pi' : ''}${notPi}`,
   };
+}
+
+/**
+ * Fail-safe illumination gate: LED/GPIO commands may be sent and the LED
+ * controls shown ONLY when the backend's hardware mode is known, LED-capable
+ * (`raspberrypi`, or `mock` = simulated GPIO for local development) and not
+ * camera-only — and, for a remote unit, it is connected and its modes were
+ * re-read since it (re)connected. Unknown, unavailable or stale = disabled.
+ */
+export function illuminationAllowed(input: {
+  hardware: string | null;
+  cameraOnly: boolean;
+  remote: boolean;
+  connection: UnitConnection | null;
+  metaSynced: boolean;
+}): boolean {
+  if (input.cameraOnly) return false;
+  if (input.hardware !== 'raspberrypi' && input.hardware !== 'mock') return false;
+  if (input.remote && !(input.connection === 'connected' && input.metaSynced)) return false;
+  return true;
 }

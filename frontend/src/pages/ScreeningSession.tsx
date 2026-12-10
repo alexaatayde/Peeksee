@@ -25,7 +25,15 @@ import {
 } from '../lib/screeningEyes';
 import { useAuth } from '../stores/auth';
 import { useMeta } from '../stores/meta';
-import { backendModeSummary, isUnitUnreachable, targetHost, useDevBackend, useRemoteUnitConnection, type BackendModeSummary } from '../lib/devBackend';
+import {
+  backendModeSummary,
+  illuminationAllowed,
+  isUnitUnreachable,
+  targetHost,
+  useDevBackend,
+  useRemoteUnitConnection,
+  type BackendModeSummary,
+} from '../lib/devBackend';
 import { CameraPreview } from '../components/CameraPreview';
 import { PupilGuidanceStatus, PupilOverlay, usePupilGuidance } from '../components/PupilGuidance';
 import { currentResultFor } from '../lib/aiResults';
@@ -198,8 +206,19 @@ export function ScreeningSession() {
   const backendSummary = backendModeSummary({ backend: devBackend, connection: unitConnection, hardware: hardwareMode, raspberryPiHost });
   /** /api/meta was attempted but failed (backend or remote unit unreachable at app start). */
   const metaMissing = useMeta((s) => s.loaded && s.modes === null);
-  const cameraOnlyRef = useRef(cameraOnly);
-  cameraOnlyRef.current = cameraOnly;
+  /* Illumination (LED/GPIO) is fail-safe: allowed only for a known,
+     LED-capable, non-camera-only backend that is connected with fresh modes.
+     Unknown / camera-only / disconnected / reconnecting = no GPIO command. */
+  const metaSynced = useDevBackend((s) => s.metaSynced);
+  const ledsAllowed = illuminationAllowed({
+    hardware: hardwareMode,
+    cameraOnly,
+    remote: devBackend?.remote ?? false,
+    connection: unitConnection,
+    metaSynced,
+  });
+  const ledsAllowedRef = useRef(ledsAllowed);
+  ledsAllowedRef.current = ledsAllowed;
   const [cameraRetry, setCameraRetry] = useState(0);
   /* The unit's hardware mode decides every camera/LED label: if it could not be
      read when the app started (unit offline), read it again on open and on
@@ -232,7 +251,7 @@ export function ScreeningSession() {
   useEffect(() => {
     if (!operator) return;
     return () => {
-      if (cameraOnlyRef.current) return;
+      if (!ledsAllowedRef.current) return; // camera-only / unknown / disconnected: never a GPIO command
       void post('/api/gpio/mode', { mode: 'off' }).catch(() => undefined);
     };
   }, [operator]);
@@ -395,7 +414,8 @@ export function ScreeningSession() {
   }, [detail?.screening.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function setMode(mode: 'off' | 'ir' | 'white') {
-    if (cameraOnly) return; // camera-only development mode: GPIO/LEDs are never used
+    // Camera-only, unknown, stale or disconnected hardware: GPIO/LEDs are never used.
+    if (!ledsAllowedRef.current) return;
     setBusy('gpio');
     setActionError(null);
     try {
@@ -910,7 +930,21 @@ export function ScreeningSession() {
                 </p>
               </Panel>
             )}
-            {operator && !cameraOnly && (
+            {operator && !cameraOnly && !ledsAllowed && (
+              <Panel labelledBy="st-led">
+                <PanelHeader id="st-led" icon={<IcBulb />} orange title="Illumination (LED)">
+                  <span role="status" className="bd b-off">
+                    Disabled
+                  </span>
+                </PanelHeader>
+                <p className="t2" style={{ margin: 0 }} data-testid="illumination-disabled">
+                  {unitDown
+                    ? 'The unit is disconnected: no LED commands are sent. Illumination stays off until the unit is back and its hardware mode is confirmed.'
+                    : 'Waiting to confirm this unit\u2019s hardware mode: no LED commands are sent until it is known to have illumination.'}
+                </p>
+              </Panel>
+            )}
+            {operator && ledsAllowed && (
               <Panel labelledBy="st-led">
                 <PanelHeader id="st-led" icon={<IcBulb />} orange title="Illumination (LED)">
                   <span

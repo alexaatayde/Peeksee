@@ -92,6 +92,13 @@ never offered while the dev server targets a remote unit.
 ## Safety
 
 - Camera-only captures are never releasable (enforced on the backend for every `NODE_ENV`).
+- **No illumination commands in camera-only mode.** The backend refuses `POST /api/gpio/mode`,
+  `POST /api/gpio/intensity`, `PUT /api/system/device/leds` and `POST /api/system/device/leds/flash`
+  with **409 `ILLUMINATION_DISABLED`** when `HARDWARE_MODE=pi-camera-only`, before any GPIO driver call.
+  The Screening Session sends LED commands and shows LED controls only when the hardware mode is
+  known and LED-capable (`raspberrypi`, or `mock` for simulation). With a remote unit, the unit
+  must also be connected, and its modes must have been read again since the last reconnect.
+  Unknown, stale or disconnected means disabled. A previous LED state is never restored automatically.
 - Don't set `GPIO_MODE=raspberrypi` / `HARDWARE_MODE=raspberrypi` until the LED driver, GPIO
   mapping, current limits, fail-safe off and ocular exposure have been validated (gap G-C4).
 - First capture tests: a non-human target only.

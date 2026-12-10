@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { ScreeningSession } from '../pages/ScreeningSession';
 import { ApiError } from '../lib/api';
-import { backendModeSummary, isUnitUnreachable, useDevBackend, UNIT_POLL_MS } from '../lib/devBackend';
+import { backendModeSummary, illuminationAllowed, isUnitUnreachable, useDevBackend, UNIT_POLL_MS } from '../lib/devBackend';
 import { useAuth } from '../stores/auth';
 import { useMeta } from '../stores/meta';
 import { fakePreviewStream, type FakePreviewStream } from './fakeCameraStream';
@@ -85,10 +85,13 @@ function fakeBackend(meta: unknown, opts: { firstFrameDelayMs?: number; screenin
         }, delay);
         return Promise.resolve(s.response);
       }
-      if (url === '/api/meta') return json(meta);
+      if (url === '/api/meta') return meta === null ? json({ error: { code: 'ERROR', message: 'unavailable' } }, 503) : json(meta);
       if (url === '/api/camera/status') return json({ status: 'ready', mode: 'pi-camera-only' });
       if (url.endsWith('/api/screenings/1') && method === 'GET') {
         return opts.screeningStatus ? json({ error: { code: 'NOT_FOUND', message: 'Screening not found' } }, opts.screeningStatus) : json(detail);
+      }
+      if (url.endsWith('/api/screenings/1/capture') && method === 'POST') {
+        return json({ shots: 3, group: 'g', steps: [], captureMs: 900, illumination: 'none', clinical: false, captureSource: 'pi-camera-only' }, 201);
       }
       if (url.endsWith('/api/gpio/status')) return json({ provider: 'mock', mode: 'off', intensity: 100, levels: { ir: 100, white: 100 }, available: true });
       if (url.endsWith('/api/health')) return json({ inference: { ok: true } });
@@ -117,7 +120,7 @@ beforeEach(() => {
   });
 });
 afterEach(() => {
-  useDevBackend.setState({ backend: null, connection: 'checking', pollMs: UNIT_POLL_MS });
+  useDevBackend.setState({ backend: null, connection: 'checking', pollMs: UNIT_POLL_MS, metaSynced: false });
   useMeta.setState({ loaded: false, modes: null, camera: null, raspberryPiHost: null });
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -345,5 +348,132 @@ describe('Screening Session: connected / disconnected / local mock development',
     // Only the existing one-off meta re-read on open; no periodic Pi probing.
     expect(be.calls.filter((c) => c.url === '/api/meta').length).toBeLessThanOrEqual(1);
     expect(screen.queryByText('Waiting for the Raspberry Pi…')).toBeNull();
+  });
+
+});
+
+/* ------------------------------------------- illumination fail-safe --- */
+
+const gpioCommands = (calls: { method: string; url: string }[]) =>
+  calls.filter((c) => c.method !== 'GET' && (c.url.startsWith('/api/gpio') || c.url.includes('/device/leds')));
+
+describe('illuminationAllowed (fail-safe gate)', () => {
+  const base = { cameraOnly: false, remote: false, connection: null, metaSynced: false } as const;
+  it('only a known, LED-capable, non-camera-only backend; remote also connected with fresh modes', () => {
+    expect(illuminationAllowed({ ...base, hardware: 'raspberrypi' })).toBe(true);
+    expect(illuminationAllowed({ ...base, hardware: 'mock' })).toBe(true);
+    expect(illuminationAllowed({ ...base, hardware: null })).toBe(false); // unknown
+    expect(illuminationAllowed({ ...base, hardware: 'pi-camera-only' })).toBe(false);
+    expect(illuminationAllowed({ ...base, hardware: 'raspberrypi', cameraOnly: true })).toBe(false);
+    expect(illuminationAllowed({ ...base, hardware: 'future-mode' })).toBe(false);
+    const remote = { ...base, remote: true, hardware: 'raspberrypi' };
+    expect(illuminationAllowed({ ...remote, connection: 'checking', metaSynced: false })).toBe(false); // initializing
+    expect(illuminationAllowed({ ...remote, connection: 'disconnected', metaSynced: false })).toBe(false);
+    expect(illuminationAllowed({ ...remote, connection: 'connected', metaSynced: false })).toBe(false); // reconnecting, stale
+    expect(illuminationAllowed({ ...remote, connection: 'connected', metaSynced: true })).toBe(true);
+  });
+});
+
+describe('Screening Session never sends illumination commands unless LED-capable is confirmed', () => {
+  it('unknown hardware mode (meta unavailable): LED panel disabled, zero GPIO commands through the whole flow and on leaving', async () => {
+    // Production-like (served by the unit), /api/meta unavailable: hardware mode unknown.
+    useMeta.setState({ loaded: true, modes: null, camera: null, raspberryPiHost: null });
+    const be = fakeBackend(null);
+    const view = renderWizard();
+    fireEvent.click(await screen.findByRole('button', { name: /Continue to alignment/ }));
+    expect(await screen.findByTestId('illumination-disabled')).toHaveTextContent(/no LED commands are sent/);
+    expect(screen.queryByRole('button', { name: /IR Alignment/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Alignment confirmed/ }));
+    view.unmount();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(gpioCommands(be.calls)).toEqual([]);
+  });
+
+  it('camera-only Pi: preview, capture and leaving the wizard send zero GPIO commands', async () => {
+    useDevBackend.setState({ backend: { remote: true, target: 'http://raspberry5.local:3000' }, connection: 'checking', pollMs: 30, metaSynced: false });
+    useMeta.setState({ loaded: true, modes: null, camera: null, raspberryPiHost: null });
+    const be = fakeBackend(PI_META);
+    const view = renderWizard();
+    expect(await screen.findByTestId('camera-only-banner')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Continue to alignment/ }));
+    expect(await screen.findByAltText('Live fundus camera preview')).toBeTruthy();
+    expect(screen.getByText('Not used')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Alignment confirmed/ }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /Capture \(triple shot\)/ })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: /Capture \(triple shot\)/ }));
+    await waitFor(() => expect(be.calls.some((c) => c.method === 'POST' && c.url === '/api/screenings/1/capture')).toBe(true));
+    view.unmount();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(gpioCommands(be.calls)).toEqual([]);
+  });
+
+  it('camera-only Pi disconnects and reconnects: zero GPIO commands, preview comes back without LEDs', async () => {
+    useDevBackend.setState({ backend: { remote: true, target: 'http://raspberry5.local:3000' }, connection: 'checking', pollMs: 30, metaSynced: false });
+    useMeta.setState({ loaded: true, modes: null, camera: null, raspberryPiHost: null });
+    const be = fakeBackend(PI_META);
+    const view = renderWizard();
+    fireEvent.click(await screen.findByRole('button', { name: /Continue to alignment/ }));
+    expect(await screen.findByAltText('Live fundus camera preview')).toBeTruthy();
+    be.state.up = false;
+    expect(await screen.findByTestId('unit-disconnected')).toBeTruthy();
+    be.state.up = true;
+    await waitFor(() => expect(screen.queryByTestId('unit-disconnected')).toBeNull());
+    expect(await screen.findByAltText('Live fundus camera preview')).toBeTruthy();
+    view.unmount();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(gpioCommands(be.calls)).toEqual([]);
+  }, 8000);
+
+  it('LED-capable remote unit: disabled while disconnected and until its modes are re-read; never restores a previous LED state', async () => {
+    const LED_META = { ...LOCAL_MOCK_META, host: { raspberryPi: true } }; // simulated GPIO on the unit
+    useDevBackend.setState({ backend: { remote: true, target: 'http://raspberry5.local:3000' }, connection: 'checking', pollMs: 30, metaSynced: false });
+    useMeta.setState({ loaded: true, modes: null, camera: null, raspberryPiHost: null });
+    const be = fakeBackend(LED_META);
+    renderWizard();
+    await waitFor(() => expect(useDevBackend.getState().metaSynced).toBe(true));
+    // Confirmed LED-capable: the operator's own action switches IR on (one command).
+    fireEvent.click(await screen.findByRole('button', { name: /Continue to alignment/ }));
+    expect(await screen.findByRole('button', { name: /IR Alignment/ })).toBeTruthy();
+    await waitFor(() => expect(gpioCommands(be.calls)).toHaveLength(1));
+
+    be.state.up = false;
+    expect(await screen.findByTestId('unit-disconnected')).toBeTruthy();
+    expect(screen.getByTestId('illumination-disabled')).toHaveTextContent(/disconnected: no LED commands are sent/);
+    expect(screen.queryByRole('button', { name: /IR Alignment/ })).toBeNull();
+
+    be.state.up = true;
+    await waitFor(() => expect(screen.queryByTestId('unit-disconnected')).toBeNull());
+    expect(await screen.findByRole('button', { name: /IR Alignment/ })).toBeTruthy(); // back only after re-reading modes
+    await new Promise((r) => setTimeout(r, 100));
+    // Disconnect + reconnect added nothing: no "off", no automatic restore of IR.
+    expect(gpioCommands(be.calls)).toHaveLength(1);
+  }, 8000);
+
+  it('stale modes after reconnect (unit restarted as camera-only): no GPIO command in the window before re-sync', async () => {
+    useDevBackend.setState({ backend: { remote: true, target: 'http://raspberry5.local:3000' }, connection: 'checking', pollMs: 30, metaSynced: false });
+    // The store still says LED-capable mock (from before); the unit now answers camera-only.
+    useMeta.setState({
+      loaded: true,
+      modes: LOCAL_MOCK_META.modes as never,
+      camera: LOCAL_MOCK_META.camera,
+      raspberryPiHost: true,
+    });
+    const be = fakeBackend(PI_META);
+    const view = renderWizard();
+    // Click as early as possible, before the unit's modes were re-read.
+    fireEvent.click(await screen.findByRole('button', { name: /Continue to alignment/ }));
+    expect(await screen.findByTestId('camera-only-banner')).toBeTruthy();
+    view.unmount();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(gpioCommands(be.calls)).toEqual([]);
+  });
+
+  it('explicit local mock development keeps its simulated LED sequence (LED-capable, confirmed)', async () => {
+    useDevBackend.setState({ backend: { remote: false, target: 'http://localhost:3000' }, connection: 'checking', pollMs: 30, metaSynced: false });
+    useMeta.setState({ loaded: true, modes: LOCAL_MOCK_META.modes as never, camera: LOCAL_MOCK_META.camera, raspberryPiHost: false });
+    const be = fakeBackend(LOCAL_MOCK_META);
+    renderWizard();
+    fireEvent.click(await screen.findByRole('button', { name: /Continue to alignment/ }));
+    await waitFor(() => expect(gpioCommands(be.calls)).toEqual([{ method: 'POST', url: '/api/gpio/mode' }]));
   });
 });
