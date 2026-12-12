@@ -398,6 +398,12 @@ describe('Screening Session never sends illumination commands unless LED-capable
     fireEvent.click(screen.getByRole('button', { name: /Continue to alignment/ }));
     expect(await screen.findByAltText('Live fundus camera preview')).toBeTruthy();
     expect(screen.getByText('Not used')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'IR Alignment' })).not.toBeInTheDocument();
+    const preview = screen.getByRole('slider', { name: 'IR LED Brightness' });
+    const callsBeforeAdjustment = be.calls.length;
+    fireEvent.change(preview, { target: { value: '50' } });
+    expect(preview).toHaveAttribute('aria-valuetext', '50% preview');
+    expect(be.calls).toHaveLength(callsBeforeAdjustment);
     fireEvent.click(screen.getByRole('button', { name: /Alignment confirmed/ }));
     await waitFor(() => expect(screen.getByRole('button', { name: /Capture \(triple shot\)/ })).toBeEnabled());
     fireEvent.click(screen.getByRole('button', { name: /Capture \(triple shot\)/ }));
@@ -468,12 +474,40 @@ describe('Screening Session never sends illumination commands unless LED-capable
     expect(gpioCommands(be.calls)).toEqual([]);
   });
 
-  it('explicit local mock development keeps its simulated LED sequence (LED-capable, confirmed)', async () => {
+  it('updates independent preview values without requests and preserves the existing mock LED controls', async () => {
     useDevBackend.setState({ backend: { remote: false, target: 'http://localhost:3000' }, connection: 'checking', pollMs: 30, metaSynced: false });
     useMeta.setState({ loaded: true, modes: LOCAL_MOCK_META.modes as never, camera: LOCAL_MOCK_META.camera, raspberryPiHost: false });
     const be = fakeBackend(LOCAL_MOCK_META);
     renderWizard();
     fireEvent.click(await screen.findByRole('button', { name: /Continue to alignment/ }));
     await waitFor(() => expect(gpioCommands(be.calls)).toEqual([{ method: 'POST', url: '/api/gpio/mode' }]));
+    expect(screen.getByText('UI Preview — Hardware integration pending')).toBeInTheDocument();
+    const ir = screen.getByRole('slider', { name: 'IR LED Brightness' });
+    const white = screen.getByRole('slider', { name: 'White Superflux LED Brightness' });
+    expect(ir).toHaveValue('0');
+    expect(white).toHaveValue('0');
+
+    const callsBeforeAdjustments = be.calls.length;
+    fireEvent.change(ir, { target: { value: '37' } });
+    expect(ir).toHaveValue('37');
+    expect(white).toHaveValue('0');
+    expect(screen.getByText('37%')).toBeVisible();
+
+    fireEvent.change(white, { target: { value: '100' } });
+    expect(ir).toHaveValue('37');
+    expect(white).toHaveValue('100');
+    expect(screen.getByText('100%')).toBeVisible();
+    await Promise.resolve();
+    expect(be.calls).toHaveLength(callsBeforeAdjustments);
+
+    const off = screen.getByRole('button', { name: 'Off' });
+    expect(off).toHaveAttribute('aria-pressed', 'true');
+    for (const label of ['IR Alignment', 'White Capture', 'Off']) {
+      await waitFor(() => expect(screen.getByRole('button', { name: label })).toBeEnabled());
+      fireEvent.click(screen.getByRole('button', { name: label }));
+    }
+    expect(gpioCommands(be.calls)).toEqual(Array.from({ length: 4 }, () => ({ method: 'POST', url: '/api/gpio/mode' })));
+    expect(ir).toHaveValue('37');
+    expect(white).toHaveValue('100');
   });
 });

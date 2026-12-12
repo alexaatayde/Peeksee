@@ -62,6 +62,42 @@ const LED_MODES = [
   { key: 'white', label: 'White Capture', icon: 'light_mode' },
 ] as const;
 
+function IlluminationBrightnessPreview() {
+  const [ir, setIr] = useState(0);
+  const [white, setWhite] = useState(0);
+  const sliders = [
+    { id: 'st-ir-brightness', label: 'IR LED Brightness', value: ir, setValue: setIr },
+    { id: 'st-white-brightness', label: 'White Superflux LED Brightness', value: white, setValue: setWhite },
+  ];
+
+  return (
+    <div className="stack tight mt-3">
+      <Note tone="blue">
+        <strong>UI Preview — Hardware integration pending</strong>
+        <br />
+        Preview percentages show slider positions only. Adjusting them has no effect on light output.
+      </Note>
+      {sliders.map(({ id, label, value, setValue }) => (
+        <div className="fld" key={id}>
+          <label htmlFor={id} className="flex items-center justify-between gap-2">
+            {label}
+            <span className="tabular-nums" aria-hidden="true">{value}%</span>
+          </label>
+          <input
+            id={id}
+            type="range"
+            min={0}
+            max={100}
+            value={value}
+            aria-valuetext={`${value}% preview`}
+            onChange={(event) => setValue(event.currentTarget.valueAsNumber)}
+          />
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function fmtMs(ms: number): string {
   const s = Math.floor(ms / 1000);
   return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
@@ -917,66 +953,61 @@ export function ScreeningSession() {
           </Panel>
 
           <div className="stack">
-            {operator && cameraOnly && (
-              <Panel labelledBy="st-led">
-                <PanelHeader id="st-led" icon={<IcBulb />} orange title="Illumination (LED)">
-                  <span role="status" className="bd b-off">
-                    Not used
-                  </span>
-                </PanelHeader>
-                <p className="t2" style={{ margin: 0 }}>
-                  Camera-only development mode: no IR or white LEDs are installed and GPIO is never switched. Images are
-                  captured under room light only.
-                </p>
-              </Panel>
-            )}
-            {operator && !cameraOnly && !ledsAllowed && (
-              <Panel labelledBy="st-led">
-                <PanelHeader id="st-led" icon={<IcBulb />} orange title="Illumination (LED)">
-                  <span role="status" className="bd b-off">
-                    Disabled
-                  </span>
-                </PanelHeader>
-                <p className="t2" style={{ margin: 0 }} data-testid="illumination-disabled">
-                  {unitDown
-                    ? 'The unit is disconnected: no LED commands are sent. Illumination stays off until the unit is back and its hardware mode is confirmed.'
-                    : 'Waiting to confirm this unit\u2019s hardware mode: no LED commands are sent until it is known to have illumination.'}
-                </p>
-              </Panel>
-            )}
-            {operator && ledsAllowed && (
+            {operator && (
               <Panel labelledBy="st-led">
                 <PanelHeader id="st-led" icon={<IcBulb />} orange title="Illumination (LED)">
                   <span
                     role="status"
-                    className={`bd ${gpio?.available ? (gpio.provider === 'mock' ? 'b-warn' : 'b-ok') : 'b-off'}`}
+                    className={`bd ${ledsAllowed && gpio?.available ? (gpio.provider === 'mock' ? 'b-warn' : 'b-ok') : 'b-off'}`}
                   >
-                    {gpio?.available ? (gpio.provider === 'mock' ? 'Simulated · mock GPIO' : `Active · ${gpio.provider}`) : 'Unavailable'}
+                    {cameraOnly
+                      ? 'Not used'
+                      : !ledsAllowed
+                        ? 'Disabled'
+                        : gpio?.available
+                          ? (gpio.provider === 'mock' ? 'Simulated · mock GPIO' : `Active · ${gpio.provider}`)
+                          : 'Unavailable'}
                   </span>
                 </PanelHeader>
-                {gpio?.available && gpio.provider === 'mock' && (
-                  <p className="t2" style={{ margin: '0 0 8px' }}>
-                    Simulated illumination: GPIO is in mock mode, so no IR or white LEDs are switched on this unit.
+                {cameraOnly ? (
+                  <p className="t2" style={{ margin: 0 }}>
+                    Camera-only development mode: no IR or white LEDs are installed and GPIO is never switched. Images are
+                    captured under room light only.
                   </p>
+                ) : !ledsAllowed ? (
+                  <p className="t2" style={{ margin: 0 }} data-testid="illumination-disabled">
+                    {unitDown
+                      ? 'The unit is disconnected: no LED commands are sent. Illumination stays off until the unit is back and its hardware mode is confirmed.'
+                      : 'Waiting to confirm this unit’s hardware mode: no LED commands are sent until it is known to have illumination.'}
+                  </p>
+                ) : (
+                  <>
+                    {gpio?.available && gpio.provider === 'mock' && (
+                      <p className="t2" style={{ margin: '0 0 8px' }}>
+                        Simulated illumination: GPIO is in mock mode, so no IR or white LEDs are switched on this unit.
+                      </p>
+                    )}
+                    <div className="grid grid-cols-3 gap-2">
+                      {LED_MODES.map((m) => (
+                        <button
+                          key={m.key}
+                          type="button"
+                          aria-pressed={gpio?.mode === m.key}
+                          disabled={!gpio?.available || busy !== null}
+                          onClick={() => void setMode(m.key)}
+                          className={gpio?.mode === m.key ? 'choice on' : 'choice'}
+                          style={{ minHeight: 76, fontSize: 13 }}
+                        >
+                          <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
+                            {m.icon}
+                          </span>
+                          {m.label}
+                        </button>
+                      ))}
+                    </div>
+                  </>
                 )}
-                <div className="grid grid-cols-3 gap-2">
-                  {LED_MODES.map((m) => (
-                    <button
-                      key={m.key}
-                      type="button"
-                      aria-pressed={gpio?.mode === m.key}
-                      disabled={!gpio?.available || busy !== null}
-                      onClick={() => void setMode(m.key)}
-                      className={gpio?.mode === m.key ? 'choice on' : 'choice'}
-                      style={{ minHeight: 76, fontSize: 13 }}
-                    >
-                      <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
-                        {m.icon}
-                      </span>
-                      {m.label}
-                    </button>
-                  ))}
-                </div>
+                <IlluminationBrightnessPreview />
               </Panel>
             )}
 
