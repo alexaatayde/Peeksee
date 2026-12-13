@@ -16,6 +16,7 @@ const STATUS_LABEL: Record<AppointmentStatus, string> = {
   completed: 'Completed',
   declined: 'Declined',
   cancelled: 'Cancelled',
+  no_show: 'No-Show',
 };
 
 const pad = (n: number) => String(n).padStart(2, '0');

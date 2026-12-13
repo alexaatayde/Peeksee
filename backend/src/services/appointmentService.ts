@@ -3,7 +3,7 @@ import { ApiError, Errors } from '../lib/ApiError.js';
 import type { AuditService } from './auditService.js';
 import { clinicParts, clinicWallTimeToUtc, isCalendarDate, type UtcRange } from '../lib/clinicTime.js';
 
-export type AppointmentStatus = 'pending' | 'confirmed' | 'completed' | 'declined' | 'cancelled';
+export type AppointmentStatus = 'pending' | 'confirmed' | 'completed' | 'declined' | 'cancelled' | 'no_show';
 export type SlotPeriod = 'morning' | 'afternoon';
 
 /** Bookable times per day (HANDOFF §4.5), as CLINIC wall-clock times (config
@@ -21,14 +21,21 @@ const SLOT_MS = 60 * 60 * 1000;
 /** Statuses that hold a slot. */
 const ACTIVE = ['pending', 'confirmed'];
 
-/** Staff status changes. Completed, declined and cancelled are final. */
+/** Staff status changes. Completed, declined, cancelled and no-show are final. */
 const TRANSITIONS: Record<AppointmentStatus, AppointmentStatus[]> = {
   pending: ['confirmed', 'declined', 'cancelled'],
-  confirmed: ['completed', 'cancelled'],
+  confirmed: ['completed', 'cancelled', 'no_show'],
   completed: [],
   declined: [],
   cancelled: [],
+  no_show: [],
 };
+
+/** When a visit's slot ends: its stored end, or (rows from before ends_at was
+ *  always written) the start plus the one fixed slot length every slot has. */
+export function appointmentEnd(appt: { scheduled_at: string; ends_at: string | null }): Date {
+  return appt.ends_at ? new Date(appt.ends_at) : new Date(new Date(appt.scheduled_at).getTime() + SLOT_MS);
+}
 
 export interface AppointmentRecord {
   id: number;
@@ -238,6 +245,30 @@ function assertCompletable(db: Database.Database, appt: AppointmentRecord): void
   }
   if (screening.status !== 'pending_review' && screening.status !== 'released') {
     throw new ApiError(409, 'SCREENING_NOT_FINISHED', 'Finish this appointment’s screening before marking it completed.');
+  }
+}
+
+/**
+ * No-Show (P7): the patient did not come to a Confirmed visit. Only once its
+ * slot has ended (stored UTC instants, so the clinic timezone is already
+ * applied), and only if no screening was started for it: a live or finished
+ * screening means the patient did come. Cancelled screenings don't count.
+ */
+function assertNoShowable(db: Database.Database, appt: AppointmentRecord, now = new Date()): void {
+  if (appointmentEnd(appt) > now) {
+    throw new ApiError(
+      409,
+      'APPOINTMENT_NOT_ENDED',
+      'This appointment has not ended yet. Mark it No-Show only after its time has passed.',
+      { endsAt: appointmentEnd(appt).toISOString() },
+    );
+  }
+  if (linkedScreening(db, appt.id)) {
+    throw new ApiError(
+      409,
+      'APPOINTMENT_HAS_SCREENING',
+      'A screening was started for this appointment, so the patient attended. It cannot be marked No-Show.',
+    );
   }
 }
 
@@ -476,7 +507,14 @@ export function updateAppointment(
   db: Database.Database,
   audit: AuditService,
   id: number,
-  changes: { status?: AppointmentStatus; scheduledAt?: string; notes?: string | null; expectedScheduledAt?: string },
+  changes: {
+    status?: AppointmentStatus;
+    scheduledAt?: string;
+    notes?: string | null;
+    expectedScheduledAt?: string;
+    /** No-Show only: why, kept in the audit entry (never sent to the patient). */
+    reason?: string;
+  },
   actorId: number,
   tz: string,
 ): { appointment: AppointmentRecord; changed: boolean; rescheduled: boolean } {
@@ -491,6 +529,7 @@ export function updateAppointment(
       }
       if (changes.status === 'confirmed') assertConfirmable(db, appt);
       if (changes.status === 'completed') assertCompletable(db, appt);
+      if (changes.status === 'no_show') assertNoShowable(db, appt);
       sets.push('status = ?', 'handled_by = ?');
       params.push(changes.status, actorId);
     }
@@ -549,6 +588,9 @@ export function updateAppointment(
         ...(updated.status !== appt.status ? { from: appt.status, to: updated.status } : {}),
         ...(rescheduled ? { previousScheduledAt: appt.scheduled_at, scheduledAt: updated.scheduled_at } : {}),
         ...(changes.notes !== undefined ? { notesChanged: true } : {}),
+        ...(updated.status === 'no_show' && appt.status !== 'no_show' && changes.reason?.trim()
+          ? { reason: changes.reason.trim() }
+          : {}),
       },
     });
     return { appointment: updated, changed: true, rescheduled };

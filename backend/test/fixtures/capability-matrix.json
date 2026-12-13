@@ -65,7 +65,6 @@
     "clinic.access",
     "appointments.viewConfirmed",
     "appointments.complete",
-    "appointments.markNoShow",
     "patients.directory",
     "patients.clinical",
     "consent.record",

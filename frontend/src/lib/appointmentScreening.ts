@@ -25,6 +25,7 @@ export const APPOINTMENT_STATUS_STYLE: Record<AppointmentRow['status'], { label:
   completed: { label: 'Completed', tone: 'b-ok' },
   declined: { label: 'Declined', tone: 'b-mute' },
   cancelled: { label: 'Cancelled', tone: 'b-off' },
+  no_show: { label: 'No-Show', tone: 'b-alert' },
 };
 
 const PATIENT_RECORD_PATH = /^\/patients\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

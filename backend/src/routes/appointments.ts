@@ -22,7 +22,7 @@ import {
 } from '../services/appointmentService.js';
 import { emitAppointmentUpdate } from '../socket/appointmentEvents.js';
 
-const STATUSES = ['pending', 'confirmed', 'completed', 'declined', 'cancelled'] as const;
+const STATUSES = ['pending', 'confirmed', 'completed', 'declined', 'cancelled', 'no_show'] as const;
 const STAFF_ROLES = ['superadmin', 'admin', 'healthworker'];
 
 /**
@@ -31,11 +31,13 @@ const STAFF_ROLES = ['superadmin', 'admin', 'healthworker'];
  *  - confirm / decline a request: appointments.review (front desk)
  *  - cancel, reschedule, staff notes: appointments.manage (front desk)
  *  - complete after the screening: appointments.complete (clinical)
+ *  - No-Show after the visit's time: appointments.markNoShow (front desk, P7)
  */
 function capabilitiesForUpdate(body: { status?: string; scheduledAt?: string; notes?: string | null }): Capability[] {
   const needed = new Set<Capability>();
   if (body.status === 'confirmed' || body.status === 'declined') needed.add('appointments.review');
   else if (body.status === 'completed') needed.add('appointments.complete');
+  else if (body.status === 'no_show') needed.add('appointments.markNoShow');
   else if (body.status !== undefined) needed.add('appointments.manage');
   if (body.scheduledAt !== undefined || body.notes !== undefined) needed.add('appointments.manage');
   return [...needed];
@@ -80,9 +82,15 @@ const updateSchema = z
     /** Reschedule only: the slot the caller last saw. A different current slot
      *  means someone else moved it first (409 APPOINTMENT_CHANGED). */
     expectedScheduledAt: z.string().datetime({ offset: true }).optional(),
+    /** No-Show only: an optional reason for the audit log. */
+    reason: z.string().trim().max(300).optional(),
   })
   .refine((v) => v.status !== undefined || v.scheduledAt !== undefined || v.notes !== undefined, {
     message: 'Nothing to update',
+  })
+  .refine((v) => v.reason === undefined || v.status === 'no_show', {
+    message: 'A reason is recorded only when marking No-Show',
+    path: ['reason'],
   });
 
 function parseId(value: string): number {
@@ -236,6 +244,7 @@ export function createAppointmentsRouter(db: Database.Database, config: AppConfi
       scheduledAt?: string;
       notes?: string | null;
       expectedScheduledAt?: string;
+      reason?: string;
     };
     const user = req.user!;
     for (const capability of capabilitiesForUpdate(body)) {

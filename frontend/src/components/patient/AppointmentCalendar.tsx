@@ -5,7 +5,7 @@ import { clinicToday, clinicWallClock, useClinicTimeZone } from '../../lib/clini
 import { BADGE_STYLES, MonthNav, Panel } from './ui';
 
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-const LEGEND_ORDER: AppointmentStatus[] = ['pending', 'confirmed', 'cancelled', 'declined', 'completed'];
+const LEGEND_ORDER: AppointmentStatus[] = ['pending', 'confirmed', 'cancelled', 'declined', 'completed', 'no_show'];
 
 /** 6px marker in the status badge's colours (fill = badge background,
  *  ring = badge text) so light badges stay visible on white. */

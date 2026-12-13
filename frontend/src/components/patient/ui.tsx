@@ -349,6 +349,8 @@ export const BADGE_STYLES: Record<BadgeVariant, { label: string; bg: string; fg:
   // Backend `declined` = "Not Available" in the patient portal.
   declined: { label: 'Not Available', bg: 'var(--pk-st-na-bg)', fg: 'var(--pk-st-na-fg)' },
   completed: { label: 'Completed', bg: 'var(--pk-st-completed-bg)', fg: 'var(--pk-st-completed-fg)' },
+  // P7: the clinic recorded that the patient did not attend a confirmed visit.
+  no_show: { label: 'No-Show', bg: 'var(--pk-st-cancelled-bg)', fg: 'var(--pk-st-cancelled-fg)' },
   referral: { label: 'Referral Needed', bg: 'var(--pk-st-referral-bg)', fg: 'var(--pk-st-referral-fg)' },
   pending_results: { label: 'Pending Results', bg: 'var(--pk-st-pending-bg)', fg: 'var(--pk-st-pending-fg)' },
   pending_id: { label: 'Pending', bg: 'var(--pk-st-pending-bg)', fg: 'var(--pk-st-pending-fg)' },

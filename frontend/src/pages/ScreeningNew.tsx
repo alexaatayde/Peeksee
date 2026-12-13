@@ -33,6 +33,7 @@ const APPOINTMENT_STATUS_LABEL: Record<AppointmentRow['status'], string> = {
   completed: 'Completed',
   declined: 'Declined',
   cancelled: 'Cancelled',
+  no_show: 'No-Show',
 };
 
 /** Session start: confirm the patient, choose the eye, create the screenings row.
@@ -299,7 +300,7 @@ export function ScreeningNew() {
                   {confirmingAppointment ? 'Confirming…' : 'Confirm appointment'}
                 </button>
               )}
-              {linkedId === null && ['completed', 'declined', 'cancelled'].includes(appointment.status) && (
+              {linkedId === null && ['completed', 'declined', 'cancelled', 'no_show'].includes(appointment.status) && (
                 <Link to={`/screenings/new?patientId=${p.id}`} state={recordReturn ? returnState : undefined} className="btn2">
                   Start a walk-in screening instead
                 </Link>

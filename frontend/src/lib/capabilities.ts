@@ -46,7 +46,7 @@ export const GRANTS: Readonly<Record<Capability, readonly Actor[]>> = {
   'appointments.book': FRONT_DESK,
   'appointments.viewConfirmed': ALL_STAFF,
   'appointments.complete': CLINICAL,
-  'appointments.markNoShow': ALL_STAFF,
+  'appointments.markNoShow': FRONT_DESK,
   'patients.register': FRONT_DESK,
   'patients.edit': FRONT_DESK,
   'patients.invite': FRONT_DESK,

@@ -86,6 +86,7 @@ describe('SQLCipher database', () => {
       '026_healthworker_subrole.sql',
       '027_email_outbox_purpose.sql',
       '028_patient_registration_source.sql',
+      '029_appointment_no_show.sql',
     ]);
     const user = db2.prepare(`SELECT email FROM users WHERE email = 'enc@test.local'`).get() as { email: string };
     expect(user.email).toBe('enc@test.local');

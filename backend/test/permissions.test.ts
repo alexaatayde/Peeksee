@@ -71,12 +71,13 @@ describe('permission table (src/lib/permissions.ts)', () => {
   it('separation of duties: no front-desk/clinical overlap beyond shared basics', () => {
     const shared = capabilitiesOf(SUBJECTS.secretary).filter((c) => can(SUBJECTS.doctor, c));
     expect(shared.sort()).toEqual(
-      ['appointments.markNoShow', 'appointments.viewConfirmed', 'clinic.access', 'consent.record', 'patients.directory'].sort(),
+      ['appointments.viewConfirmed', 'clinic.access', 'consent.record', 'patients.directory'].sort(),
     );
     for (const c of ['screening.operate', 'screening.view', 'reports.view', 'results.release', 'patients.clinical'] as const) {
       expect(can(SUBJECTS.secretary, c)).toBe(false);
     }
-    for (const c of ['patients.register', 'patients.invite', 'appointments.review', 'appointments.manage', 'appointments.book'] as const) {
+    // P7: marking No-Show is front-desk attendance management, not a Doctor's.
+    for (const c of ['patients.register', 'patients.invite', 'appointments.review', 'appointments.manage', 'appointments.book', 'appointments.markNoShow'] as const) {
       expect(can(SUBJECTS.doctor, c)).toBe(false);
     }
     expect(can(SUBJECTS.secretary, 'activity.own')).toBe(false); // D6

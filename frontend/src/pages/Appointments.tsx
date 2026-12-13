@@ -48,9 +48,9 @@ const SORT_OPTIONS: SortOption<SortKey>[] = [
 
 const STATUS_STYLE = APPOINTMENT_STATUS_STYLE;
 
-const STATUS_KEYS: StatusKey[] = ['', 'pending', 'confirmed', 'completed', 'declined', 'cancelled'];
+const STATUS_KEYS: StatusKey[] = ['', 'pending', 'confirmed', 'completed', 'declined', 'cancelled', 'no_show'];
 
-export type Action = 'confirm' | 'decline' | 'complete' | 'cancel';
+export type Action = 'confirm' | 'decline' | 'complete' | 'cancel' | 'noShow';
 
 /** `needs`: the capability the server checks for that change (P3). */
 const ACTIONS: Record<Action, { label: string; busy: string; to: AppointmentStatus; danger: boolean; needs: Capability }> = {
@@ -58,17 +58,28 @@ const ACTIONS: Record<Action, { label: string; busy: string; to: AppointmentStat
   decline: { label: 'Decline', busy: 'Declining…', to: 'declined', danger: true, needs: 'appointments.review' },
   complete: { label: 'Mark Completed', busy: 'Saving…', to: 'completed', danger: false, needs: 'appointments.complete' },
   cancel: { label: 'Cancel', busy: 'Cancelling…', to: 'cancelled', danger: true, needs: 'appointments.manage' },
+  noShow: { label: 'Mark as No-Show', busy: 'Saving…', to: 'no_show', danger: true, needs: 'appointments.markNoShow' },
 };
 
 /** The actions offered per status. The server's rules (appointmentService
  *  TRANSITIONS) decide what is allowed; final statuses offer none. */
 const ACTIONS_FOR: Record<AppointmentStatus, Action[]> = {
   pending: ['confirm', 'decline'],
-  confirmed: ['complete', 'cancel'],
+  confirmed: ['complete', 'noShow', 'cancel'],
   completed: [],
   declined: [],
   cancelled: [],
+  no_show: [],
 };
+
+/** One hour: every bookable slot's length (appointmentService SLOT_MS). */
+const SLOT_MS = 60 * 60 * 1000;
+
+/** No-Show is possible only after the visit's slot has ended (the server checks it too). */
+export function appointmentEnded(row: Pick<AppointmentRow, 'scheduledAt' | 'endsAt'>, now = Date.now()): boolean {
+  const end = row.endsAt ? Date.parse(row.endsAt) : Date.parse(row.scheduledAt) + SLOT_MS;
+  return end <= now;
+}
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -122,6 +133,7 @@ export function Appointments({ startBooking = false }: { startBooking?: boolean 
     'appointments.review': useCan('appointments.review'),
     'appointments.manage': useCan('appointments.manage'),
     'appointments.complete': useCan('appointments.complete'),
+    'appointments.markNoShow': useCan('appointments.markNoShow'),
   } as Record<Capability, boolean>;
   const canBook = useCan('appointments.book');
   const canRegister = useCan('patients.register');
@@ -149,6 +161,8 @@ export function Appointments({ startBooking = false }: { startBooking?: boolean 
   const [busy, setBusy] = useState<{ id: number; action: Action } | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<{ row: AppointmentRow; action: Action } | null>(null);
+  /** Success note for a status change that leaves no other trace on screen (No-Show). */
+  const [done, setDone] = useState<string | null>(null);
   // Staff booking (M7a): the open dialog (with what to restore).
   // Opened as Book Appointment (/appointments/book, Secretary sidebar): the dialog starts open.
   const [booking, setBooking] = useState<BookingReturn | null>(startBooking && canBook ? {} : null);
@@ -227,12 +241,14 @@ export function Appointments({ startBooking = false }: { startBooking?: boolean 
   }, [data, total, page, totalPages, update]);
 
   /** Sends the status change; the table only changes after the server accepts it. */
-  const run = async (row: AppointmentRow, action: Action): Promise<boolean> => {
+  const run = async (row: AppointmentRow, action: Action, reason?: string): Promise<boolean> => {
     setBusy({ id: row.id, action });
     setActionError(null);
+    setDone(null);
     try {
-      await patch(`/api/appointments/${row.id}`, { status: ACTIONS[action].to });
+      await patch(`/api/appointments/${row.id}`, { status: ACTIONS[action].to, ...(action === 'noShow' && reason ? { reason } : {}) });
       await load();
+      if (action === 'noShow') setDone(`${row.patientName}'s appointment was marked No-Show.`);
       return true;
     } catch (err) {
       setActionError(err instanceof ApiError ? err.message : 'Unable to update the appointment. Try again.');
@@ -460,6 +476,16 @@ export function Appointments({ startBooking = false }: { startBooking?: boolean 
             <Note role="alert">{actionError}</Note>
           </div>
         )}
+        {done && !confirming && (
+          <div style={{ marginBottom: 16 }}>
+            <Note tone="blue" role="status">
+              {done}
+            </Note>
+          </div>
+        )}
+        <span id="noshow-later" hidden>
+          No-Show can be recorded only after the appointment time has ended.
+        </span>
 
         <p className="sr-only" role="status" aria-live="polite">
           {loading ? 'Loading appointments' : `${total} ${total === 1 ? 'appointment' : 'appointments'}`}
@@ -560,7 +586,9 @@ export function Appointments({ startBooking = false }: { startBooking?: boolean 
                             key={a}
                             type="button"
                             aria-label={`${ACTIONS[a].label} appointment for ${r.patientName}`}
-                            disabled={rowBusy}
+                            disabled={rowBusy || (a === 'noShow' && !appointmentEnded(r))}
+                            title={a === 'noShow' && !appointmentEnded(r) ? 'Available after the appointment time has ended' : undefined}
+                            aria-describedby={a === 'noShow' && !appointmentEnded(r) ? 'noshow-later' : undefined}
                             onClick={() => onAction(r, a)}
                             className={ACTIONS[a].danger ? 'btn2 sm danger' : 'btn3 sm'}
                           >
@@ -652,8 +680,8 @@ export function Appointments({ startBooking = false }: { startBooking?: boolean 
             setConfirming(null);
             setActionError(null);
           }}
-          onConfirm={async () => {
-            if (await run(confirming.row, confirming.action)) setConfirming(null);
+          onConfirm={async (reason) => {
+            if (await run(confirming.row, confirming.action, reason)) setConfirming(null);
           }}
         />
       )}
@@ -661,7 +689,7 @@ export function Appointments({ startBooking = false }: { startBooking?: boolean 
   );
 }
 
-/** Asks before Decline / Cancel: names the action, the patient and the slot. */
+/** Asks before Decline / Cancel / No-Show: names the action, the patient and the slot. */
 export function ConfirmActionModal({
   row,
   action,
@@ -677,12 +705,16 @@ export function ConfirmActionModal({
   busy: boolean;
   error: string | null;
   onClose: () => void;
-  onConfirm: () => void;
+  /** `reason`: No-Show only, optional, kept in the activity log. */
+  onConfirm: (reason?: string) => void;
 }) {
-  const verb = action === 'decline' ? 'Decline' : 'Cancel';
-  const status = action === 'decline' ? 'Declined' : 'Cancelled';
+  const [reason, setReason] = useState('');
+  const noShow = action === 'noShow';
+  const verb = action === 'decline' ? 'Decline' : noShow ? 'Mark as No-Show' : 'Cancel';
+  const status = action === 'decline' ? 'Declined' : noShow ? 'No-Show' : 'Cancelled';
+  const busyLabel = action === 'decline' ? 'Declining…' : noShow ? 'Saving…' : 'Cancelling…';
   return (
-    <Modal title={`${verb} this appointment?`} icon={<IcBan />} onClose={onClose}>
+    <Modal title={noShow ? 'Mark this appointment as No-Show?' : `${verb} this appointment?`} icon={<IcBan />} onClose={onClose}>
       <dl className="kvg" style={{ margin: 0 }}>
         <div>
           <dt>Patient</dt>
@@ -699,16 +731,35 @@ export function ConfirmActionModal({
       <p style={{ margin: 0, color: '#2C4A75' }}>
         {action === 'decline'
           ? 'The booking request is turned down and the time becomes free for others.'
-          : 'The confirmed visit is called off and the time becomes free for others.'}{' '}
+          : noShow
+            ? 'Use this only when the patient did not come to this confirmed visit. No new appointment is booked.'
+            : 'The confirmed visit is called off and the time becomes free for others.'}{' '}
         The patient sees it as {status} in the patient portal. This can't be undone.
       </p>
+      {noShow && (
+        <div className="fld">
+          <label htmlFor="noshow-reason">Note for the activity log (optional)</label>
+          <input
+            id="noshow-reason"
+            className="inp"
+            maxLength={300}
+            value={reason}
+            disabled={busy}
+            placeholder="e.g. Did not arrive; phone unanswered"
+            onChange={(e) => setReason(e.target.value)}
+          />
+          <span className="t2" style={{ fontSize: 13 }}>
+            Not shown to the patient. Do not include clinical details.
+          </span>
+        </div>
+      )}
       {error && <Note role="alert">{error}</Note>}
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, justifyContent: 'flex-end' }}>
         <button className="btn2" type="button" onClick={onClose} disabled={busy}>
           Keep appointment
         </button>
-        <button className="btn-danger" type="button" onClick={onConfirm} disabled={busy}>
-          {busy ? (action === 'decline' ? 'Declining…' : 'Cancelling…') : `${verb} appointment`}
+        <button className="btn-danger" type="button" onClick={() => onConfirm(noShow ? reason.trim() || undefined : undefined)} disabled={busy}>
+          {busy ? busyLabel : noShow ? 'Mark as No-Show' : `${verb} appointment`}
         </button>
       </div>
     </Modal>

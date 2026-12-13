@@ -257,7 +257,7 @@ export function describeActivity(row: ActivitySource): ActivityText {
     case 'appointment.booked':
       return t('Booked appointment', patient);
     case 'appointment.updated':
-      return t('Updated appointment', patient);
+      return t(details.to === 'no_show' ? 'Marked appointment No-Show' : 'Updated appointment', patient);
     case 'appointment.rescheduled':
       return t('Rescheduled appointment', patient);
     case 'appointment.cancelled':

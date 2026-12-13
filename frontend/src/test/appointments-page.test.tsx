@@ -243,6 +243,7 @@ describe('Appointment actions', () => {
       row(3, 'Cy Completed', 'completed'),
       row(4, 'Di Declined', 'declined'),
       row(5, 'Ed Cancelled', 'cancelled'),
+      row(6, 'Fe NoShow', 'no_show'),
     ];
     renderPage();
     await screen.findByText('Ada Pending');
@@ -251,8 +252,10 @@ describe('Appointment actions', () => {
         .getAllByRole('button')
         .map((b) => b.textContent);
     expect(actionsOf('Ada Pending')).toEqual(['Confirm', 'Decline', 'Reschedule']);
-    expect(actionsOf('Bo Confirmed')).toEqual(['Mark Completed', 'Cancel', 'Reschedule']);
-    for (const done of ['Cy Completed', 'Di Declined', 'Ed Cancelled']) {
+    // P7: No-Show sits between them (disabled until the 2030 visit has ended).
+    expect(actionsOf('Bo Confirmed')).toEqual(['Mark Completed', 'Mark as No-Show', 'Cancel', 'Reschedule']);
+    expect(screen.getByRole('button', { name: 'Mark as No-Show appointment for Bo Confirmed' })).toBeDisabled();
+    for (const done of ['Cy Completed', 'Di Declined', 'Ed Cancelled', 'Fe NoShow']) {
       expect(within(screen.getByText(done).closest('tr')!).queryAllByRole('button')).toHaveLength(0);
     }
     expect(screen.getByRole('button', { name: 'Confirm appointment for Ada Pending' })).toBeInTheDocument();

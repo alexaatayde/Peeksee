@@ -350,7 +350,7 @@ export interface ReportListResponse {
   counts: { all: number; released: number; pending: number; open?: number; review?: number };
 }
 
-export type AppointmentStatus = 'pending' | 'confirmed' | 'completed' | 'declined' | 'cancelled';
+export type AppointmentStatus = 'pending' | 'confirmed' | 'completed' | 'declined' | 'cancelled' | 'no_show';
 
 /** Row of `GET /api/appointments` (docs/architecture.md §4). */
 export interface AppointmentRow {
