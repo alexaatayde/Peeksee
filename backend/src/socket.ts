@@ -14,10 +14,16 @@ import { sessionRoom, setSocketServer, STAFF_ROOM } from './socket/events.js';
  *  - Authenticates with the same httpOnly JWT cookie as REST.
  *  - Rooms: `user:{id}` (personal), `staff` (all operators, auto-joined) and
  *    `screening:{id}` (joined explicitly).
- *  - `screening:join` is room-authorized: operators/admin/superadmin may join
- *    any screening; patients only their own, and only once its results are
- *    released (migration 009). Unknown screenings (stale tabs)
- *    get `screening:stale` instead of a silent join.
+ *  - `screening:join` is room-authorized against the account as it is in the
+ *    database at join time: staff need `screening.view` (lib/permissions.ts:
+ *    Doctor / Specialist, Admin, SuperAdmin; never a Secretary or an
+ *    unassigned Health Worker); patients only their own, and only once its
+ *    results are released (migration 009). The capability is checked before
+ *    the lookup, so a refused socket can't probe which screenings exist.
+ *    Unknown screenings (stale tabs) get `screening:stale` instead of a
+ *    silent join.
+ *  - The `staff` room carries appointment ids and statuses only (no results
+ *    or images), for every assigned clinic role.
  *  - All server-emitted events carry unique `eventId`s (see socket/events.ts)
  *    so clients can dedupe across reconnects; on reconnect the client re-joins
  *    and re-syncs state through REST — the socket is never the source of truth.
@@ -71,6 +77,23 @@ export function attachSocket(server: HttpServer, db: Database.Database, config: 
         respond({ ok: false, reason: 'invalid' });
         return;
       }
+      // Re-read the account: a deactivated account or a changed clinic role
+      // never joins, even on a socket that has not been dropped yet.
+      const current = findUserById(db, socket.data.userId as number);
+      if (!current || current.status !== 'active') {
+        respond({ ok: false, reason: 'forbidden' });
+        return;
+      }
+      if (OPERATOR_ROLES.has(current.role)) {
+        if (!can(current, 'clinic.access')) {
+          respond({ ok: false, reason: 'role_not_assigned' });
+          return;
+        }
+        if (!can(current, 'screening.view')) {
+          respond({ ok: false, reason: 'forbidden' });
+          return;
+        }
+      }
       const screening = db
         .prepare(`SELECT id, patient_id, operator_id, status FROM screenings WHERE id = ?`)
         .get(screeningId) as { patient_id: number; operator_id: number; status: string } | undefined;
@@ -80,13 +103,9 @@ export function attachSocket(server: HttpServer, db: Database.Database, config: 
         respond({ ok: false, reason: 'not_found' });
         return;
       }
-      // Room authorization: operators may join any screening; patients only
-      // screenings linked to their own patient record.
-      if (OPERATOR_ROLES.has(socket.data.role) && !socket.data.clinic) {
-        respond({ ok: false, reason: 'role_not_assigned' });
-        return;
-      }
-      if (!OPERATOR_ROLES.has(socket.data.role)) {
+      // Room authorization: clinical staff (checked above) may join any
+      // screening; patients only screenings linked to their own record.
+      if (!OPERATOR_ROLES.has(current.role)) {
         const own = db
           .prepare(`SELECT 1 FROM patients WHERE id = ? AND user_id = ?`)
           .get(screening.patient_id, socket.data.userId);

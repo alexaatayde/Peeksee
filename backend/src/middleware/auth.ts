@@ -108,5 +108,25 @@ export function createAuthMiddleware(db: Database.Database, config: Pick<AppConf
     };
   }
 
-  return { attachUser, requireAuth, requireRole, requireCapability, requirePortal };
+  /**
+   * Routes shared by staff and the patient portal (one screening, its
+   * reports, a patient's screening history): a patient passes through to the
+   * handler's own-record checks (assertPatientMaySeeResults /
+   * assertCanViewPatient); everyone else needs `capability`. Runs before any
+   * lookup, so a refused caller gets the same 403 for a real id and an
+   * unknown one (no existence oracle).
+   */
+  function requireCapabilityOrPatient(capability: Capability) {
+    const staff = requireCapability(capability);
+    return (req: Request, res: Response, next: NextFunction): void => {
+      if (!req.user) throw Errors.unauthorized();
+      if (req.user.role === 'patient' && req.portal === 'patient') {
+        next();
+        return;
+      }
+      staff(req, res, next);
+    };
+  }
+
+  return { attachUser, requireAuth, requireRole, requireCapability, requireCapabilityOrPatient, requirePortal };
 }

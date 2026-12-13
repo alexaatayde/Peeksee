@@ -7,7 +7,7 @@ import { createTestContext, insertActiveUser, loginCookie, loginPath, type TestC
 
 /** Phase 1 of the Secretary / Doctor split: subroles, fail-closed unassigned
  *  Health Workers, SuperAdmin assignment, audit evidence, session revocation.
- *  (Route-by-route Secretary vs Doctor separation is Phase 2/3.) */
+ *  Clinical data separation (P2) is in clinical-access.test.ts. */
 
 const NOTE = 'Authorized by Dr. Example, RHU head; eye-screening training batch 2026-11 (synthetic).';
 
@@ -112,7 +112,7 @@ describe('Health Worker clinic roles (P1)', () => {
   });
 
   describe('assigned Health Workers', () => {
-    it('Secretary and Doctor both see their subrole on /me and keep clinic access (split is P2/P3)', async () => {
+    it('Secretary and Doctor both see their subrole on /me and reach the patient directory', async () => {
       await insertActiveUser(ctx.db, 'healthworker', 'sec@test.local', 'password-123', { subrole: 'secretary', professionalTitle: 'administrative_staff' });
       await insertActiveUser(ctx.db, 'healthworker', 'doc@test.local', 'password-123', { subrole: 'doctor', professionalTitle: 'nurse' });
       const sec = await agent('sec@test.local');

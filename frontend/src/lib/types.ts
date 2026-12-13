@@ -231,17 +231,22 @@ export interface GpioStatus {
   details?: string;
 }
 
+/** Screening fields are sent only to accounts with dashboard.clinical
+ *  (`clinical: true`); a Secretary gets the patient numbers only. */
 export interface DashboardStats {
+  clinical?: boolean;
   totalPatients: number;
-  activeSessions: number;
-  screeningsToday: number;
-  completedToday: number;
+  activeSessions?: number;
+  screeningsToday?: number;
+  completedToday?: number;
   ageDistribution: { label: string; male: number; female: number }[];
   monthly: Record<string, { male: number; female: number }>;
-  trends: Record<'patients' | 'sessions' | 'completed', { current: number; previous: number }>;
-  recentScreenings: DashboardScreening[];
+  trends: { patients: { current: number; previous: number } } & Partial<
+    Record<'sessions' | 'completed', { current: number; previous: number }>
+  >;
+  recentScreenings?: DashboardScreening[];
   /** Screening counts keyed by clinic calendar date (YYYY-MM-DD, CLINIC_TIMEZONE). */
-  screeningDays: Record<string, number>;
+  screeningDays?: Record<string, number>;
   /** The clinic's current calendar date (YYYY-MM-DD) and its IANA zone (audit M4). */
   clinicToday?: string;
   timeZone?: string;

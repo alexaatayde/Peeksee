@@ -21,9 +21,9 @@ export function createGpioRouter(
   audit: AuditService,
 ): Router {
   const router = Router();
-  const { requireRole, requirePortal } = createAuthMiddleware(db, config);
-  // Operator route group (portal-bound; role checks run first, unchanged).
-  const operator: RequestHandler[] = [requireRole(...GPIO_ROLES), requirePortal('admin', 'healthworker')];
+  const { requireRole, requireCapability, requirePortal } = createAuthMiddleware(db, config);
+  // Operator route group: clinical operators only (lib/permissions.ts), portal-bound.
+  const operator: RequestHandler[] = [requireRole(...GPIO_ROLES), requireCapability('screening.operate'), requirePortal('admin', 'healthworker')];
 
   router.get('/status', ...operator, asyncHandler(async (_req, res) => {
     res.json(await gpio.getStatus());

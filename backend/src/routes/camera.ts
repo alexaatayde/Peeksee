@@ -15,7 +15,6 @@ import { sidecarPost } from '../services/sidecarClient.js';
 
 const BOUNDARY = 'peeksee-frame';
 /** Camera access: operator roles only (patient portal never touches the camera). */
-const CAMERA_ROLES = ['superadmin', 'admin', 'healthworker'];
 /** Pupil guidance: concurrent sidecar calls across all viewers (excess → 429, the client skips that frame). */
 const PUPIL_MAX_IN_FLIGHT = 2;
 const PUPIL_TIMEOUT_MS = 2_000;
@@ -39,10 +38,13 @@ export function createCameraRouter(
 ): Router {
   const router = Router();
   const vault = createFileVault(config);
-  const { requireRole, requirePortal } = createAuthMiddleware(db, config);
-  // Operator route group: patient-portal sessions are rejected even if the
-  // URL is manipulated (role checks still run first, unchanged).
-  const operator: RequestHandler[] = [requireRole(...CAMERA_ROLES), requirePortal('admin', 'healthworker')];
+  const { requireCapability, requirePortal } = createAuthMiddleware(db, config);
+  // Clinical operators only (lib/permissions.ts): the live preview and
+  // captures are fundus images. Patient-portal sessions are rejected even if
+  // the URL is manipulated.
+  const operator: RequestHandler[] = [requireCapability('screening.operate'), requirePortal('admin', 'healthworker')];
+  /** Stored captures: anyone who may view screenings (checked before the filename). */
+  const viewer: RequestHandler[] = [requireCapability('screening.view'), requirePortal('admin', 'healthworker')];
 
   router.get('/status', ...operator, asyncHandler(async (_req, res) => {
     res.json(await camera.health());
@@ -197,7 +199,7 @@ export function createCameraRouter(
   }));
 
   /** Serves a captured still (auth-checked; captures live outside the web root). */
-  router.get('/captures/:filename', ...operator, (req, res) => {
+  router.get('/captures/:filename', ...viewer, (req, res) => {
     const filename = req.params.filename;
     if (!/^[a-f0-9-]{10,}\.(png|jpg|jpeg)$/i.test(filename)) {
       res.status(400).json({ error: { code: 'VALIDATION', message: 'Invalid capture filename' } });

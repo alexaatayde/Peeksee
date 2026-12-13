@@ -5,7 +5,6 @@ import { createAuthMiddleware } from '../middleware/auth.js';
 import { asyncHandler } from '../middleware/error.js';
 import type { PrinterProvider } from '../services/printerService.js';
 
-const PRINT_ROLES = ['superadmin', 'admin', 'healthworker'];
 
 /**
  * Printer queue status: provider health + recent jobs. The UI shows this so
@@ -13,9 +12,10 @@ const PRINT_ROLES = ['superadmin', 'admin', 'healthworker'];
  */
 export function createPrintRouter(db: Database.Database, config: AppConfig, printer: PrinterProvider): Router {
   const router = Router();
-  const { requireRole, requirePortal } = createAuthMiddleware(db, config);
+  const { requireCapability, requirePortal } = createAuthMiddleware(db, config);
 
-  router.get('/queue', requireRole(...PRINT_ROLES), requirePortal('admin', 'healthworker'), asyncHandler(async (_req, res) => {
+  // Report references and screening ids: clinical (reports.view).
+  router.get('/queue', requireCapability('reports.view'), requirePortal('admin', 'healthworker'), asyncHandler(async (_req, res) => {
     const health = await printer.health();
     const jobs = db
       .prepare(

@@ -87,6 +87,28 @@ describe('assigned Health Workers', () => {
   });
 });
 
+describe('Secretary dashboard (P2: the server sends front-desk numbers only)', () => {
+  it('renders without screening data and without crashing the shell', async () => {
+    stubApi([], {
+      '/api/dashboard/stats': () =>
+        json({
+          clinical: false,
+          totalPatients: 42,
+          ageDistribution: [],
+          monthly: {},
+          trends: { patients: { current: 3, previous: 1 } },
+          clinicToday: '2026-12-13',
+          timeZone: 'Asia/Manila',
+          appointments: { total: 0, note: '' },
+        }),
+    });
+    renderAs('/dashboard', 'healthworker', { subrole: 'secretary' });
+    expect(await screen.findByText('42')).toBeInTheDocument();
+    expect(screen.getByRole('navigation', { name: 'Main Navigation' })).toBeInTheDocument();
+    expect(screen.queryByText(/Something went wrong/i)).not.toBeInTheDocument();
+  });
+});
+
 describe('SuperAdmin → Users: clinic roles', () => {
   it('shows each Health Worker role and lets the SuperAdmin find unassigned ones', async () => {
     stubApi([LEGACY, SECRETARY]);

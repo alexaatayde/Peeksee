@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type Database from 'better-sqlite3-multiple-ciphers';
 import type { AppConfig } from '../config.js';
 import { createAuthMiddleware } from '../middleware/auth.js';
+import { can } from '../lib/permissions.js';
 import { validate } from '../middleware/validate.js';
 import type { AuditService } from '../services/auditService.js';
 import {
@@ -147,7 +148,7 @@ export function createPatientsRouter(
   emailService?: EmailService,
 ): Router {
   const router = Router();
-  const { requireAuth, requireRole, requirePortal } = createAuthMiddleware(db, config);
+  const { requireAuth, requireRole, requireCapabilityOrPatient, requirePortal } = createAuthMiddleware(db, config);
   // Write/delete are an operator route group: role checks first
   // (unchanged), then the portal claim.
   const writeRoles: RequestHandler[] = [requireRole(...PATIENT_WRITE_ROLES), requirePortal('admin', 'healthworker')];
@@ -253,7 +254,10 @@ export function createPatientsRouter(
     // issued. The record itself remains readable so the portal can show the
     // pending-ID notice.
     // Patients see unreleased screenings listed without their results.
-    const screenings = patientIdNotIssued(db, req.user!)
+    // Staff without screening.view (Secretary) get the record without its
+    // screening history; `screeningsHidden` describes the viewer, not the patient.
+    const screeningsHidden = req.user!.role !== 'patient' && !can(req.user!, 'screening.view');
+    const screenings = patientIdNotIssued(db, req.user!) || screeningsHidden
       ? []
       : screeningsForViewer(
           db,
@@ -265,6 +269,7 @@ export function createPatientsRouter(
     res.json({
       patient: publicPatient(patient),
       screenings: (screenings as unknown as { patient_id: number }[]).map((s) => withPatientUuid(db, s)),
+      ...(screeningsHidden ? { screeningsHidden: true } : {}),
       emailVerification: emailVerificationFor(db, patient),
       consents: publicConsents(consentSummary(db, id)),
       // In-person account link (staff only): is the online account confirmed for this record?
@@ -273,7 +278,7 @@ export function createPatientsRouter(
   });
 
   /** Screening history for a patient. */
-  router.get('/:id/screenings', requireAuth, (req, res) => {
+  router.get('/:id/screenings', requireCapabilityOrPatient('screening.view'), (req, res) => {
     const id = patientIdFromPublic(db, req.params.id);
     assertCanViewPatient(db, id, req.user!);
     // Server-side gate: no screenings until the Patient ID is issued.

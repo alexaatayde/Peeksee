@@ -7,6 +7,7 @@ import { z } from 'zod';
 import type Database from 'better-sqlite3-multiple-ciphers';
 import type { AppConfig } from '../config.js';
 import { createAuthMiddleware } from '../middleware/auth.js';
+import type { Capability } from '../lib/permissions.js';
 import { asyncHandler } from '../middleware/error.js';
 import { getPortalSettings } from '../services/portalSettings.js';
 import { validate } from '../middleware/validate.js';
@@ -107,8 +108,6 @@ function parseReportType(value: string): ReportType {
   throw new ApiError(400, 'VALIDATION', `Unknown report type: ${value}`);
 }
 
-const SCREENING_WRITE_ROLES = ['superadmin', 'admin', 'healthworker'];
-
 /** screening_images.capture_source (migrations 013, 025). Only 'raspberrypi' is a clinical fundus
  *  capture; 'pi-camera-only' is the real IMX219 without illumination (Development / Not for clinical use). */
 type CaptureSource = 'raspberrypi' | 'pi-camera-only' | 'mock' | BrowserCameraSource;
@@ -175,10 +174,18 @@ export function createScreeningsRouter(
 ): Router {
   const router = Router();
   const vault = createFileVault(config);
-  const { requireAuth, requireRole, requirePortal } = createAuthMiddleware(db, config);
-  // Write routes are an operator route group: role checks first (unchanged),
-  // then the portal claim (patient-portal sessions never reach them).
-  const write: RequestHandler[] = [requireRole(...SCREENING_WRITE_ROLES), requirePortal('admin', 'healthworker')];
+  const { requireCapability, requireCapabilityOrPatient, requirePortal } = createAuthMiddleware(db, config);
+  // Every route is capability-checked (lib/permissions.ts) before any lookup,
+  // so a refused caller learns nothing about which ids exist. Staff-only
+  // groups are also portal-bound (patient-portal sessions never reach them).
+  const staff = (capability: Capability): RequestHandler[] => [requireCapability(capability), requirePortal('admin', 'healthworker')];
+  /** Capture, analysis, session start/finish/cancel: clinical operators. */
+  const operate = staff('screening.operate');
+  /** Report generation and printing: clinical operators. */
+  const manageReports = staff('reports.manage');
+  /** Result release: clinical operators (+ Admin/SuperAdmin override); the
+   *  clinical-validity rules (releaseCheck) still apply on top. */
+  const release = staff('results.release');
   /** Re-checked inside write transactions (concurrent finish/release). */
   const assertNotEnded = (screeningId: number) => {
     const { status } = db.prepare(`SELECT status FROM screenings WHERE id = ?`).get(screeningId) as { status: string };
@@ -211,7 +218,7 @@ export function createScreeningsRouter(
    *     is refused with 409 ACTIVE_SCREENING_EXISTS and the session to resume.
    *  Database guards behind both: client_uuid UNIQUE, migration 023's
    *  per-appointment index and migration 024's one-active triggers. */
-  router.post('/', ...write, validate(createSchema), (req, res) => {
+  router.post('/', ...operate, validate(createSchema), (req, res) => {
     const body = req.body as z.infer<typeof createSchema>;
     const patientId = patientIdFromPublic(db, body.patientId);
     const appointmentId = body.appointmentId ?? null;
@@ -310,7 +317,7 @@ export function createScreeningsRouter(
 
   /** Patient Reports index: one row per screening (cancelled excluded), with
    *  search over patient name / ID / date and the per-status pill counts. */
-  router.get('/', requirePortal('admin', 'healthworker'), validate(listQuerySchema, 'query'), (req, res) => {
+  router.get('/', ...staff('screening.view'), validate(listQuerySchema, 'query'), (req, res) => {
     const query = req.query as unknown as z.infer<typeof listQuerySchema>;
     const where: string[] = [`s.status != 'cancelled'`, 'p.deleted_at IS NULL'];
     const args: unknown[] = [];
@@ -402,7 +409,7 @@ export function createScreeningsRouter(
     return { ...eligibility, eligible: false, code: 'NOT_CLINICAL_RESULT' as const, message: CAMERA_ONLY_RELEASE_MESSAGE };
   }
 
-  router.get('/:id', requireAuth, (req, res) => {
+  router.get('/:id', requireCapabilityOrPatient('screening.view'), (req, res) => {
     const screening = getScreening(db, Number(req.params.id));
     // Patient role: own screening, Patient ID assigned, results released.
     assertPatientMaySeeResults(db, screening, req.user!);
@@ -574,7 +581,7 @@ export function createScreeningsRouter(
   }
 
   /** Capture with the unit camera (HARDWARE_MODE provider: mock, Raspberry Pi IMX219, or camera-only). */
-  router.post('/:id/capture', ...write, validate(captureSchema), asyncHandler(async (req, res) => {
+  router.post('/:id/capture', ...operate, validate(captureSchema), asyncHandler(async (req, res) => {
     const { eye } = req.body as z.infer<typeof captureSchema>;
     await captureEye(req, res, eye, camera, unitCaptureSource());
   }));
@@ -588,7 +595,7 @@ export function createScreeningsRouter(
    */
   router.post(
     '/:id/capture-upload',
-    ...write,
+    ...operate,
     (_req, _res, next) => {
       if (config.HARDWARE_MODE !== 'mock') {
         next(new ApiError(403, 'BROWSER_CAMERA_DISABLED', 'Browser camera capture is only available in development (HARDWARE_MODE=mock)'));
@@ -614,7 +621,7 @@ export function createScreeningsRouter(
    * latest capture group, persist to ai_results, update timings and the
    * screening aggregate, and broadcast progress/result/failure events.
    */
-  router.post('/:id/analyze', ...write, validate(analyzeSchema), asyncHandler(async (req, res) => {
+  router.post('/:id/analyze', ...operate, validate(analyzeSchema), asyncHandler(async (req, res) => {
     const { eye, seed } = req.body as z.infer<typeof analyzeSchema>;
     const screening = getScreening(db, Number(req.params.id));
     if ((ENDED_STATUSES as readonly string[]).includes(screening.status)) {
@@ -748,7 +755,7 @@ export function createScreeningsRouter(
 
   /** Finish: the session ends and its results wait for review
    *  (pending_review); patients see nothing until they are released. */
-  router.post('/:id/finish', ...write, (req, res) => {
+  router.post('/:id/finish', ...operate, (req, res) => {
     const screening = getScreening(db, Number(req.params.id));
     if ((ENDED_STATUSES as readonly string[]).includes(screening.status)) {
       throw Errors.conflict('Screening has already ended');
@@ -764,7 +771,7 @@ export function createScreeningsRouter(
     res.json({ screening: publicScreening(getScreening(db, screening.id)) });
   });
 
-  router.post('/:id/cancel', ...write, (req, res) => {
+  router.post('/:id/cancel', ...operate, (req, res) => {
     const screening = getScreening(db, Number(req.params.id));
     if ((ENDED_STATUSES as readonly string[]).includes(screening.status)) {
       throw Errors.conflict('Screening has already ended');
@@ -791,7 +798,7 @@ export function createScreeningsRouter(
    * regenerate route below, which today re-renders a released report in place
    * (reports.version + 1) without any patient-facing change history.
    */
-  router.post('/:id/release', ...write, (req, res) => {
+  router.post('/:id/release', ...release, (req, res) => {
     const id = Number(req.params.id);
     // Every check and the status change run in ONE transaction against the
     // current database state, so a retake or analysis that lands in between
@@ -844,7 +851,7 @@ export function createScreeningsRouter(
     }
   });
 
-  router.get('/:id/timings', requireAuth, (req, res) => {
+  router.get('/:id/timings', requireCapabilityOrPatient('screening.view'), (req, res) => {
     const screening = getScreening(db, Number(req.params.id));
     // Timing data is part of the results: same patient gate (this also adds
     // the own-screening check this route was missing).
@@ -856,7 +863,7 @@ export function createScreeningsRouter(
 
   /* ------------------------------------------------------------ reports --- */
 
-  router.get('/:id/reports', requireAuth, (req, res) => {
+  router.get('/:id/reports', requireCapabilityOrPatient('reports.view'), (req, res) => {
     const screening = getScreening(db, Number(req.params.id));
     // Patients see reports only once the results are released.
     assertPatientMaySeeResults(db, screening, req.user!);
@@ -869,7 +876,7 @@ export function createScreeningsRouter(
     res.json({ reports });
   });
 
-  router.post('/:id/reports/:type/generate', ...write, asyncHandler(async (req, res) => {
+  router.post('/:id/reports/:type/generate', ...manageReports, asyncHandler(async (req, res) => {
     const screening = getScreening(db, Number(req.params.id));
     const type = parseReportType(req.params.type);
     // Idempotent: an existing report is returned unchanged (regenerate is the
@@ -892,7 +899,7 @@ export function createScreeningsRouter(
 
   // Post-release corrections plug-in point (undecided): regenerating a
   // released screening's report currently replaces the PDF the patient sees.
-  router.post('/:id/reports/:type/regenerate', ...write, asyncHandler(async (req, res) => {
+  router.post('/:id/reports/:type/regenerate', ...manageReports, asyncHandler(async (req, res) => {
     const screening = getScreening(db, Number(req.params.id));
     const type = parseReportType(req.params.type);
     const { report } = await generateReport(db, config, screening.id, type, req.user!.id);
@@ -906,7 +913,7 @@ export function createScreeningsRouter(
     res.status(201).json({ report, regenerated: true });
   }));
 
-  router.get('/:id/reports/:type/pdf', requireAuth, (req, res) => {
+  router.get('/:id/reports/:type/pdf', requireCapabilityOrPatient('reports.view'), (req, res) => {
     const screening = getScreening(db, Number(req.params.id));
     // Patients get PDFs only once the results are released.
     assertPatientMaySeeResults(db, screening, req.user!);
@@ -984,7 +991,7 @@ export function createScreeningsRouter(
     }
   }
 
-  router.post('/:id/reports/:type/print', ...write, asyncHandler(async (req, res) => {
+  router.post('/:id/reports/:type/print', ...manageReports, asyncHandler(async (req, res) => {
     const screening = getScreening(db, Number(req.params.id));
     assertMayDistributeReport(db, screening);
     const type = parseReportType(req.params.type);

@@ -294,7 +294,7 @@ export function Dashboard() {
   }, [stats, mode]);
 
   const today = stats?.screeningsToday ?? 0;
-  const donePercent = stats && today > 0 ? Math.min(100, Math.round((stats.completedToday / today) * 100)) : 0;
+  const donePercent = stats && today > 0 ? Math.min(100, Math.round(((stats.completedToday ?? 0) / today) * 100)) : 0;
   const fmt = (n: number | undefined) => (n === undefined ? '—' : n.toLocaleString());
   const firstName = user?.fullName.split(/\s+/)[0] ?? '';
 
@@ -326,11 +326,11 @@ export function Dashboard() {
 
       <div className="kpis three">
         <Kpi label="Total patients" value={fmt(stats?.totalPatients)} sub={stats ? trendText(stats.trends.patients) : ' '} />
-        <Kpi label="Active sessions" value={fmt(stats?.activeSessions)} sub={stats ? trendText(stats.trends.sessions) : ' '} />
+        <Kpi label="Active sessions" value={fmt(stats?.activeSessions)} sub={stats?.trends.sessions ? trendText(stats.trends.sessions) : ' '} />
         <Kpi
           label="Completed screenings (7 days)"
-          value={fmt(stats?.trends.completed.current)}
-          sub={stats ? trendText(stats.trends.completed) : ' '}
+          value={fmt(stats?.trends.completed?.current)}
+          sub={stats?.trends.completed ? trendText(stats.trends.completed) : ' '}
         />
       </div>
 
@@ -342,7 +342,7 @@ export function Dashboard() {
               <IcChevronRight />
             </Link>
           </PanelHeader>
-          <ScreeningsTable rows={stats ? stats.recentScreenings : null} />
+          <ScreeningsTable rows={stats ? (stats.recentScreenings ?? []) : null} />
         </Panel>
 
         <div className="stack">
@@ -350,15 +350,15 @@ export function Dashboard() {
             <PanelHeader id="today-h" icon={<IcPulse />} orange title="Today" />
             <div className="kv">
               <span>Sessions in progress</span>
-              <span className="tabular-nums">{stats ? stats.activeSessions : '—'}</span>
+              <span className="tabular-nums">{fmt(stats?.activeSessions)}</span>
             </div>
             <div className="kv">
               <span>Screenings started</span>
-              <span className="tabular-nums">{stats ? stats.screeningsToday : '—'}</span>
+              <span className="tabular-nums">{fmt(stats?.screeningsToday)}</span>
             </div>
             <div className="kv">
               <span>Finalized</span>
-              <span className="tabular-nums">{stats ? `${stats.completedToday}/${stats.screeningsToday}` : '—'}</span>
+              <span className="tabular-nums">{stats?.clinical === false || !stats ? '—' : `${stats.completedToday ?? 0}/${stats.screeningsToday ?? 0}`}</span>
             </div>
             <div style={{ marginTop: 6 }}>
               <ProgressBar percent={donePercent} label="Screenings finalized today" />

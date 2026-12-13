@@ -91,12 +91,12 @@ export function NotificationsMenu({
           })),
         });
       }
-      const inProgress = stats.recentScreenings.filter((s) => s.status === 'in_progress');
+      const inProgress = (stats.recentScreenings ?? []).filter((s) => s.status === 'in_progress');
       if (inProgress.length > 0) {
         next.push({
           key: 'sessions',
           label: 'Sessions in progress',
-          total: stats.activeSessions,
+          total: stats.activeSessions ?? inProgress.length,
           items: inProgress.slice(0, GROUP_LIMIT).map((s) => ({
             key: `screening-${s.id}`,
             title: s.patientName,

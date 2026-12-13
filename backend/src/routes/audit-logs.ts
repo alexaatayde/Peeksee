@@ -161,10 +161,11 @@ export function createAuditLogsRouter(
   audit: AuditService,
 ): Router {
   const router = Router();
-  const { requireRole, requirePortal } = createAuthMiddleware(db, config);
+  const { requireRole, requireCapability, requirePortal } = createAuthMiddleware(db, config);
 
   /** GET /api/audit-logs/mine — My Activity (Health Worker portal). Newest first. */
-  router.get('/mine', requireRole('healthworker'), requirePortal('healthworker'), validate(myQuerySchema, 'query'), (req, res) => {
+  // Own activity names screenings and results: Doctor / Specialist only (D6).
+  router.get('/mine', requireCapability('activity.own'), requirePortal('healthworker'), validate(myQuerySchema, 'query'), (req, res) => {
     const query = req.query as unknown as z.infer<typeof myQuerySchema>;
     // Shared filters (clinic-day today / from / to, M4), then ownership.
     const base = buildWhere({ range: query.range, from: query.from, to: query.to }, config.CLINIC_TIMEZONE);

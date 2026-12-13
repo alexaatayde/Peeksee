@@ -2,6 +2,8 @@ import { Router } from 'express';
 import type Database from 'better-sqlite3-multiple-ciphers';
 import type { AppConfig } from '../config.js';
 import { createAuthMiddleware } from '../middleware/auth.js';
+import { Errors } from '../lib/ApiError.js';
+import { can } from '../lib/permissions.js';
 import { clinicDate, clinicDayRange, clinicMonth, clinicTodayRange, clinicYear, inRangeSql, parseStoredUtc } from '../lib/clinicTime.js';
 
 /** First day ("YYYY-MM-01") of the clinic month `back` months before `month` ("YYYY-MM"). */
@@ -21,9 +23,12 @@ export function createDashboardRouter(db: Database.Database, config: AppConfig):
   const router = Router();
   const { requirePortal } = createAuthMiddleware(db, config);
 
-  // Operator route group: patient-portal sessions are rejected here even
-  // though the dashboard previously had no role restriction.
-  router.get('/stats', requirePortal('admin', 'healthworker'), (_req, res) => {
+  // Operator route group: patient-portal sessions are rejected. Front-desk
+  // numbers (patients) need dashboard.frontDesk; everything about screenings
+  // needs dashboard.clinical and is left out otherwise (Secretary).
+  router.get('/stats', requirePortal('admin', 'healthworker'), (req, res) => {
+    const clinical = can(req.user!, 'dashboard.clinical');
+    if (!clinical && !can(req.user!, 'dashboard.frontDesk')) throw Errors.forbidden();
     const one = (sql: string, ...params: unknown[]): number => (db.prepare(sql).get(...params) as { n: number }).n;
     const tz = config.CLINIC_TIMEZONE;
     const now = new Date();
@@ -121,16 +126,27 @@ export function createDashboardRouter(db: Database.Database, config: AppConfig):
       screeningDays[day] = (screeningDays[day] ?? 0) + 1;
     }
 
+    const front = { totalPatients, ageDistribution, monthly };
+    if (!clinical) {
+      res.json({
+        ...front,
+        trends: { patients: trends.patients },
+        clinical: false,
+        clinicToday: today.date,
+        timeZone: tz,
+        appointments: { total: 0, note: 'Appointments arrive in Phase 3' },
+      });
+      return;
+    }
     res.json({
-      totalPatients,
+      ...front,
       activeSessions,
       screeningsToday,
       completedToday,
-      ageDistribution,
-      monthly,
       trends,
       recentScreenings,
       screeningDays,
+      clinical: true,
       // The clinic's calendar (M4): the UI anchors "today" and month charts on this.
       clinicToday: today.date,
       timeZone: tz,
