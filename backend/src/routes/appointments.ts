@@ -18,6 +18,7 @@ import {
   listSlots,
   ownPatient,
   updateAppointment,
+  correctNoShow,
   type AppointmentStatus,
 } from '../services/appointmentService.js';
 import { emitAppointmentUpdate } from '../socket/appointmentEvents.js';
@@ -92,6 +93,15 @@ const updateSchema = z
     message: 'A reason is recorded only when marking No-Show',
     path: ['reason'],
   });
+
+const correctNoShowSchema = z.object({
+  /** Required: why the No-Show was wrong (kept in the audit entry, never shown to the patient). */
+  reason: z.string().trim().min(5, 'Explain why the No-Show was recorded in error').max(300),
+  /** The new time (a free future slot). Omitted = the original time, only if still bookable. */
+  scheduledAt: z.string().datetime({ offset: true }).optional(),
+  /** The slot the caller saw; a different current one means someone else changed it. */
+  expectedScheduledAt: z.string().datetime({ offset: true }).optional(),
+});
 
 function parseId(value: string): number {
   const id = Number(value);
@@ -270,6 +280,26 @@ export function createAppointmentsRouter(db: Database.Database, config: AppConfi
     }
     res.json({ appointment: getAppointment(db, appt.id, false, seesScreening(user)) });
   });
+
+  /** Admin / SuperAdmin: undo an erroneous No-Show → Confirmed in a bookable slot (P8). */
+  router.post(
+    '/:id/correct-no-show',
+    requireCapability('appointments.correctNoShow'),
+    requirePortal('admin', 'healthworker'),
+    validate(correctNoShowSchema),
+    (req, res) => {
+      const { appointment, rescheduled } = correctNoShow(
+        db,
+        audit,
+        parseId(req.params.id),
+        req.body as z.infer<typeof correctNoShowSchema>,
+        req.user!.id,
+        config.CLINIC_TIMEZONE,
+      );
+      emitAppointmentUpdate(db, appointment, rescheduled ? 'rescheduled' : 'updated');
+      res.json({ appointment: getAppointment(db, appointment.id, false, seesScreening(req.user!)) });
+    },
+  );
 
   return router;
 }

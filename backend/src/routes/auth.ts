@@ -793,6 +793,8 @@ export function createAuthRouter(
   router.post('/logout', requireAuth, (req, res) => {
     if (req.sessionJti) {
       db.prepare(`UPDATE sessions SET revoked_at = datetime('now') WHERE jti = ?`).run(req.sessionJti);
+      // P8: a signed-out session's open live connection ends too (no stale socket).
+      disconnectSessions([req.sessionJti]);
     }
     auditAuth.logout(audit, req.user!.id);
     res.clearCookie(AUTH_COOKIE, { path: '/' });

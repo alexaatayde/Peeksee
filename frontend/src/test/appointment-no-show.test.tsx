@@ -38,6 +38,7 @@ function row(id: number, name: string, status: AppointmentStatus, endedHoursAgo:
 
 let rows: AppointmentRow[];
 let patchAnswer: (id: number, body: Record<string, unknown>) => Response;
+let correctAnswer: (body: Record<string, unknown>) => Response;
 let fetchMock: ReturnType<typeof vi.fn>;
 const patches = () =>
   fetchMock.mock.calls
@@ -67,12 +68,25 @@ beforeEach(() => {
   };
   fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
+    if (url.startsWith('/api/appointments/slots')) {
+      const day = new URL(url, 'http://x').searchParams.get('date')!;
+      const slots = [8.5, 10, 11.5, 13, 14.5, 16].map((h) => {
+        const start = new Date(`${day}T${String(Math.floor(h)).padStart(2, '0')}:${h % 1 ? '30' : '00'}:00+08:00`).toISOString();
+        return { start, end: new Date(Date.parse(start) + HOUR).toISOString(), available: true, period: h < 12 ? 'morning' : 'afternoon' };
+      });
+      return Promise.resolve(json({ slots, timeZone: 'Asia/Manila' }));
+    }
+    if (init?.method === 'POST' && url.endsWith('/correct-no-show')) return Promise.resolve(correctAnswer(JSON.parse(String(init.body))));
     if (init?.method === 'PATCH') return Promise.resolve(patchAnswer(Number(url.split('/').pop()), JSON.parse(String(init.body))));
     const qs = new URL(url, 'http://x').searchParams;
     const status = qs.get('status');
     const shown = status ? rows.filter((r) => r.status === status) : rows;
     return Promise.resolve(json({ appointments: shown, total: shown.length, page: 1, pageSize: 8, date: null, clinicToday: '2026-12-14', timeZone: 'Asia/Manila' }));
   });
+  correctAnswer = (body) => {
+    rows = rows.map((r) => (r.id === 3 ? { ...r, status: 'confirmed', scheduledAt: String(body.scheduledAt), endsAt: new Date(Date.parse(String(body.scheduledAt)) + HOUR).toISOString() } : r));
+    return json({ appointment: rows.find((r) => r.id === 3) });
+  };
   vi.stubGlobal('fetch', fetchMock);
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -141,6 +155,80 @@ describe('Doctor / Specialist', () => {
     renderPage();
     await screen.findByText('Missed Mara');
     expect(screen.queryByRole('button', { name: /Mark as No-Show/ })).toBeNull();
+  });
+});
+
+const posts = () =>
+  fetchMock.mock.calls
+    .filter(([, init]) => (init as RequestInit | undefined)?.method === 'POST')
+    .map(([url, init]) => ({ url: String(url), body: JSON.parse(String((init as RequestInit).body)) as Record<string, unknown> }));
+
+describe('P8: correcting an erroneous No-Show', () => {
+  beforeEach(() => {
+    rows = [...rows, row(3, 'Gone Gina', 'no_show', 30)];
+  });
+  const correctBtn = () => screen.queryByRole('button', { name: 'Correct No-Show for Gone Gina' });
+
+  it('only Admin and SuperAdmin are offered it', async () => {
+    for (const user of [{ subrole: 'secretary' as const }, { subrole: 'doctor' as const }]) {
+      signIn(user);
+      const { unmount } = renderPage();
+      await screen.findByText('Missed Mara');
+      expect(correctBtn()).toBeNull();
+      unmount();
+    }
+    for (const role of ['admin', 'superadmin'] as const) {
+      signIn({ role, subrole: null });
+      const { unmount } = renderPage();
+      await screen.findByText('Gone Gina');
+      expect(correctBtn()).toBeEnabled();
+      unmount();
+    }
+  });
+
+  it('needs a new time and a written reason; sends both and reports the new time', async () => {
+    signIn({ role: 'admin', subrole: null });
+    const original = rows[2].scheduledAt;
+    renderPage();
+    await screen.findByText('Gone Gina');
+    fireEvent.click(correctBtn()!);
+    const dialog = await screen.findByRole('dialog', { name: 'Correct No-Show' });
+    expect(dialog).toHaveTextContent(/recorded in error/);
+    const submit = within(dialog).getByRole('button', { name: 'Correct to Confirmed' });
+    fireEvent.change(within(dialog).getByLabelText('New appointment date'), { target: { value: '2030-01-21' } });
+    fireEvent.click(await within(dialog).findByRole('button', { name: '1:00 – 2:00 PM' }));
+    expect(submit).toBeDisabled(); // no reason yet
+    const reason = within(dialog).getByLabelText('3 · Reason for the correction (required)');
+    expect(reason).toHaveAccessibleDescription(/not shown to the patient/);
+    fireEvent.change(reason, { target: { value: 'ok' } });
+    expect(submit).toBeDisabled(); // too short
+    fireEvent.change(reason, { target: { value: '  Patient was seen; wrong row marked  ' } });
+    expect(submit).toBeEnabled();
+    fireEvent.click(submit);
+    expect(await screen.findByText(/Gone Gina's No-Show was corrected: Confirmed for Monday, January 21, 2030 · 1:00 – 2:00 PM\./)).toBeInTheDocument();
+    expect(posts()).toEqual([
+      {
+        url: '/api/appointments/3/correct-no-show',
+        body: { reason: 'Patient was seen; wrong row marked', scheduledAt: '2030-01-21T05:00:00.000Z', expectedScheduledAt: original },
+      },
+    ]);
+    expect(patches()).toEqual([]); // never the general status route
+  });
+
+  it('a refusal (already corrected by someone else) stays in the dialog and stops further tries', async () => {
+    correctAnswer = () => json({ error: { code: 'NOT_NO_SHOW', message: 'This appointment is confirmed, not No-Show. It may already have been corrected.' } }, 409);
+    signIn({ role: 'superadmin', subrole: null });
+    renderPage();
+    await screen.findByText('Gone Gina');
+    fireEvent.click(correctBtn()!);
+    const dialog = await screen.findByRole('dialog', { name: 'Correct No-Show' });
+    fireEvent.change(within(dialog).getByLabelText('New appointment date'), { target: { value: '2030-01-21' } });
+    fireEvent.click(await within(dialog).findByRole('button', { name: '1:00 – 2:00 PM' }));
+    fireEvent.change(within(dialog).getByLabelText('3 · Reason for the correction (required)'), { target: { value: 'Seen by the doctor' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Correct to Confirmed' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(/already have been corrected/);
+    expect(within(dialog).getByRole('button', { name: 'Correct to Confirmed' })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: 'Close and refresh' })).toBeInTheDocument();
   });
 });
 

@@ -14,6 +14,7 @@ export const CAPABILITIES = [
   'appointments.viewConfirmed',
   'appointments.complete',
   'appointments.markNoShow',
+  'appointments.correctNoShow',
   'patients.register',
   'patients.edit',
   'patients.invite',
@@ -47,6 +48,8 @@ export const GRANTS: Readonly<Record<Capability, readonly Actor[]>> = {
   'appointments.viewConfirmed': ALL_STAFF,
   'appointments.complete': CLINICAL,
   'appointments.markNoShow': FRONT_DESK,
+  // P8: only Admin / SuperAdmin may undo an erroneous No-Show.
+  'appointments.correctNoShow': ['superadmin', 'admin'],
   'patients.register': FRONT_DESK,
   'patients.edit': FRONT_DESK,
   'patients.invite': FRONT_DESK,

@@ -80,6 +80,10 @@ describe('permission table (src/lib/permissions.ts)', () => {
     for (const c of ['patients.register', 'patients.invite', 'appointments.review', 'appointments.manage', 'appointments.book', 'appointments.markNoShow'] as const) {
       expect(can(SUBJECTS.doctor, c)).toBe(false);
     }
+    // P8: correcting an erroneous No-Show is Admin / SuperAdmin only.
+    expect(can(SUBJECTS.secretary, 'appointments.correctNoShow')).toBe(false);
+    expect(can(SUBJECTS.doctor, 'appointments.correctNoShow')).toBe(false);
+    expect(can(SUBJECTS.admin, 'appointments.correctNoShow')).toBe(true);
     expect(can(SUBJECTS.secretary, 'activity.own')).toBe(false); // D6
     expect(can(SUBJECTS.doctor, 'users.manage')).toBe(false);
     expect(can(SUBJECTS.admin, 'users.manage')).toBe(false);

@@ -218,16 +218,21 @@ export function assertBookable(db: Database.Database, tz: string, start: string,
  * or cancelled, not confirmed after the fact).
  */
 function assertConfirmable(db: Database.Database, appt: AppointmentRecord, now = new Date()): void {
+  assertPatientBookable(db, appt);
+  const ends = new Date(appt.ends_at ?? appt.scheduled_at);
+  if (ends <= now) {
+    throw new ApiError(409, 'APPOINTMENT_EXPIRED', 'This appointment time has passed. Decline it or ask the patient to book again.');
+  }
+}
+
+/** The appointment's patient record is live (not deleted) and not archived. */
+function assertPatientBookable(db: Database.Database, appt: AppointmentRecord): void {
   const patient = db.prepare(`SELECT status, deleted_at FROM patients WHERE id = ?`).get(appt.patient_id) as
     | { status: string; deleted_at: string | null }
     | undefined;
   if (!patient || patient.deleted_at) throw Errors.notFound('Appointment');
   if (patient.status === 'archived') {
     throw new ApiError(409, 'PATIENT_ARCHIVED', "This patient record is archived and can't be booked.");
-  }
-  const ends = new Date(appt.ends_at ?? appt.scheduled_at);
-  if (ends <= now) {
-    throw new ApiError(409, 'APPOINTMENT_EXPIRED', 'This appointment time has passed. Decline it or ask the patient to book again.');
   }
 }
 
@@ -276,6 +281,83 @@ const slotTaken = () => new ApiError(409, 'SLOT_TAKEN', 'That time was just take
 
 function isUniqueSlotViolation(err: unknown): boolean {
   return err instanceof Error && /UNIQUE constraint failed: appointments\.scheduled_at/.test(err.message);
+}
+
+/**
+ * Correcting an erroneous No-Show (P8, Admin / SuperAdmin only). The only
+ * correction is back to Confirmed, and only into a slot that is bookable
+ * now (assertBookable: a real slot, in the future, not taken). A No-Show is
+ * recorded after its slot ended, so the original time is normally gone: the
+ * caller then picks a new time (`scheduledAt`, the same slot rules as a
+ * reschedule) and the appointment becomes Confirmed there, in one step. The
+ * original No-Show audit entry stays; this writes its own
+ * 'appointment.no_show_corrected' entry. A second request finds the
+ * appointment no longer No-Show and is refused without writing anything.
+ */
+export function correctNoShow(
+  db: Database.Database,
+  audit: AuditService,
+  id: number,
+  input: { reason: string; scheduledAt?: string; expectedScheduledAt?: string },
+  actorId: number,
+  tz: string,
+): { appointment: AppointmentRecord; rescheduled: boolean } {
+  return db.transaction(() => {
+    const appt = getRecord(db, id);
+    if (appt.status !== 'no_show') {
+      throw new ApiError(
+        409,
+        'NOT_NO_SHOW',
+        `This appointment is ${appt.status}, not No-Show. It may already have been corrected.`,
+        { status: appt.status },
+      );
+    }
+    if (input.expectedScheduledAt !== undefined && new Date(input.expectedScheduledAt).toISOString() !== appt.scheduled_at) {
+      throw new ApiError(409, 'APPOINTMENT_CHANGED', 'This appointment was changed by someone else. Review it and try again.');
+    }
+    assertPatientBookable(db, appt);
+    const target = input.scheduledAt ?? appt.scheduled_at;
+    let when: Date;
+    try {
+      when = assertBookable(db, tz, target, id);
+    } catch (err) {
+      if (input.scheduledAt === undefined && err instanceof ApiError) {
+        throw new ApiError(
+          409,
+          'ORIGINAL_SLOT_UNAVAILABLE',
+          'The original time has passed or is taken, so it cannot be confirmed again. Choose a new time.',
+          { reason: err.code },
+        );
+      }
+      throw err;
+    }
+    const rescheduled = when.toISOString() !== appt.scheduled_at;
+    try {
+      db.prepare(
+        `UPDATE appointments SET status = 'confirmed', handled_by = ?, scheduled_at = ?, ends_at = ?, updated_at = datetime('now')
+         WHERE id = ? AND status = 'no_show'`,
+      ).run(actorId, when.toISOString(), new Date(when.getTime() + SLOT_MS).toISOString(), id);
+    } catch (err) {
+      if (isUniqueSlotViolation(err)) throw slotTaken();
+      throw err;
+    }
+    const updated = getRecord(db, id);
+    audit.log({
+      actorId,
+      action: 'appointment.no_show_corrected',
+      entityType: 'appointment',
+      entityId: id,
+      details: {
+        from: 'no_show',
+        to: 'confirmed',
+        reason: input.reason.trim(),
+        previousScheduledAt: appt.scheduled_at,
+        scheduledAt: updated.scheduled_at,
+        rescheduled,
+      },
+    });
+    return { appointment: updated, rescheduled };
+  })();
 }
 
 /* ----------------------------------------------------------------- list --- */

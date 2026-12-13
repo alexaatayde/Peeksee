@@ -4,7 +4,7 @@ import { IcBan, IcCalendar, IcPlus, IcSearch } from '../components/admin/icons';
 import { useCan } from '../lib/useCan';
 import type { Capability } from '../lib/capabilities';
 import { BookAppointmentDialog, longDay, slotLabel, type BookingReturn } from '../components/hw/BookAppointmentDialog';
-import { RESCHEDULABLE, RescheduleAppointmentDialog } from '../components/hw/RescheduleAppointmentDialog';
+import { RESCHEDULABLE, RescheduleAppointmentDialog, clinicDay } from '../components/hw/RescheduleAppointmentDialog';
 import { Modal, Note, Panel, PanelHeader } from '../components/admin/ui';
 import { Avatar, EmptyState, PageHead, Pagination } from '../components/hw/ui';
 import { SearchSortBar, type SortOption } from '../components/SearchSortBar';
@@ -134,6 +134,7 @@ export function Appointments({ startBooking = false }: { startBooking?: boolean 
     'appointments.manage': useCan('appointments.manage'),
     'appointments.complete': useCan('appointments.complete'),
     'appointments.markNoShow': useCan('appointments.markNoShow'),
+    'appointments.correctNoShow': useCan('appointments.correctNoShow'),
   } as Record<Capability, boolean>;
   const canBook = useCan('appointments.book');
   const canRegister = useCan('patients.register');
@@ -168,6 +169,8 @@ export function Appointments({ startBooking = false }: { startBooking?: boolean 
   const [booking, setBooking] = useState<BookingReturn | null>(startBooking && canBook ? {} : null);
   // Staff reschedule (M7b): the appointment being moved.
   const [rescheduling, setRescheduling] = useState<AppointmentRow | null>(null);
+  // P8: an Admin / SuperAdmin correcting an erroneous No-Show (same dialog, correction mode).
+  const [correcting, setCorrecting] = useState<AppointmentRow | null>(null);
   // The last booking or reschedule (success note, with "Show <day>" when outside the view).
   const [notice, setNotice] = useState<{ kind: 'booked' | 'rescheduled'; appointment: AppointmentRow; previous?: AppointmentRow } | null>(null);
   const booked = notice?.appointment ?? null;
@@ -610,6 +613,22 @@ export function Appointments({ startBooking = false }: { startBooking?: boolean 
                             Reschedule
                           </button>
                         )}
+                        {allowed['appointments.correctNoShow'] && r.status === 'no_show' && (
+                          <button
+                            type="button"
+                            className="btn2 sm"
+                            aria-label={`Correct No-Show for ${r.patientName}`}
+                            disabled={rowBusy}
+                            onClick={() => {
+                              setActionError(null);
+                              setNotice(null);
+                              setDone(null);
+                              setCorrecting(r);
+                            }}
+                          >
+                            Correct No-Show
+                          </button>
+                        )}
                         <Link
                           to={`/patients/${r.patientId}`}
                           className="btn2 sm"
@@ -664,6 +683,26 @@ export function Appointments({ startBooking = false }: { startBooking?: boolean 
             setRescheduling(null);
             setNotice({ kind: 'rescheduled', appointment, previous });
             void load(); // filters stay as they are; the note offers its new day if it left this view
+          }}
+        />
+      )}
+
+      {correcting && (
+        <RescheduleAppointmentDialog
+          correction
+          appointment={correcting}
+          tz={tz}
+          today={today}
+          onClose={(changed) => {
+            setCorrecting(null);
+            if (changed) void load();
+          }}
+          onRescheduled={(appointment) => {
+            setCorrecting(null);
+            setDone(
+              `${appointment.patientName}'s No-Show was corrected: Confirmed for ${longDay(clinicDay(appointment.scheduledAt, tz))} · ${slotLabel(appointment.scheduledAt, appointment.endsAt, tz)}.`,
+            );
+            void load();
           }}
         />
       )}

@@ -77,3 +77,48 @@ status allowed: same columns, ids, timestamps and id counter; the same three
 indexes (including the double-booking guard on Pending/Confirmed);
 `screenings.appointment_id` links unchanged and checked by
 `PRAGMA foreign_key_check` after the migration.
+
+## Correcting an erroneous No-Show (P8)
+
+`POST /api/appointments/:id/correct-no-show` with
+`{ "reason": "…", "scheduledAt"?: "…", "expectedScheduledAt"?: "…" }`
+(capability `appointments.correctNoShow`: **Admin and SuperAdmin only**; the
+Secretary, Doctor / Specialist and patients are refused).
+
+- Only a No-Show can be corrected, and only to **Confirmed**: there is no
+  general status editing (the ordinary status route still refuses to leave
+  No-Show).
+- A written reason (5–300 characters) is required. It goes into the audit
+  entry only and is never shown to the patient.
+- The appointment must hold a bookable slot. A No-Show is recorded after its
+  slot ended, so the original time has normally passed: the request is then
+  refused with `ORIGINAL_SLOT_UNAVAILABLE` and the staff member picks a new
+  free time (`scheduledAt`, the same slot rules as a reschedule). The
+  correction and the move are one step, so an expired or taken slot is never
+  reactivated. A stale view (`expectedScheduledAt` differs) or an archived
+  patient record is refused.
+- The original No-Show audit entry stays. The correction writes its own
+  `appointment.no_show_corrected` entry with the actor, time, reason,
+  previous and new status, previous and new time. Activity Logs read
+  "Corrected a No-Show appointment".
+- A second correction finds the appointment no longer No-Show and is refused
+  (`NOT_NO_SHOW`): one entry and one live update only.
+- The patient gets the usual live appointment update (ids and status only) and
+  sees the appointment as Confirmed at its new time.
+
+UI: Appointments page → **Correct No-Show** on a No-Show row (Admin /
+SuperAdmin), the reschedule dialog in correction mode with the required
+reason.
+
+No schema change was needed: the correction reuses `status`,
+`scheduled_at`, `ends_at`, `handled_by` and the audit log.
+
+## Permission matrix after P8
+
+| Capability | Secretary | Doctor / Specialist | Admin | SuperAdmin | Patient |
+|---|---|---|---|---|---|
+| Mark No-Show (`appointments.markNoShow`) | yes | no | yes | yes | no |
+| Correct No-Show (`appointments.correctNoShow`) | no | no | yes | yes | no |
+
+The full matrix is pinned in `backend/test/fixtures/capability-matrix.json`;
+the frontend mirror (`frontend/src/lib/capabilities.ts`) is checked against it.

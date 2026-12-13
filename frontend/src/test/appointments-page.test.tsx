@@ -255,9 +255,11 @@ describe('Appointment actions', () => {
     // P7: No-Show sits between them (disabled until the 2030 visit has ended).
     expect(actionsOf('Bo Confirmed')).toEqual(['Mark Completed', 'Mark as No-Show', 'Cancel', 'Reschedule']);
     expect(screen.getByRole('button', { name: 'Mark as No-Show appointment for Bo Confirmed' })).toBeDisabled();
-    for (const done of ['Cy Completed', 'Di Declined', 'Ed Cancelled', 'Fe NoShow']) {
+    for (const done of ['Cy Completed', 'Di Declined', 'Ed Cancelled']) {
       expect(within(screen.getByText(done).closest('tr')!).queryAllByRole('button')).toHaveLength(0);
     }
+    // P8: a No-Show offers only the Admin / SuperAdmin correction (this page is signed in as Admin).
+    expect(actionsOf('Fe NoShow')).toEqual(['Correct No-Show']);
     expect(screen.getByRole('button', { name: 'Confirm appointment for Ada Pending' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Mark Completed appointment for Bo Confirmed' })).toBeInTheDocument();
     // Every row can still open the patient record.
