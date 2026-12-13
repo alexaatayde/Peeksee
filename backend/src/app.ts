@@ -9,6 +9,7 @@ import type { AppConfig } from './config.js';
 import { createAuthMiddleware } from './middleware/auth.js';
 import { errorHandler } from './middleware/error.js';
 import { passwordChangeGate } from './middleware/passwordChange.js';
+import { clinicRoleGate } from './middleware/clinicRoleGate.js';
 import { createSameOriginGuard } from './middleware/sameOrigin.js';
 import { createAppointmentsRouter } from './routes/appointments.js';
 import { createAuthRouter } from './routes/auth.js';
@@ -116,6 +117,8 @@ export function createApp(deps: AppDeps): express.Express {
   app.use(attachUser);
   // A reset with "require change" limits the session to setting a new password.
   app.use('/api', passwordChangeGate);
+  // A Health Worker with no assigned clinic role reaches only sign-in and own-account settings.
+  app.use('/api', clinicRoleGate);
   // While a restore is staged nothing writes to the database (Phase 5).
   app.use('/api', maintenanceGate);
 

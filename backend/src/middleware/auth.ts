@@ -4,6 +4,7 @@ import type { AppConfig } from '../config.js';
 import { findUserById, type UserRow } from '../db/index.js';
 import { verifyToken, type Portal } from '../lib/jwt.js';
 import { Errors } from '../lib/ApiError.js';
+import { can, isUnassignedHealthWorker, type Capability } from '../lib/permissions.js';
 
 export const AUTH_COOKIE = 'peeksee_token';
 
@@ -75,6 +76,20 @@ export function createAuthMiddleware(db: Database.Database, config: Pick<AppConf
     return (req: Request, _res: Response, next: NextFunction): void => {
       if (!req.user) throw Errors.unauthorized();
       if (!roles.includes(req.user.role)) throw Errors.forbidden();
+      // Defense in depth behind clinicRoleGate: 'healthworker' in a role list
+      // never admits an account whose subrole is not assigned.
+      if (isUnassignedHealthWorker(req.user)) throw Errors.roleNotAssigned();
+      next();
+    };
+  }
+
+  /** Capability guard (src/lib/permissions.ts). Reads the subrole from the
+   *  database row loaded for this request, never from the token. */
+  function requireCapability(capability: Capability) {
+    return (req: Request, _res: Response, next: NextFunction): void => {
+      if (!req.user) throw Errors.unauthorized();
+      if (isUnassignedHealthWorker(req.user)) throw Errors.roleNotAssigned();
+      if (!can(req.user, capability)) throw Errors.forbidden();
       next();
     };
   }
@@ -93,5 +108,5 @@ export function createAuthMiddleware(db: Database.Database, config: Pick<AppConf
     };
   }
 
-  return { attachUser, requireAuth, requireRole, requirePortal };
+  return { attachUser, requireAuth, requireRole, requireCapability, requirePortal };
 }

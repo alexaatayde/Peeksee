@@ -13,7 +13,7 @@ function fetchSequence(meStatus: number) {
         return Promise.resolve(
           new Response(
             meStatus === 200
-              ? JSON.stringify({ user: { id: 1, email: 'a@b.c', fullName: 'A User', role: 'healthworker', status: 'active' } })
+              ? JSON.stringify({ user: { id: 1, email: 'a@b.c', fullName: 'A User', role: 'healthworker', status: 'active', subrole: 'doctor' } })
               : JSON.stringify({ error: { code: 'UNAUTHORIZED' } }),
             { status: meStatus, headers: { 'Content-Type': 'application/json' } },
           ),

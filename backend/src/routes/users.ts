@@ -13,7 +13,12 @@ import { validate } from '../middleware/validate.js';
 import type { AuditService } from '../services/auditService.js';
 import { disconnectSessions } from '../socket/events.js';
 import { assertPasswordPolicy } from '../services/portalSettings.js';
+import { PROFESSIONAL_TITLES, SUBROLES, type Subrole } from '../lib/permissions.js';
 import { deleteUserRows, describeDependencies, protectedDependencies } from '../services/userDeletion.js';
+
+/** Authorization note for clinical-operator assignment (kept in audit_logs). */
+const AUTHORIZATION_NOTE_MIN = 10;
+const AUTHORIZATION_NOTE_MAX = 500;
 
 const createUserSchema = z.object({
   role: z.enum(['admin', 'healthworker']),
@@ -22,7 +27,23 @@ const createUserSchema = z.object({
   fullName: z.string().min(2).max(120),
   phone: z.string().max(40).optional(),
   facilityCode: z.string().max(40).optional(),
+  /** Health Worker accounts only. Omitted/null = not assigned (no clinic access). */
+  subrole: z.enum(SUBROLES).nullable().optional(),
+  professionalTitle: z.enum(PROFESSIONAL_TITLES).nullable().optional(),
+  authorizationNote: z.string().max(AUTHORIZATION_NOTE_MAX).optional(),
 });
+
+/** Clinic role of a Health Worker (PUT /:id/clinic-role, and Approve). */
+const clinicRoleSchema = z.object({
+  subrole: z.enum(SUBROLES).nullable(),
+  /** Display only; omitted = keep the current title. */
+  professionalTitle: z.enum(PROFESSIONAL_TITLES).nullable().optional(),
+  /** Required when the account becomes a clinical operator (doctor). */
+  authorizationNote: z.string().max(AUTHORIZATION_NOTE_MAX).optional(),
+});
+
+/** Approve: a Health Worker request needs its clinic role chosen at the same time. */
+const approveSchema = clinicRoleSchema.partial();
 
 const listQuerySchema = z.object({
   q: z.string().max(120).optional(),
@@ -33,6 +54,8 @@ const listQuerySchema = z.object({
   /** Facility code: the staff assigned to one facility (Facilities screen). */
   facility: z.string().max(40).optional(),
   status: z.enum(['pending', 'active', 'disabled']).optional(),
+  /** Health Worker clinic role; 'unassigned' = Health Workers still waiting for one. */
+  subrole: z.enum([...SUBROLES, 'unassigned']).optional(),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(10),
 });
@@ -107,14 +130,89 @@ function userIdParam(raw: string): number {
   return id;
 }
 
+/** Trimmed note, or a 400 when making someone a clinical operator without one.
+ *  A professional title alone never authorizes clinical operation. */
+function authorizationNoteFor(subrole: Subrole | null | undefined, note: string | undefined): string | null {
+  const trimmed = note?.trim() ?? '';
+  if (subrole === 'doctor' && trimmed.length < AUTHORIZATION_NOTE_MIN) {
+    throw new ApiError(
+      400,
+      'AUTHORIZATION_NOTE_REQUIRED',
+      `Record who authorized clinical operation and the training or credential reference (at least ${AUTHORIZATION_NOTE_MIN} characters).`,
+    );
+  }
+  return trimmed || null;
+}
+
+/** Ends every open session of one account (inside the caller's transaction).
+ *  Returns the session ids so the caller can drop their sockets after commit. */
+function revokeAllSessions(db: Database.Database, userId: number): string[] {
+  const jtis = (
+    db.prepare(`SELECT jti FROM sessions WHERE user_id = ? AND revoked_at IS NULL`).all(userId) as { jti: string }[]
+  ).map((r) => r.jti);
+  db.prepare(`UPDATE sessions SET revoked_at = datetime('now') WHERE user_id = ? AND revoked_at IS NULL`).run(userId);
+  return jtis;
+}
+
+/**
+ * Sets a Health Worker's clinic role and/or title (call inside a transaction).
+ * A subrole change ends every session of the account, so open pages and
+ * sockets pick up the new permissions at the next sign-in. Audited as
+ * user.clinic_role_assigned (subrole) and user.professional_title_changed (title only).
+ */
+function applyClinicRole(
+  db: Database.Database,
+  audit: AuditService,
+  actorId: number,
+  user: { id: number; subrole?: string | null; professional_title?: string | null },
+  next: { subrole: Subrole | null; professionalTitle?: string | null; note: string | null },
+): { subroleChanged: boolean; titleChanged: boolean; jtis: string[] } {
+  const fromSubrole = user.subrole ?? null;
+  const fromTitle = user.professional_title ?? null;
+  const toTitle = next.professionalTitle === undefined ? fromTitle : next.professionalTitle;
+  const subroleChanged = fromSubrole !== next.subrole;
+  const titleChanged = fromTitle !== toTitle;
+  let jtis: string[] = [];
+  if (subroleChanged) {
+    db.prepare(
+      `UPDATE users SET subrole = ?, professional_title = ?, subrole_assigned_at = datetime('now'),
+         subrole_assigned_by = ?, updated_at = datetime('now') WHERE id = ?`,
+    ).run(next.subrole, toTitle, actorId, user.id);
+    jtis = revokeAllSessions(db, user.id);
+    audit.log({
+      actorId,
+      action: 'user.clinic_role_assigned',
+      entityType: 'user',
+      entityId: user.id,
+      details: {
+        from: fromSubrole,
+        to: next.subrole,
+        professionalTitle: toTitle,
+        ...(next.note ? { authorizationNote: next.note } : {}),
+        sessionsRevoked: jtis.length,
+      },
+    });
+  } else if (titleChanged) {
+    db.prepare(`UPDATE users SET professional_title = ?, updated_at = datetime('now') WHERE id = ?`).run(toTitle, user.id);
+    audit.log({
+      actorId,
+      action: 'user.professional_title_changed',
+      entityType: 'user',
+      entityId: user.id,
+      details: { from: fromTitle, to: toTitle },
+    });
+  }
+  return { subroleChanged, titleChanged, jtis };
+}
+
 /** SuperAdmin user management: create Admins/Healthworkers directly, and
  *  approve/reject pending access requests (admin + healthworker) —
  *  all audit-logged. */
 export function createUsersRouter(db: Database.Database, config: AppConfig, audit: AuditService): Router {
   const router = Router();
-  const { requireRole, requirePortal } = createAuthMiddleware(db, config);
-  // Operator route group (portal-bound on top of the role checks).
-  const superadminOnly: RequestHandler[] = [requireRole('superadmin'), requirePortal('admin', 'healthworker')];
+  const { requireCapability, requirePortal } = createAuthMiddleware(db, config);
+  // Operator route group (portal-bound on top of the capability check: users.manage = SuperAdmin).
+  const superadminOnly: RequestHandler[] = [requireCapability('users.manage'), requirePortal('admin', 'healthworker')];
 
   router.get('/', ...superadminOnly, validate(listQuerySchema, 'query'), (req, res) => {
     const query = req.query as unknown as z.infer<typeof listQuerySchema>;
@@ -140,6 +238,12 @@ export function createUsersRouter(db: Database.Database, config: AppConfig, audi
     if (query.facility) {
       where.push('facility_id = (SELECT id FROM facilities WHERE code = ?)');
       args.push(query.facility);
+    }
+    if (query.subrole === 'unassigned') {
+      where.push(`role = 'healthworker' AND subrole IS NULL`);
+    } else if (query.subrole) {
+      where.push(`role = 'healthworker' AND subrole = ?`);
+      args.push(query.subrole);
     }
     if (query.scope === 'staff') {
       where.push(`role IN (${STAFF_ROLES.map(() => '?').join(', ')})`);
@@ -167,6 +271,7 @@ export function createUsersRouter(db: Database.Database, config: AppConfig, audi
             : null,
         createdAt: row.created_at,
         rejected: isRejected(db, row),
+        ...(row.role === 'healthworker' ? { subroleAssignedAt: row.subrole_assigned_at ?? null } : {}),
         ...(row.role === 'patient'
           ? {
               patientCode: (patientCode.get(row.id) as { patient_code: string | null } | undefined)?.patient_code ?? null,
@@ -186,6 +291,11 @@ export function createUsersRouter(db: Database.Database, config: AppConfig, audi
     const existing = db.prepare(`SELECT 1 FROM users WHERE email = ? COLLATE NOCASE`).get(body.email);
     if (existing) throw Errors.conflict('An account with this email already exists');
     assertPasswordPolicy(db, body.password);
+    if (body.role !== 'healthworker' && (body.subrole || body.professionalTitle)) {
+      throw new ApiError(400, 'VALIDATION', 'A clinic role and professional title apply to Health Worker accounts only');
+    }
+    const subrole = body.role === 'healthworker' ? (body.subrole ?? null) : null;
+    const note = authorizationNoteFor(subrole, body.authorizationNote);
 
     let facilityId: number | null = null;
     if (body.facilityCode) {
@@ -200,19 +310,30 @@ export function createUsersRouter(db: Database.Database, config: AppConfig, audi
     }
 
     const passwordHash = await hashPassword(body.password);
-    const result = db
-      .prepare(
-        `INSERT INTO users (email, password_hash, full_name, phone, role, status, facility_id)
-         VALUES (?, ?, ?, ?, ?, 'active', ?)`,
-      )
-      .run(body.email, passwordHash, body.fullName, body.phone ?? null, body.role, facilityId);
-    const id = Number(result.lastInsertRowid);
-    audit.log({ actorId: req.user!.id, action: 'user.created', entityType: 'user', entityId: id, details: { role: body.role } });
+    const actorId = req.user!.id;
+    const id = db.transaction(() => {
+      const result = db
+        .prepare(
+          `INSERT INTO users (email, password_hash, full_name, phone, role, status, facility_id, professional_title)
+           VALUES (?, ?, ?, ?, ?, 'active', ?, ?)`,
+        )
+        .run(body.email, passwordHash, body.fullName, body.phone ?? null, body.role, facilityId, body.professionalTitle ?? null);
+      const newId = Number(result.lastInsertRowid);
+      audit.log({ actorId, action: 'user.created', entityType: 'user', entityId: newId, details: { role: body.role } });
+      // A new account has no sessions, so assigning here revokes nothing.
+      if (subrole) {
+        applyClinicRole(db, audit, actorId, { id: newId, subrole: null, professional_title: body.professionalTitle ?? null }, {
+          subrole,
+          note,
+        });
+      }
+      return newId;
+    })();
     res.status(201).json({ user: toPublicUserResolved(db, findUserById(db, id)!) });
   }));
 
   /** Approve a pending (or previously rejected) access request (admin or healthworker). */
-  router.post('/:id/approve', ...superadminOnly, (req, res) => {
+  router.post('/:id/approve', ...superadminOnly, validate(approveSchema), (req, res) => {
     const user = findUserById(db, Number(req.params.id));
     if (!user) throw Errors.notFound('User');
     // Patient accounts are activated by verifying their email, not by approval.
@@ -220,15 +341,57 @@ export function createUsersRouter(db: Database.Database, config: AppConfig, audi
     if (user.status !== 'pending' && !isRejected(db, user)) {
       throw Errors.conflict('Only pending or rejected access requests can be approved');
     }
-    db.prepare(`UPDATE users SET status = 'active', updated_at = datetime('now') WHERE id = ?`).run(user.id);
-    audit.log({
-      actorId: req.user!.id,
-      action: 'user.approved',
-      entityType: 'user',
-      entityId: user.id,
-      details: { role: user.role },
-    });
+    const body = req.body as z.infer<typeof approveSchema>;
+    if (user.role !== 'healthworker' && (body.subrole || body.professionalTitle)) {
+      throw new ApiError(400, 'VALIDATION', 'A clinic role and professional title apply to Health Worker accounts only');
+    }
+    // A Health Worker is approved together with an explicit clinic role, so an
+    // approved account is never left with the old, undivided access.
+    const subrole = user.role === 'healthworker' ? (body.subrole ?? (user.subrole as Subrole | null) ?? null) : null;
+    if (user.role === 'healthworker' && !subrole) {
+      throw new ApiError(400, 'CLINIC_ROLE_REQUIRED', 'Choose a clinic role (Secretary or Doctor / Specialist) to approve this Health Worker');
+    }
+    const note = subrole !== (user.subrole ?? null) ? authorizationNoteFor(subrole, body.authorizationNote) : null;
+    const actorId = req.user!.id;
+    const jtis = db.transaction(() => {
+      db.prepare(`UPDATE users SET status = 'active', updated_at = datetime('now') WHERE id = ?`).run(user.id);
+      audit.log({
+        actorId,
+        action: 'user.approved',
+        entityType: 'user',
+        entityId: user.id,
+        details: { role: user.role, ...(subrole ? { subrole } : {}) },
+      });
+      if (user.role !== 'healthworker') return [] as string[];
+      return applyClinicRole(db, audit, actorId, user, { subrole, professionalTitle: body.professionalTitle, note }).jtis;
+    })();
+    disconnectSessions(jtis);
     res.json({ user: toPublicUserResolved(db, findUserById(db, user.id)!) });
+  });
+
+  /**
+   * Assign, change or clear a Health Worker's clinic role (and title).
+   * Doctor / Specialist (clinical operator) needs an authorization note, which
+   * goes to the append-only audit log. A subrole change signs the account out
+   * of every device and drops its live connections.
+   */
+  router.put('/:id/clinic-role', ...superadminOnly, validate(clinicRoleSchema), (req, res) => {
+    const user = findUserById(db, userIdParam(req.params.id));
+    if (!user) throw Errors.notFound('User');
+    if (user.role !== 'healthworker') {
+      throw Errors.conflict('Clinic roles apply to Health Worker accounts only');
+    }
+    const body = req.body as z.infer<typeof clinicRoleSchema>;
+    const note = body.subrole !== (user.subrole ?? null) ? authorizationNoteFor(body.subrole, body.authorizationNote) : null;
+    const result = db.transaction(() =>
+      applyClinicRole(db, audit, req.user!.id, user, { subrole: body.subrole, professionalTitle: body.professionalTitle, note }),
+    )();
+    disconnectSessions(result.jtis);
+    res.json({
+      user: toPublicUserResolved(db, findUserById(db, user.id)!),
+      changed: result.subroleChanged || result.titleChanged,
+      sessionsRevoked: result.jtis.length,
+    });
   });
 
   /** Reject a pending access request. The row is kept (audit trail), marked disabled. */

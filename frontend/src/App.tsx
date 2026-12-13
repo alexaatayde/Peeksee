@@ -40,6 +40,8 @@ import { SettingsAccount } from './pages/patient/SettingsAccount';
 import { SettingsDevices } from './pages/patient/SettingsDevices';
 import { OfflineChanges } from './pages/OfflineChanges';
 import { MyActivity } from './pages/MyActivity';
+import { RoleNotAssigned } from './pages/RoleNotAssigned';
+import { isUnassignedHealthWorker } from './lib/clinicRoles';
 import { portalForRole, portalHome, useAuth } from './stores/auth';
 
 // The Report Viewer carries react-pdf/pdfjs, so it loads on its own.
@@ -72,6 +74,10 @@ function RequireAuth({ children }: { children: ReactElement }) {
   // After a SuperAdmin reset with "require change": nothing else until a new password is set.
   if (user?.mustChangePassword) {
     return <Navigate to="/change-password" replace />;
+  }
+  // No clinic role yet: the server refuses every clinic call, so show why instead of empty pages.
+  if (isUnassignedHealthWorker(user)) {
+    return <RoleNotAssigned />;
   }
   return children;
 }

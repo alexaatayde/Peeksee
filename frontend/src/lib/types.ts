@@ -279,6 +279,12 @@ export interface ManagedUser {
   patientCode?: string | null;
   /** Patient accounts only. */
   emailVerified?: boolean;
+  /** Health Worker clinic role; null = not assigned. */
+  subrole?: string | null;
+  /** Display only. */
+  professionalTitle?: string | null;
+  /** Health Worker rows: when the clinic role was last set. */
+  subroleAssignedAt?: string | null;
 }
 
 /** GET /api/users/:id/deletion-check */

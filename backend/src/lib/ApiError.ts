@@ -17,6 +17,12 @@ export const Errors = {
   unauthorized: () => new ApiError(401, 'UNAUTHORIZED', 'Authentication required'),
   forbidden: (msg = 'You do not have permission to perform this action') =>
     new ApiError(403, 'FORBIDDEN', msg),
+  roleNotAssigned: () =>
+    new ApiError(
+      403,
+      'ROLE_NOT_ASSIGNED',
+      'Your clinic role has not been assigned yet. Ask a SuperAdmin to assign it before using the clinic portal.',
+    ),
   notFound: (what: string) => new ApiError(404, 'NOT_FOUND', `${what} not found`),
   conflict: (msg: string) => new ApiError(409, 'CONFLICT', msg),
   invalidCredentials: () => new ApiError(401, 'INVALID_CREDENTIALS', 'Invalid email or password'),

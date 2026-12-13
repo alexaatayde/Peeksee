@@ -82,7 +82,7 @@ function Where() {
 function renderAt(path: string, role: Role = 'superadmin') {
   useAuth.setState({
     status: 'signedIn',
-    user: { id: 1, email: `${role}@x.y`, fullName: 'System Admin', phone: null, role, status: 'active', facilityCode: null, lastLoginAt: null },
+    user: { id: 1, email: `${role}@x.y`, fullName: 'System Admin', phone: null, role, status: 'active', facilityCode: null, lastLoginAt: null, subrole: role === 'healthworker' ? 'doctor' : null },
     portal: role === 'healthworker' ? 'healthworker' : 'admin',
     patientId: null,
   });

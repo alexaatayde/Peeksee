@@ -7,6 +7,7 @@ import { useAuth } from '../stores/auth';
 import { UserMenu } from './admin/AdminShell';
 import { IcBell, IcChevronRight } from './admin/icons';
 import { Note, roleLabel } from './admin/ui';
+import { subroleLabel } from '../lib/clinicRoles';
 import { HelpMenu } from './HelpMenu';
 import {
   IconActivityLogs,
@@ -66,6 +67,7 @@ function titleFor(pathname: string): string {
 export function AppShell({ pathname, children }: { pathname: string; children: ReactNode }) {
   const [updateReady, setUpdateReady] = useState(false);
   const role = useAuth((s) => s.user?.role);
+  const subrole = useAuth((s) => s.user?.subrole);
   const title = titleFor(pathname);
   // Role-restricted entries (Users, Activity Logs) come from lib/access.
   const items = NAV_ITEMS.filter((item) => canAccessRoute(role, item.to));
@@ -92,7 +94,7 @@ export function AppShell({ pathname, children }: { pathname: string; children: R
           <Link to={home} style={{ display: 'block', flex: 'none' }}>
             <img src={logoUrl} alt="Peeksee" style={{ height: 28, width: 'auto', display: 'block' }} />
           </Link>
-          {role && <span className="chip">{roleLabel(role)}</span>}
+          {role && <span className="chip">{subroleLabel(subrole) ?? roleLabel(role)}</span>}
           <span className="sp" />
           <div className="tools" style={{ position: 'relative' }}>
             <NotificationsMenu pathname={pathname} buttonClassName="rb" badgeClassName="dot" icon={<IcBell />} />

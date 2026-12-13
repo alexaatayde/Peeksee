@@ -82,7 +82,7 @@ describe('Backups (/api/system/backups)', () => {
       'Images are encrypted',
     ]);
     expect(b.rowCounts.patients).toBe(1);
-    expect(b.latestMigration).toBe('025_camera_only_capture_source.sql');
+    expect(b.latestMigration).toBe('026_healthworker_subrole.sql');
 
     const dir = path.join(backupsDir(t.ctx.config), b.id);
     const dbFile = path.join(dir, 'peeksee.db');

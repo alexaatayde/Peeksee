@@ -5,6 +5,7 @@ import type { AppConfig } from './config.js';
 import { findUserById } from './db/index.js';
 import { isAccountLinked } from './services/accountLinking.js';
 import { verifyToken } from './lib/jwt.js';
+import { can } from './lib/permissions.js';
 import { AUTH_COOKIE } from './middleware/auth.js';
 import { sessionRoom, setSocketServer, STAFF_ROOM } from './socket/events.js';
 
@@ -45,6 +46,9 @@ export function attachSocket(server: HttpServer, db: Database.Database, config: 
     }
     socket.data.userId = user.id;
     socket.data.role = user.role;
+    // Clinic access is fixed for the life of the socket: a subrole change
+    // revokes the session, which disconnects this socket (disconnectSessions).
+    socket.data.clinic = can(user, 'clinic.access');
     socket.data.jti = payload.jti;
     next();
   });
@@ -54,7 +58,8 @@ export function attachSocket(server: HttpServer, db: Database.Database, config: 
     // Per-session room so ending a session also drops its live connection.
     if (socket.data.jti) socket.join(sessionRoom(socket.data.jti as string));
     // Operators share a room for unit-wide updates (appointment:update).
-    if (OPERATOR_ROLES.has(socket.data.role)) socket.join(STAFF_ROOM);
+    // A Health Worker with no assigned subrole is not an operator here.
+    if (OPERATOR_ROLES.has(socket.data.role) && socket.data.clinic) socket.join(STAFF_ROOM);
 
     socket.on('screening:join', (msg: unknown, ack?: (res: unknown) => void) => {
       const screeningId = Number((msg as { screeningId?: unknown } | null)?.screeningId);
@@ -77,6 +82,10 @@ export function attachSocket(server: HttpServer, db: Database.Database, config: 
       }
       // Room authorization: operators may join any screening; patients only
       // screenings linked to their own patient record.
+      if (OPERATOR_ROLES.has(socket.data.role) && !socket.data.clinic) {
+        respond({ ok: false, reason: 'role_not_assigned' });
+        return;
+      }
       if (!OPERATOR_ROLES.has(socket.data.role)) {
         const own = db
           .prepare(`SELECT 1 FROM patients WHERE id = ? AND user_id = ?`)

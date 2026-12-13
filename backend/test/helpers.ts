@@ -185,14 +185,21 @@ export async function insertActiveUser(
   role: string,
   email: string,
   password = 'password-123',
+  opts: {
+    /** Health Workers only. Default 'doctor' (the clinical operator these
+     *  fixtures always acted as); null = not assigned (fail-closed tests). */
+    subrole?: 'secretary' | 'doctor' | null;
+    professionalTitle?: string | null;
+  } = {},
 ): Promise<number> {
   const passwordHash = await hashPassword(password, TEST_HASH_OPTIONS);
+  const subrole = role === 'healthworker' ? (opts.subrole === undefined ? 'doctor' : opts.subrole) : null;
   const result = db
     .prepare(
-      `INSERT INTO users (email, password_hash, full_name, role, status, email_verified, email_verified_at)
-       VALUES (?, ?, ?, ?, 'active', 1, datetime('now'))`,
+      `INSERT INTO users (email, password_hash, full_name, role, status, email_verified, email_verified_at, subrole, professional_title)
+       VALUES (?, ?, ?, ?, 'active', 1, datetime('now'), ?, ?)`,
     )
-    .run(email, passwordHash, `Test ${role}`, role);
+    .run(email, passwordHash, `Test ${role}`, role, subrole, opts.professionalTitle ?? null);
   return Number(result.lastInsertRowid);
 }
 

@@ -38,6 +38,10 @@ export interface AuthUser {
   mustChangePassword?: boolean;
   /** Patients: a new email waiting for confirmation by link (audit M1); the account still uses `email`. */
   pendingEmail?: string | null;
+  /** Health Workers: 'secretary' | 'doctor'; null = not assigned (no clinic access). */
+  subrole?: string | null;
+  /** Display only; never decides access. */
+  professionalTitle?: string | null;
 }
 
 interface AuthState {

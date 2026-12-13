@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { IcBan, IcCheckCircle, IcClose, IcEdit, IcKey, IcPlus, IcSearch, IcTrash, IcUser } from '../components/admin/icons';
+import { IcBan, IcCheckCircle, IcClose, IcEdit, IcKey, IcPlus, IcSearch, IcShield, IcTrash, IcUser } from '../components/admin/icons';
 import { ResetPasswordModal } from '../components/admin/ResetPasswordModal';
 import {
   Badge,
@@ -20,7 +20,16 @@ import {
   useDebounced,
   type BadgeTone,
 } from '../components/admin/ui';
-import { ApiError, del, get, patch, post } from '../lib/api';
+import { ApiError, del, get, patch, post, put } from '../lib/api';
+import {
+  AUTHORIZATION_NOTE_MIN,
+  isUnassignedHealthWorker,
+  PROFESSIONAL_TITLES,
+  SUBROLE_OPTIONS,
+  subroleLabel,
+  titleLabel,
+  type Subrole,
+} from '../lib/clinicRoles';
 import type { DeletionCheck, ManagedUser, UserListResponse } from '../lib/types';
 import { useAuth } from '../stores/auth';
 
@@ -42,12 +51,14 @@ const STATUS_FILTERS: { value: StatusFilter; label: string }[] = [
   { value: 'pending', label: 'Pending' },
 ];
 
-type RoleFilter = 'all' | 'superadmin' | 'admin' | 'healthworker';
+type RoleFilter = 'all' | 'superadmin' | 'admin' | 'healthworker' | 'unassigned';
 const ROLE_FILTERS: { value: RoleFilter; label: string }[] = [
   { value: 'all', label: 'All' },
   { value: 'superadmin', label: 'SuperAdmin' },
   { value: 'admin', label: 'Admin' },
   { value: 'healthworker', label: 'Health Worker' },
+  // Health Workers who can't use the clinic portal until a role is assigned.
+  { value: 'unassigned', label: 'Role not assigned' },
 ];
 
 const isPatient = (u: ManagedUser) => u.role === 'patient';
@@ -66,6 +77,7 @@ const canDeactivate = (u: ManagedUser) => u.status === 'active' || (u.status ===
 
 type Dialog =
   | { kind: 'create' }
+  | { kind: 'clinicRole'; user: ManagedUser; approve: boolean }
   | { kind: 'edit'; user: ManagedUser }
   | { kind: 'reset'; user: ManagedUser }
   | { kind: 'deactivate'; user: ManagedUser }
@@ -99,19 +111,233 @@ function useActiveFacilities(): Facility[] {
   return facilities;
 }
 
+/** Clinic role (decides access), professional title (display only) and the
+ *  authorization note a Doctor / Specialist assignment needs. */
+interface ClinicRoleValue {
+  subrole: Subrole | '';
+  professionalTitle: string;
+  authorizationNote: string;
+}
+
+function ClinicRoleFields({
+  value,
+  onChange,
+  noteRequired,
+  allowUnassigned,
+  idPrefix,
+}: {
+  value: ClinicRoleValue;
+  onChange: (next: ClinicRoleValue) => void;
+  noteRequired: boolean;
+  allowUnassigned: boolean;
+  idPrefix: string;
+}) {
+  return (
+    <>
+      <fieldset className="full" style={{ border: 0, margin: 0, padding: 0, display: 'grid', gap: 8 }}>
+        <legend className="t1" style={{ marginBottom: 6 }}>
+          Clinic role
+        </legend>
+        {SUBROLE_OPTIONS.map((o) => (
+          <label key={o.value} style={{ display: 'flex', gap: 10, alignItems: 'flex-start', cursor: 'pointer' }}>
+            <input
+              type="radio"
+              name={`${idPrefix}-subrole`}
+              id={`${idPrefix}-subrole-${o.value}`}
+              checked={value.subrole === o.value}
+              onChange={() => onChange({ ...value, subrole: o.value })}
+              style={{ marginTop: 4 }}
+            />
+            <span>
+              <span className="t1" style={{ display: 'block' }}>
+                {o.label}
+              </span>
+              <span className="t2" style={{ display: 'block' }}>
+                {o.hint}
+              </span>
+            </span>
+          </label>
+        ))}
+        {allowUnassigned && (
+          <label style={{ display: 'flex', gap: 10, alignItems: 'flex-start', cursor: 'pointer' }}>
+            <input
+              type="radio"
+              name={`${idPrefix}-subrole`}
+              id={`${idPrefix}-subrole-none`}
+              checked={value.subrole === ''}
+              onChange={() => onChange({ ...value, subrole: '' })}
+              style={{ marginTop: 4 }}
+            />
+            <span>
+              <span className="t1" style={{ display: 'block' }}>
+                Not assigned
+              </span>
+              <span className="t2" style={{ display: 'block' }}>
+                Can sign in but can't use the clinic portal.
+              </span>
+            </span>
+          </label>
+        )}
+      </fieldset>
+      <Field
+        label="Professional title"
+        htmlFor={`${idPrefix}-title`}
+        hint="Shown on the account only. It never grants or removes access."
+        full
+      >
+        <select
+          id={`${idPrefix}-title`}
+          className="inp"
+          value={value.professionalTitle}
+          onChange={(e) => onChange({ ...value, professionalTitle: e.target.value })}
+        >
+          <option value="">Not set</option>
+          {PROFESSIONAL_TITLES.map((t) => (
+            <option key={t.value} value={t.value}>
+              {t.label}
+            </option>
+          ))}
+        </select>
+      </Field>
+      {value.subrole === 'doctor' && (
+        <Field
+          label={noteRequired ? 'Authorization note (required)' : 'Authorization note'}
+          htmlFor={`${idPrefix}-note`}
+          hint="Who authorized clinical operation, and the training or credential reference. Kept in the Activity Logs."
+          full
+        >
+          <textarea
+            id={`${idPrefix}-note`}
+            className="inp"
+            rows={3}
+            maxLength={500}
+            value={value.authorizationNote}
+            onChange={(e) => onChange({ ...value, authorizationNote: e.target.value })}
+            style={{ minHeight: 84, resize: 'vertical' }}
+          />
+        </Field>
+      )}
+    </>
+  );
+}
+
+/** Client-side mirror of the server rule (the server re-checks). */
+function clinicRoleError(value: ClinicRoleValue, noteRequired: boolean): string | null {
+  if (value.subrole === 'doctor' && noteRequired && value.authorizationNote.trim().length < AUTHORIZATION_NOTE_MIN) {
+    return `Add an authorization note (at least ${AUTHORIZATION_NOTE_MIN} characters) before making this account a Doctor / Specialist.`;
+  }
+  return null;
+}
+
+function clinicRoleBody(value: ClinicRoleValue) {
+  return {
+    subrole: value.subrole || null,
+    professionalTitle: value.professionalTitle || null,
+    ...(value.authorizationNote.trim() ? { authorizationNote: value.authorizationNote.trim() } : {}),
+  };
+}
+
+/** Assign / change a Health Worker's clinic role, or approve a Health Worker
+ *  access request together with its role. */
+function ClinicRoleModal({
+  user,
+  approve,
+  onClose,
+  onDone,
+}: {
+  user: ManagedUser;
+  approve: boolean;
+  onClose: () => void;
+  onDone: (message: string) => void;
+}) {
+  const current = (user.subrole === 'secretary' || user.subrole === 'doctor' ? user.subrole : '') as Subrole | '';
+  const [value, setValue] = useState<ClinicRoleValue>({
+    subrole: current,
+    professionalTitle: user.professionalTitle ?? '',
+    authorizationNote: '',
+  });
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const roleChanges = value.subrole !== current;
+  const noteRequired = roleChanges && value.subrole === 'doctor';
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (approve && !value.subrole) return setError('Choose a clinic role to approve this Health Worker.');
+    const invalid = clinicRoleError(value, noteRequired);
+    if (invalid) return setError(invalid);
+    setBusy(true);
+    setError(null);
+    try {
+      const body = clinicRoleBody(value);
+      const label = subroleLabel(body.subrole) ?? 'not assigned';
+      if (approve) {
+        await post(`/api/users/${user.id}/approve`, body);
+        onDone(`${user.fullName} was approved as ${label}.`);
+      } else {
+        const res = await put<{ changed: boolean; sessionsRevoked: number }>(`/api/users/${user.id}/clinic-role`, body);
+        onDone(
+          !res.changed
+            ? `Nothing changed for ${user.fullName}.`
+            : roleChanges
+              ? `${user.fullName}'s clinic role is now ${label}.${res.sessionsRevoked > 0 ? ` They were signed out of ${res.sessionsRevoked} session${res.sessionsRevoked === 1 ? '' : 's'}.` : ''}`
+              : `${user.fullName}'s professional title was updated.`,
+        );
+      }
+    } catch (err) {
+      setError(friendlyError(err, approve ? `Unable to approve ${user.fullName}` : 'Unable to save the clinic role'));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal title={approve ? `Approve ${user.fullName}` : `Clinic role: ${user.fullName}`} icon={<IcShield />} onClose={onClose} wide>
+      <p style={{ margin: 0, color: '#2C4A75' }}>
+        {approve
+          ? 'Health Workers are approved together with their clinic role.'
+          : 'The clinic role decides what this Health Worker can do. Changing it signs them out of every device.'}
+      </p>
+      <form className="form" onSubmit={(e) => void submit(e)}>
+        <ClinicRoleFields value={value} onChange={setValue} noteRequired={noteRequired} allowUnassigned={!approve} idPrefix="cr" />
+        {error && (
+          <div className="full">
+            <Note role="alert">{error}</Note>
+          </div>
+        )}
+        <div className="full" style={modalActions}>
+          <button className="btn2" type="button" onClick={onClose}>
+            Cancel
+          </button>
+          <button className="btn" type="submit" disabled={busy}>
+            {busy ? 'Saving…' : approve ? 'Approve' : 'Save clinic role'}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
 function CreateUserModal({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
   const [form, setForm] = useState({ role: 'admin', fullName: '', email: '', password: '', facilityCode: '' });
+  const [clinicRole, setClinicRole] = useState<ClinicRoleValue>({ subrole: '', professionalTitle: '', authorizationNote: '' });
+  const healthWorker = form.role === 'healthworker';
   const facilities = useActiveFacilities();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
+    const invalid = healthWorker ? clinicRoleError(clinicRole, true) : null;
+    if (invalid) return setError(invalid);
     setBusy(true);
     setError(null);
     try {
       const { facilityCode, ...rest } = form;
-      await post('/api/users', facilityCode ? { ...rest, facilityCode } : rest);
+      await post('/api/users', {
+        ...rest,
+        ...(facilityCode ? { facilityCode } : {}),
+        ...(healthWorker ? clinicRoleBody(clinicRole) : {}),
+      });
       onCreated();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to create the account');
@@ -167,6 +393,9 @@ function CreateUserModal({ onClose, onCreated }: { onClose: () => void; onCreate
             onChange={(e) => setForm({ ...form, password: e.target.value })}
           />
         </Field>
+        {healthWorker && (
+          <ClinicRoleFields value={clinicRole} onChange={setClinicRole} noteRequired allowUnassigned idPrefix="new" />
+        )}
         {error && (
           <div className="full">
             <Note role="alert">{error}</Note>
@@ -561,7 +790,10 @@ export function Users() {
     try {
       const params = new URLSearchParams({ page: String(page), pageSize: String(PAGE_SIZE) });
       if (accountType !== 'all') params.set('scope', accountType);
-      if (accountType === 'staff' && role !== 'all') params.set('role', role);
+      if (accountType === 'staff' && role === 'unassigned') {
+        params.set('role', 'healthworker');
+        params.set('subrole', 'unassigned');
+      } else if (accountType === 'staff' && role !== 'all') params.set('role', role);
       if (status) params.set('status', status);
       if (search) params.set('q', search);
       if (facility) params.set('facility', facility);
@@ -742,8 +974,21 @@ export function Users() {
                     </span>
                   </span>
                 </span>
-                <span>
-                  <Badge tone="neu">{roleLabel(u.role)}</Badge>
+                <span style={{ minWidth: 0 }}>
+                  {u.role === 'healthworker' ? (
+                    <>
+                      {isUnassignedHealthWorker(u) ? (
+                        <Badge tone="warn">Role not assigned</Badge>
+                      ) : (
+                        <Badge tone="neu">{subroleLabel(u.subrole)}</Badge>
+                      )}
+                      <span className="t2" style={{ display: 'block', marginTop: 4 }}>
+                        Health Worker{titleLabel(u.professionalTitle) ? ` · ${titleLabel(u.professionalTitle)}` : ''}
+                      </span>
+                    </>
+                  ) : (
+                    <Badge tone="neu">{roleLabel(u.role)}</Badge>
+                  )}
                 </span>
                 <span className="t2">
                   {patient ? (u.patientCode ?? 'No Patient ID') : (u.facilityName ?? (u.role === 'superadmin' ? 'All facilities' : '—'))}
@@ -766,7 +1011,9 @@ export function Users() {
                         type="button"
                         aria-label={`Approve ${u.fullName}`}
                         disabled={busy === u.id}
-                        onClick={() => void act(u, 'approve')}
+                        onClick={() =>
+                          u.role === 'healthworker' ? openDialog({ kind: 'clinicRole', user: u, approve: true }) : void act(u, 'approve')
+                        }
                       >
                         <IcCheckCircle />
                       </button>
@@ -782,6 +1029,17 @@ export function Users() {
                     </>
                   ) : (
                     <>
+                      {u.role === 'healthworker' && !u.rejected && (
+                        <button
+                          className="kb"
+                          type="button"
+                          aria-label={`Clinic role for ${u.fullName}`}
+                          title="Assign or change the clinic role"
+                          onClick={() => openDialog({ kind: 'clinicRole', user: u, approve: false })}
+                        >
+                          <IcShield />
+                        </button>
+                      )}
                       {!patient && !u.rejected && (
                         <button
                           className="kb"
@@ -801,7 +1059,9 @@ export function Users() {
                           aria-label={`Approve ${u.fullName}`}
                           title="Rejected request: approve to grant access"
                           disabled={busy === u.id}
-                          onClick={() => void act(u, 'approve')}
+                          onClick={() =>
+                            u.role === 'healthworker' ? openDialog({ kind: 'clinicRole', user: u, approve: true }) : void act(u, 'approve')
+                          }
                         >
                           <IcCheckCircle />
                         </button>
@@ -871,6 +1131,9 @@ export function Users() {
       </Note>
 
       {dialog?.kind === 'create' && <CreateUserModal onClose={() => setDialog(null)} onCreated={closeAndReload} />}
+      {dialog?.kind === 'clinicRole' && (
+        <ClinicRoleModal user={dialog.user} approve={dialog.approve} onClose={() => setDialog(null)} onDone={doneWith} />
+      )}
       {dialog?.kind === 'edit' && <EditUserModal user={dialog.user} onClose={() => setDialog(null)} onSaved={closeAndReload} />}
       {dialog?.kind === 'reset' && <ResetPasswordModal user={dialog.user} onClose={closeAndReload} />}
       {dialog?.kind === 'deactivate' && (

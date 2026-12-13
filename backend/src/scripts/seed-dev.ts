@@ -34,21 +34,49 @@ async function main(): Promise<void> {
   );
   for (const f of facilities) insertFacility.run(f);
 
-  const seedUsers = [
+  // Synthetic accounts only. Health Workers get an explicit clinic role here
+  // (development fixtures); real accounts are assigned by a SuperAdmin.
+  const seedUsers: {
+    env: readonly [string, string];
+    role: string;
+    fullName: string;
+    facilityCode: string | null;
+    subrole?: 'secretary' | 'doctor';
+    professionalTitle?: string;
+  }[] = [
     {
-      env: ['SEED_ADMIN_EMAIL', 'SEED_ADMIN_PASSWORD'] as const,
+      env: ['SEED_ADMIN_EMAIL', 'SEED_ADMIN_PASSWORD'],
       role: 'admin',
       fullName: 'Dev Administrator',
       facilityCode: 'RHU-LIPA-01',
     },
     {
-      env: ['SEED_HEALTHWORKER_EMAIL', 'SEED_HEALTHWORKER_PASSWORD'] as const,
+      // A trained nurse authorized as a clinical operator (decision D1).
+      env: ['SEED_HEALTHWORKER_EMAIL', 'SEED_HEALTHWORKER_PASSWORD'],
       role: 'healthworker',
       fullName: 'Jean Grey, RN',
       facilityCode: 'RHU-LIPA-01',
+      subrole: 'doctor',
+      professionalTitle: 'nurse',
     },
     {
-      env: ['SEED_PATIENT_EMAIL', 'SEED_PATIENT_PASSWORD'] as const,
+      env: ['SEED_SECRETARY_EMAIL', 'SEED_SECRETARY_PASSWORD'],
+      role: 'healthworker',
+      fullName: 'Pepper Potts',
+      facilityCode: 'RHU-LIPA-01',
+      subrole: 'secretary',
+      professionalTitle: 'administrative_staff',
+    },
+    {
+      env: ['SEED_DOCTOR_EMAIL', 'SEED_DOCTOR_PASSWORD'],
+      role: 'healthworker',
+      fullName: 'Dr. Stephen Strange',
+      facilityCode: 'RHU-LIPA-01',
+      subrole: 'doctor',
+      professionalTitle: 'ophthalmologist',
+    },
+    {
+      env: ['SEED_PATIENT_EMAIL', 'SEED_PATIENT_PASSWORD'],
       role: 'patient',
       fullName: 'Dev Patient',
       facilityCode: null,
@@ -60,7 +88,14 @@ async function main(): Promise<void> {
     const email = process.env[emailEnv];
     const password = process.env[passwordEnv];
     if (!email || !password) continue;
-    if (findUserByEmail(db, email)) continue;
+    const existing = findUserByEmail(db, email);
+    if (existing) {
+      // Never reassigns an existing account: that is a SuperAdmin decision.
+      if (existing.role === 'healthworker' && !existing.subrole) {
+        console.log(`${email} exists without a clinic role: assign one in SuperAdmin → Users`);
+      }
+      continue;
+    }
 
     const passwordHash = await hashPassword(password);
     const facilityId = s.facilityCode
@@ -68,11 +103,22 @@ async function main(): Promise<void> {
       : null;
     const result = db
       .prepare(
-        `INSERT INTO users (email, password_hash, full_name, role, status, facility_id, email_verified, email_verified_at)
-         VALUES (?, ?, ?, ?, 'active', ?, 1, datetime('now'))`,
+        `INSERT INTO users (email, password_hash, full_name, role, status, facility_id, email_verified, email_verified_at,
+                            subrole, professional_title, subrole_assigned_at)
+         VALUES (?, ?, ?, ?, 'active', ?, 1, datetime('now'), ?, ?, CASE WHEN ? IS NULL THEN NULL ELSE datetime('now') END)`,
       )
-      .run(email, passwordHash, s.fullName, s.role, facilityId);
-    console.log(`seeded ${s.role}: ${email} (id ${Number(result.lastInsertRowid)})`);
+      .run(email, passwordHash, s.fullName, s.role, facilityId, s.subrole ?? null, s.professionalTitle ?? null, s.subrole ?? null);
+    const id = Number(result.lastInsertRowid);
+    if (s.subrole) {
+      audit.log({
+        actorId: null,
+        action: 'user.clinic_role_assigned',
+        entityType: 'user',
+        entityId: id,
+        details: { from: null, to: s.subrole, professionalTitle: s.professionalTitle ?? null, authorizationNote: 'Development seed (synthetic account)' },
+      });
+    }
+    console.log(`seeded ${s.role}${s.subrole ? ` (${s.subrole})` : ''}: ${email} (id ${id})`);
   }
 
   // Sample patients (verified) so the Phase 2 dashboard/patients screens have
