@@ -326,7 +326,8 @@ export interface ReportListResponse {
   total: number;
   page: number;
   pageSize: number;
-  counts: { all: number; released: number; pending: number };
+  /** `open` / `review`: Screening Sessions filters (P4). */
+  counts: { all: number; released: number; pending: number; open?: number; review?: number };
 }
 
 export type AppointmentStatus = 'pending' | 'confirmed' | 'completed' | 'declined' | 'cancelled';
@@ -650,4 +651,36 @@ export interface SystemSettingsResponse {
     cookieSecure: boolean;
     emailVerificationTtlMinutes: number;
   };
+}
+
+/** `GET /api/dashboard/summary` (P4): one section per dashboard capability.
+ *  A section the caller may not see is absent. Front-desk rows never carry
+ *  a linked screening. */
+export interface FrontDeskSummary {
+  counts: { today: number; pendingRequests: number; confirmedUpcoming: number; registeredThisWeek: number };
+  pendingRequests: AppointmentRow[];
+  today: AppointmentRow[];
+  upcomingConfirmed: AppointmentRow[];
+  recentPatients: { id: PatientUuid; patientCode: string | null; patientName: string; createdAt: string }[];
+}
+
+export interface ClinicalSummary {
+  counts: { todayConfirmed: number; awaitingScreening: number; sessionsOpen: number; awaitingReview: number; finishedToday: number };
+  todayConfirmed: AppointmentRow[];
+  openSessions: {
+    id: number;
+    status: Screening['status'];
+    createdAt: string;
+    startedAt: string | null;
+    patientId: PatientUuid;
+    patientCode: string | null;
+    patientName: string;
+  }[];
+}
+
+export interface DashboardSummary {
+  clinicToday: string;
+  timeZone: string;
+  frontDesk?: FrontDeskSummary;
+  clinical?: ClinicalSummary;
 }

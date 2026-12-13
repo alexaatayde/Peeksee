@@ -100,10 +100,8 @@ describe('clinic shell by role', () => {
   it('Secretary: front-desk pages only; a clinical URL sends them home', async () => {
     renderAs('/appointments', { subrole: 'secretary' });
     await screen.findByRole('navigation', { name: 'Main Navigation' });
-    const labels = navLabels();
-    expect(labels).toEqual(expect.arrayContaining(['Dashboard', 'Patients', 'Appointments', 'Settings']));
-    expect(labels).not.toContain('Patient Reports');
-    expect(labels).not.toContain('My Activity');
+    // P4: the Secretary portal's own sidebar, in order.
+    expect(navLabels()).toEqual(['Dashboard', 'Register Patient', 'Book Appointment', 'Appointments', 'Patient Directory', 'Settings']);
   });
 
   it.each(['/reports', '/screenings/new', '/my-activity'])('Secretary opening %s directly lands on the dashboard', async (path) => {
@@ -114,8 +112,16 @@ describe('clinic shell by role', () => {
   it('Doctor: clinical pages, no patient registration', async () => {
     renderAs('/patients/new', { subrole: 'doctor' });
     expect(await screen.findByTestId('where')).toHaveTextContent('/dashboard');
-    const labels = navLabels();
-    expect(labels).toEqual(expect.arrayContaining(['Patient Reports', 'My Activity', 'Appointments']));
+    // P4: the Doctor / Specialist portal's own sidebar, in order.
+    expect(navLabels()).toEqual([
+      'Dashboard',
+      'Confirmed Appointments',
+      'Screening Sessions',
+      'Patients',
+      'Patient Reports',
+      'My Activity',
+      'Settings',
+    ]);
   });
 });
 

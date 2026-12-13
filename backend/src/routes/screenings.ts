@@ -77,10 +77,14 @@ const activeScreeningExists = (existing: { id: number; status: string; appointme
 
 /** Patient Reports index: Released vs Pending (any non-cancelled screening
  *  whose results have not been released yet). 'completed' is accepted as an
- *  old name for 'released'. */
+ *  old name for 'released'. Screening Sessions (P4) also filters by 'open'
+ *  (started, not finished) and 'review' (finished, awaiting release). */
+/** Started and not yet finished (Screening Sessions "In progress"). */
+const OPEN_SQL = `s.status IN ('in_progress', 'captured', 'analyzed')`;
+
 const listQuerySchema = z.object({
   q: z.string().max(120).optional(),
-  status: z.enum(['released', 'completed', 'pending']).optional(),
+  status: z.enum(['released', 'completed', 'pending', 'open', 'review']).optional(),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(8),
   sort: z.enum(['name', 'code', 'date']).default('date'),
@@ -333,16 +337,22 @@ export function createScreeningsRouter(
     const counts = db
       .prepare(
         `SELECT count(*) AS total,
-                coalesce(sum(CASE WHEN s.status = 'released' THEN 1 ELSE 0 END), 0) AS released
+                coalesce(sum(CASE WHEN s.status = 'released' THEN 1 ELSE 0 END), 0) AS released,
+                coalesce(sum(CASE WHEN ${OPEN_SQL} THEN 1 ELSE 0 END), 0) AS open,
+                coalesce(sum(CASE WHEN s.status = 'pending_review' THEN 1 ELSE 0 END), 0) AS review
          ${base}`,
       )
-      .get(...args) as { total: number; released: number };
+      .get(...args) as { total: number; released: number; open: number; review: number };
     const wantReleased = query.status === 'released' || query.status === 'completed';
     const statusClause = wantReleased
       ? ` AND s.status = 'released'`
       : query.status === 'pending'
         ? ` AND s.status != 'released'`
-        : '';
+        : query.status === 'open'
+          ? ` AND ${OPEN_SQL}`
+          : query.status === 'review'
+            ? ` AND s.status = 'pending_review'`
+            : '';
     const orderBy =
       query.sort === 'name'
         ? 'p.full_name COLLATE NOCASE, s.created_at DESC'
@@ -363,14 +373,22 @@ export function createScreeningsRouter(
         return { ...r, classification: screeningResultSummary(db, r.id).classification };
       });
     const pending = counts.total - counts.released;
-    const total = wantReleased ? counts.released : query.status === 'pending' ? pending : counts.total;
+    const total = wantReleased
+      ? counts.released
+      : query.status === 'pending'
+        ? pending
+        : query.status === 'open'
+          ? counts.open
+          : query.status === 'review'
+            ? counts.review
+            : counts.total;
     res.json({
       screenings: rows,
       total,
       page: query.page,
       pageSize: query.pageSize,
       // `completed` mirrors `released` for older clients.
-      counts: { all: counts.total, released: counts.released, completed: counts.released, pending },
+      counts: { all: counts.total, released: counts.released, completed: counts.released, pending, open: counts.open, review: counts.review },
     });
   });
 

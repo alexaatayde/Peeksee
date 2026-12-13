@@ -456,8 +456,8 @@ describe('return paths', () => {
     expect(highlighted).toHaveLength(1);
     expect(highlighted[0]).toHaveTextContent('Ana Reyes');
 
-    fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'confirmed' } });
-    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes('status=confirmed'))).toBe(true));
+    fireEvent.change(screen.getByLabelText('Date'), { target: { value: '2030-01-16' } });
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes('date=2030-01-16'))).toBe(true));
     fireEvent.click(screen.getByRole('link', { name: '← Back to patient record' }));
     expect(await screen.findByText(`Record /patients/${PATIENT_ID} state=${JSON.stringify({ from: LIST_FROM })}`)).toBeInTheDocument();
   });

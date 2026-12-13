@@ -9,6 +9,9 @@ import type { DashboardScreening, DashboardStats } from '../lib/types';
 import { canAccessRoute } from '../lib/access';
 import { useAuth } from '../stores/auth';
 import { useMeta } from '../stores/meta';
+import { clinicPortalOf } from '../lib/clinicNav';
+import { DoctorDashboard } from './DoctorDashboard';
+import { SecretaryDashboard } from './SecretaryDashboard';
 
 const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const MONTH_LONG = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -263,8 +266,17 @@ function CalendarPanel({ screeningDays, clinicToday }: { screeningDays: Record<s
 
 /* --------------------------------------------------------------- dashboard */
 
-/** Clinic dashboard (Admin / Health Worker) with real counts from GET /api/dashboard/stats. */
+/** /dashboard: a Health Worker's portal dashboard by clinic role (P4);
+ *  Admins keep the combined clinic dashboard. */
 export function Dashboard() {
+  const portal = useAuth((s) => clinicPortalOf(s.user?.role, s.user?.subrole));
+  if (portal === 'secretary') return <SecretaryDashboard />;
+  if (portal === 'doctor') return <DoctorDashboard />;
+  return <ClinicDashboard />;
+}
+
+/** Combined clinic dashboard (Admin) with real counts from GET /api/dashboard/stats. */
+function ClinicDashboard() {
   const user = useAuth((s) => s.user);
   const role = user?.role;
   const inferenceMode = useMeta((s) => s.modes?.inference);

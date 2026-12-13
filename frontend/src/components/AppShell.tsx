@@ -1,5 +1,5 @@
-import { useEffect, useState, type ReactNode } from 'react';
-import { Link, Navigate, NavLink } from 'react-router-dom';
+import { useEffect, useState, type ComponentType, type ReactNode } from 'react';
+import { Link, Navigate } from 'react-router-dom';
 import logoUrl from '../assets/peeksee-logo.png';
 import { canAccessRoute, homeRoute } from '../lib/access';
 import { applyPendingUpdate } from '../lib/pwa';
@@ -7,11 +7,13 @@ import { useAuth } from '../stores/auth';
 import { UserMenu } from './admin/AdminShell';
 import { IcBell, IcChevronRight } from './admin/icons';
 import { Note, roleLabel } from './admin/ui';
-import { subroleLabel } from '../lib/clinicRoles';
+import { subroleLabel, titleLabel } from '../lib/clinicRoles';
+import { activeNavItem, clinicNavFor, clinicPageTitle, clinicPortalOf, PORTAL_HEADING, type NavIcon } from '../lib/clinicNav';
 import { HelpMenu } from './HelpMenu';
 import {
   IconActivityLogs,
   IconAppointments,
+  IconCamera,
   IconDashboard,
   IconHelp,
   IconPatients,
@@ -24,38 +26,18 @@ import { SyncStatus } from './SyncStatus';
 import '../styles/admin.css';
 import '../styles/hw.css';
 
-const NAV_ITEMS = [
-  { to: '/dashboard', label: 'Dashboard', icon: IconDashboard },
-  { to: '/patients', label: 'Patients', icon: IconPatients },
-  { to: '/reports', label: 'Patient Reports', icon: IconReports },
-  { to: '/appointments', label: 'Appointments', icon: IconAppointments },
-  { to: '/activity-logs', label: 'Activity Logs', icon: IconActivityLogs },
-  { to: '/my-activity', label: 'My Activity', icon: IconActivityLogs },
-  { to: '/settings', label: 'Settings', icon: IconSettings },
-  // Users lives in the SuperAdmin portal now; the item stays for SuperAdmins.
-  { to: '/admin/users', label: 'Users', icon: IconUsers },
-];
-
-const PAGE_TITLES: Record<string, string> = {
-  '/dashboard': 'Dashboard',
-  '/patients': 'Patients',
-  '/reports': 'Patient Reports',
-  '/appointments': 'Appointments',
-  '/activity-logs': 'Activity Logs',
-  '/my-activity': 'My Activity',
-  '/settings': 'Settings',
-  '/users': 'Users',
+const NAV_ICONS: Record<NavIcon, ComponentType<{ className?: string }>> = {
+  dashboard: IconDashboard,
+  register: IconPatients,
+  book: IconAppointments,
+  appointments: IconAppointments,
+  patients: IconPatients,
+  screenings: IconCamera,
+  reports: IconReports,
+  activity: IconActivityLogs,
+  settings: IconSettings,
+  users: IconUsers,
 };
-
-function titleFor(pathname: string): string {
-  if (PAGE_TITLES[pathname]) return PAGE_TITLES[pathname];
-  if (pathname === '/patients/new') return 'New Patient';
-  if (pathname === '/offline-changes') return 'Offline changes';
-  if (pathname.startsWith('/patients/')) return 'Patient Record';
-  if (pathname === '/screenings/new') return 'New Screening';
-  if (pathname.startsWith('/screenings/')) return 'Screening Session';
-  return 'Peeksee';
-}
 
 /**
  * Clinic portal shell (Admin / Health Worker, and SuperAdmins on clinic
@@ -68,11 +50,16 @@ export function AppShell({ pathname, children }: { pathname: string; children: R
   const [updateReady, setUpdateReady] = useState(false);
   const role = useAuth((s) => s.user?.role);
   const subrole = useAuth((s) => s.user?.subrole);
-  const title = titleFor(pathname);
-  // Role-restricted entries (Users, Activity Logs) come from lib/access.
-  // A Health Worker's clinic role narrows the clinic pages (P3).
+  const professionalTitle = useAuth((s) => s.user?.professionalTitle);
+  // A Health Worker's clinic role picks the portal (P4): Secretary or
+  // Doctor / Specialist sidebar. Every entry passes lib/access as well.
   const clinicRole = role === 'healthworker' ? (subrole ?? null) : undefined;
-  const items = NAV_ITEMS.filter((item) => canAccessRoute(role, item.to, clinicRole));
+  const portal = clinicPortalOf(role, subrole);
+  const title = clinicPageTitle(pathname, portal);
+  const items = clinicNavFor(role, subrole);
+  const active = activeNavItem(items, pathname);
+  const portalLabel = subroleLabel(subrole);
+  const titleText = portalLabel ? titleLabel(professionalTitle) : null;
 
   // PWA update prompt (new build waiting in the service worker).
   useEffect(() => {
@@ -96,7 +83,11 @@ export function AppShell({ pathname, children }: { pathname: string; children: R
           <Link to={home} style={{ display: 'block', flex: 'none' }}>
             <img src={logoUrl} alt="Peeksee" style={{ height: 28, width: 'auto', display: 'block' }} />
           </Link>
-          {role && <span className="chip">{subroleLabel(subrole) ?? roleLabel(role)}</span>}
+          {role && (
+            <span className="chip" title={titleText ? `${portalLabel} · ${titleText}` : undefined}>
+              {portalLabel ?? roleLabel(role)}
+            </span>
+          )}
           <span className="sp" />
           <div className="tools" style={{ position: 'relative' }}>
             <NotificationsMenu pathname={pathname} buttonClassName="rb" badgeClassName="dot" icon={<IcBell />} />
@@ -107,13 +98,17 @@ export function AppShell({ pathname, children }: { pathname: string; children: R
 
         <div className="row">
           <nav className="side hw" aria-label="Main Navigation" data-purpose="left-navigation-sidebar">
-            <p className="ng">Clinic</p>
-            {items.map(({ to, label, icon: Icon }) => (
-              <NavLink key={to} to={to} className={({ isActive }) => (isActive ? 'ni on' : 'ni')}>
-                <Icon className="w-[18px] h-[18px]" />
-                {label}
-              </NavLink>
-            ))}
+            <p className="ng">{PORTAL_HEADING[portal]}</p>
+            {items.map(({ to, label, icon }) => {
+              const Icon = NAV_ICONS[icon];
+              const on = to === active;
+              return (
+                <Link key={to} to={to} className={on ? 'ni on' : 'ni'} aria-current={on ? 'page' : undefined}>
+                  <Icon className="w-[18px] h-[18px]" />
+                  {label}
+                </Link>
+              );
+            })}
           </nav>
 
           <main className="content" data-purpose="central-workspace">

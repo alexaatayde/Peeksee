@@ -26,7 +26,7 @@ export function homeRoute(role: Role | undefined): string {
 /**
  * Clinic routes by capability (P3; server: lib/permissions.ts). Most specific
  * first. A Secretary gets no screening, report or own-activity pages; a
- * Doctor / Specialist gets no patient-registration page.
+ * Doctor / Specialist gets no patient-registration or booking page.
  */
 export const ROUTE_CAPABILITIES: [string, Capability][] = [
   ['/screenings/new', 'screening.operate'],
@@ -34,6 +34,7 @@ export const ROUTE_CAPABILITIES: [string, Capability][] = [
   ['/reports', 'reports.view'],
   ['/patients/new', 'patients.register'],
   ['/patients', 'patients.directory'],
+  ['/appointments/book', 'appointments.book'],
   ['/appointments', 'appointments.viewConfirmed'],
   ['/my-activity', 'activity.own'],
 ];

@@ -50,7 +50,7 @@ const STATUS_STYLE = APPOINTMENT_STATUS_STYLE;
 
 const STATUS_KEYS: StatusKey[] = ['', 'pending', 'confirmed', 'completed', 'declined', 'cancelled'];
 
-type Action = 'confirm' | 'decline' | 'complete' | 'cancel';
+export type Action = 'confirm' | 'decline' | 'complete' | 'cancel';
 
 /** `needs`: the capability the server checks for that change (P3). */
 const ACTIONS: Record<Action, { label: string; busy: string; to: AppointmentStatus; danger: boolean; needs: Capability }> = {
@@ -112,7 +112,7 @@ function whenText(row: AppointmentRow, tz: string): string {
  * Decline and Cancel ask first; nothing changes on screen until the server
  * has accepted the change.
  */
-export function Appointments() {
+export function Appointments({ startBooking = false }: { startBooking?: boolean } = {}) {
   const tz = useClinicTimeZone();
   const [params, setParams] = useSearchParams();
   const location = useLocation();
@@ -126,6 +126,9 @@ export function Appointments() {
   const canBook = useCan('appointments.book');
   const canRegister = useCan('patients.register');
   const canScreen = useCan('screening.operate');
+  // A Doctor / Specialist sees Confirmed appointments only (the server
+  // enforces it); the page says so instead of offering other statuses.
+  const confirmedOnly = !allowed['appointments.review'];
 
   const dayParam = params.get('day');
   const day: 'today' | 'all' | string = dayParam === 'all' || (dayParam && DATE_RE.test(dayParam)) ? dayParam : 'today';
@@ -147,7 +150,8 @@ export function Appointments() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<{ row: AppointmentRow; action: Action } | null>(null);
   // Staff booking (M7a): the open dialog (with what to restore).
-  const [booking, setBooking] = useState<BookingReturn | null>(null);
+  // Opened as Book Appointment (/appointments/book, Secretary sidebar): the dialog starts open.
+  const [booking, setBooking] = useState<BookingReturn | null>(startBooking && canBook ? {} : null);
   // Staff reschedule (M7b): the appointment being moved.
   const [rescheduling, setRescheduling] = useState<AppointmentRow | null>(null);
   // The last booking or reschedule (success note, with "Show <day>" when outside the view).
@@ -252,11 +256,19 @@ export function Appointments() {
   // new patient selected when registration finished), then drop the state so a
   // reload or Back doesn't reopen it again.
   useEffect(() => {
-    const ret = (location.state as { book?: BookingReturn } | null)?.book;
-    if (!ret) return;
-    setBooking(ret);
+    const state = location.state as { book?: BookingReturn; booked?: AppointmentRow } | null;
+    if (state?.book) setBooking(state.book);
+    // Booked from /appointments/book: the list shows the success note.
+    else if (state?.booked) setNotice({ kind: 'booked', appointment: state.booked });
+    else return;
     navigate(`${location.pathname}${location.search}`, { replace: true, state: null });
   }, [location.state, location.pathname, location.search, navigate]);
+
+  /** Leaving the Book Appointment entry: back to the list (with the note when booked). */
+  const closeBooking = (appointment?: AppointmentRow) => {
+    setBooking(null);
+    if (startBooking) navigate('/appointments', { replace: true, state: appointment ? { booked: appointment } : null });
+  };
 
   /** The booked appointment's clinic day ("YYYY-MM-DD"). */
   const bookedDay = booked ? ymd(clinicWallClock(booked.scheduledAt, tz)) : null;
@@ -283,8 +295,14 @@ export function Appointments() {
         </Link>
       )}
       <PageHead
-        title="Appointments"
-        sub="Today's queue and every booking. Confirm requests, start a confirmed visit's screening, mark visits completed, or open the patient record."
+        title={confirmedOnly ? 'Confirmed Appointments' : 'Appointments'}
+        sub={
+          confirmedOnly
+            ? 'Confirmed visits only. Start a visit’s screening, open the session, or mark the visit completed once its screening is finished.'
+            : canScreen
+              ? "Today's queue and every booking. Confirm requests, start a confirmed visit's screening, mark visits completed, or open the patient record."
+              : "Today's queue and every booking. Review online requests, book walk-ins, confirm, reschedule or cancel, or open the patient record."
+        }
         action={
           <>
             <Link to="/patients" className="btn2">
@@ -335,12 +353,22 @@ export function Appointments() {
             </button>
             <button
               type="button"
-              aria-pressed={day === 'all'}
+              aria-pressed={day === 'all' && status === ''}
               onClick={() => update({ day: 'all', page: null })}
-              className={day === 'all' ? 'fchip on' : 'fchip'}
+              className={day === 'all' && status === '' ? 'fchip on' : 'fchip'}
             >
               All appointments
             </button>
+            {!confirmedOnly && (
+              <button
+                type="button"
+                aria-pressed={day === 'all' && status === 'pending'}
+                onClick={() => update({ day: 'all', status: 'pending', page: null })}
+                className={day === 'all' && status === 'pending' ? 'fchip on' : 'fchip'}
+              >
+                Pending requests
+              </button>
+            )}
           </div>
           <label className="sr-only" htmlFor="appointment-date">
             Date
@@ -356,23 +384,27 @@ export function Appointments() {
               update({ day: !v ? 'all' : v === today ? null : v, page: null });
             }}
           />
-          <label className="sr-only" htmlFor="appointment-status">
-            Status
-          </label>
-          <select
-            id="appointment-status"
-            className="inp"
-            style={{ width: 'auto', minHeight: 44 }}
-            value={status}
-            onChange={(e) => update({ status: e.target.value || null, page: null })}
-          >
-            <option value="">All statuses</option>
-            {STATUS_KEYS.filter(Boolean).map((s) => (
-              <option key={s} value={s}>
-                {STATUS_STYLE[s as AppointmentStatus].label}
-              </option>
-            ))}
-          </select>
+          {!confirmedOnly && (
+            <>
+              <label className="sr-only" htmlFor="appointment-status">
+                Status
+              </label>
+              <select
+                id="appointment-status"
+                className="inp"
+                style={{ width: 'auto', minHeight: 44 }}
+                value={status}
+                onChange={(e) => update({ status: e.target.value || null, page: null })}
+              >
+                <option value="">All statuses</option>
+                {STATUS_KEYS.filter(Boolean).map((s) => (
+                  <option key={s} value={s}>
+                    {STATUS_STYLE[s as AppointmentStatus].label}
+                  </option>
+                ))}
+              </select>
+            </>
+          )}
           {filtered && (
             <button type="button" className="btn2 sm" onClick={clearFilters}>
               Clear filters
@@ -581,8 +613,9 @@ export function Appointments() {
           tz={tz}
           today={today}
           initial={booking}
-          onClose={() => setBooking(null)}
+          onClose={() => closeBooking()}
           onBooked={(appointment) => {
+            if (startBooking) return closeBooking(appointment);
             setBooking(null);
             setNotice({ kind: 'booked', appointment });
             void load(); // the server's filters decide whether it belongs in this view
@@ -629,7 +662,7 @@ export function Appointments() {
 }
 
 /** Asks before Decline / Cancel: names the action, the patient and the slot. */
-function ConfirmActionModal({
+export function ConfirmActionModal({
   row,
   action,
   tz,

@@ -28,6 +28,7 @@ import { Register } from './pages/Register';
 import { ResetPassword } from './pages/ResetPassword';
 import { ConfirmEmailChange } from './pages/ConfirmEmailChange';
 import { Reports } from './pages/Reports';
+import { ScreeningSessions } from './pages/ScreeningSessions';
 import { ScreeningNew } from './pages/ScreeningNew';
 import { ScreeningSession } from './pages/ScreeningSession';
 import { Users } from './pages/Users';
@@ -178,6 +179,16 @@ export function App() {
         }
       />
       <Route
+        path="/screenings"
+        element={
+          <RequireAuth>
+            <ShellPage>
+              <ScreeningSessions />
+            </ShellPage>
+          </RequireAuth>
+        }
+      />
+      <Route
         path="/screenings/new"
         element={
           <RequireAuth>
@@ -241,7 +252,17 @@ export function App() {
         element={
           <RequireAuth>
             <ShellPage>
-              <Appointments />
+              <Appointments key="list" />
+            </ShellPage>
+          </RequireAuth>
+        }
+      />
+      <Route
+        path="/appointments/book"
+        element={
+          <RequireAuth>
+            <ShellPage>
+              <Appointments key="book" startBooking />
             </ShellPage>
           </RequireAuth>
         }

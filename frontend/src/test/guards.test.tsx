@@ -53,7 +53,8 @@ describe('route guards', () => {
         <App />
       </MemoryRouter>,
     );
-    expect(await screen.findByRole('heading', { name: 'Recent screenings' })).toBeInTheDocument();
+    // A Doctor / Specialist lands on their portal dashboard (P4).
+    expect(await screen.findByRole('heading', { name: "Today's Confirmed Patients" })).toBeInTheDocument();
     // The camera preview lives only in the Screening Session.
     expect(screen.queryByText('Camera Preview')).toBeNull();
     expect(screen.getByText('Patient Reports')).toBeInTheDocument();

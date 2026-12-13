@@ -228,6 +228,8 @@ function assertConfirmable(db: Database.Database, appt: AppointmentRecord, now =
  * Completing a visit (P3): the appointment's screening has been finished
  * (awaiting review or released). A visit with no screening, or one still in
  * progress, can't be marked Completed. Cancelled screenings don't count.
+ * Every PeekSee appointment is a screening appointment (there are no other
+ * visit types), so the rule applies to all of them; see docs/clinic-roles.md.
  */
 function assertCompletable(db: Database.Database, appt: AppointmentRecord): void {
   const screening = linkedScreening(db, appt.id);

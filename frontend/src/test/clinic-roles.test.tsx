@@ -87,25 +87,27 @@ describe('assigned Health Workers', () => {
   });
 });
 
-describe('Secretary dashboard (P2: the server sends front-desk numbers only)', () => {
-  it('renders without screening data and without crashing the shell', async () => {
+describe('Secretary dashboard (P4: front-desk summary only)', () => {
+  it('renders from the front-desk summary without requesting screening data', async () => {
     stubApi([], {
-      '/api/dashboard/stats': () =>
+      '/api/dashboard/summary': () =>
         json({
-          clinical: false,
-          totalPatients: 42,
-          ageDistribution: [],
-          monthly: {},
-          trends: { patients: { current: 3, previous: 1 } },
           clinicToday: '2026-12-13',
           timeZone: 'Asia/Manila',
-          appointments: { total: 0, note: '' },
+          frontDesk: {
+            counts: { today: 0, pendingRequests: 0, confirmedUpcoming: 0, registeredThisWeek: 42 },
+            pendingRequests: [],
+            today: [],
+            upcomingConfirmed: [],
+            recentPatients: [],
+          },
         }),
     });
     renderAs('/dashboard', 'healthworker', { subrole: 'secretary' });
     expect(await screen.findByText('42')).toBeInTheDocument();
     expect(screen.getByRole('navigation', { name: 'Main Navigation' })).toBeInTheDocument();
     expect(screen.queryByText(/Something went wrong/i)).not.toBeInTheDocument();
+    expect(calls.some((c) => c.url.startsWith('/api/dashboard/stats') || c.url.startsWith('/api/screenings'))).toBe(false);
   });
 });
 
