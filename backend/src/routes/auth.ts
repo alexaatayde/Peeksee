@@ -200,7 +200,7 @@ export function issueVerificationToken(
   db: Database.Database,
   config: AppConfig,
   userId: number,
-): string {
+): { raw: string; hash: string; expiresAt: string } {
   const raw = randomBytes(32).toString('base64url');
   const tokenHash = createHash('sha256').update(raw).digest('hex');
   const expiresAt = new Date(Date.now() + config.EMAIL_VERIFICATION_TTL_MINUTES * 60_000).toISOString();
@@ -213,7 +213,7 @@ export function issueVerificationToken(
     );
   });
   replace();
-  return raw;
+  return { raw, hash: tokenHash, expiresAt };
 }
 
 /** Base for links inside emails. APP_BASE_URL is authoritative (it must be
@@ -242,16 +242,19 @@ export async function sendVerificationEmail(
   user: { id: number; email: string },
   origin: string,
 ): Promise<{ delivery: EmailDelivery; failure?: SmtpFailureSummary }> {
-  const raw = issueVerificationToken(db, config, user.id);
-  // The new token killed every earlier link for this user: stop retrying
-  // their older unsent emails so they never get duplicates with dead links.
-  supersedePendingEmails(db, user.id);
-  const link = `${verificationBaseUrl(config, origin)}/verify-email?token=${raw}`;
+  const token = issueVerificationToken(db, config, user.id);
+  // The new token killed every earlier verification link for this user: stop
+  // retrying their older unsent verification emails (only those) so they
+  // never get duplicates with dead links.
+  supersedePendingEmails(db, user.id, 'email_verification');
+  const link = `${verificationBaseUrl(config, origin)}/verify-email?token=${token.raw}`;
   const { delivery, failure } = await emailService.send(
     {
       to: user.email,
       subject: 'Verify your PeekSee account',
       text: `Welcome to PeekSee.\n\nPlease verify your email address to activate your account:\n${link}\n\nThis link expires after ${Math.round(config.EMAIL_VERIFICATION_TTL_MINUTES / 60)} hours and can be used once.`,
+      purpose: 'email_verification',
+      token: { hash: token.hash, expiresAt: token.expiresAt },
     },
     user.id,
   );
@@ -610,8 +613,8 @@ export function createAuthRouter(
             expiresAt,
           );
         })();
-        // Earlier unsent emails carry dead links: stop retrying them.
-        supersedePendingEmails(db, user.id);
+        // Earlier unsent reset emails carry dead links: stop retrying them.
+        supersedePendingEmails(db, user.id, 'password_reset');
         const origin = `${req.protocol}://${req.get('host')}`;
         const link = `${verificationBaseUrl(config, origin)}/reset-password#token=${raw}`;
         // Queued in the outbox when SMTP is down; the answer never says which.
@@ -624,6 +627,8 @@ export function createAuthRouter(
               `Choose a new password here:\n${link}\n\n` +
               `This link works once and expires in ${config.PASSWORD_RESET_TTL_MINUTES} minutes. ` +
               `If you did not ask for this, ignore this email — your password stays the same.`,
+            purpose: 'password_reset',
+            token: { hash: tokenHash, expiresAt },
           },
           user.id,
         );

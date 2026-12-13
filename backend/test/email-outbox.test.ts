@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Transporter } from 'nodemailer';
 import { openDatabase } from '../src/db/index.js';
@@ -10,7 +11,8 @@ import path from 'node:path';
 /** Outbox behaviour on an offline Pi: queue, wait for the network, send. */
 
 const SMTP = { SMTP_HOST: 'smtp.test', SMTP_PORT: 587, SMTP_USER: 'u', SMTP_PASS: 'p', SMTP_FROM: 'PeekSee <a@b.c>' };
-const MAIL = { to: 'pt@test.local', subject: 'Verify', text: 'link' };
+/** Transport behaviour is purpose-independent: a notice (no link token) keeps these tests about SMTP. */
+const MAIL = { to: 'pt@test.local', subject: 'Notice', text: 'no link', purpose: 'email_change_notice' as const };
 
 let db: ReturnType<typeof openDatabase>;
 let config: ReturnType<typeof makeTestConfig>;
@@ -107,16 +109,20 @@ describe('email outbox — offline-first', () => {
   it('drops a queued verification email whose link expired while offline', async () => {
     const sendMail = vi.fn().mockRejectedValue(offlineError());
     const email = service(sendMail);
-    const res = await email.send(MAIL, userId);
-    db.prepare(`UPDATE email_outbox SET created_at = datetime('now', ?) WHERE id = ?`).run(
-      `-${config.EMAIL_VERIFICATION_TTL_MINUTES + 1} minutes`,
-      res.outboxId,
-    );
+    const hash = createHash('sha256').update('offline-verification-token-xxxxxxxx').digest('hex');
+    const expiresAt = new Date(Date.now() + 60_000).toISOString();
+    db.prepare(`UPDATE users SET email_verified = 0 WHERE id = ?`).run(userId);
+    db.prepare(`INSERT INTO email_tokens (user_id, purpose, token_hash, expires_at) VALUES (?, 'email_verification', ?, ?)`).run(userId, hash, expiresAt);
+    const res = await email.send({ ...MAIL, subject: 'Verify', purpose: 'email_verification', token: { hash, expiresAt } }, userId);
+    // The link's own expiry passes while the unit is offline.
+    const past = new Date(Date.now() - 1000).toISOString();
+    db.prepare(`UPDATE email_tokens SET expires_at = ?`).run(past);
+    db.prepare(`UPDATE email_outbox SET expires_at = ? WHERE id = ?`).run(past, res.outboxId);
     makeDue(res.outboxId);
     sendMail.mockReset().mockImplementation(accepted);
     await email.flushDue();
     expect(sendMail).not.toHaveBeenCalled();
-    expect(row(res.outboxId)).toMatchObject({ status: 'failed', last_error: EXPIRED_ERROR });
+    expect(row(res.outboxId)).toMatchObject({ status: 'expired', last_error: EXPIRED_ERROR });
   });
 
   it('with no SMTP configured, emails are queued (unavailable) and nothing is attempted', async () => {

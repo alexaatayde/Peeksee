@@ -3,7 +3,8 @@ import path from 'node:path';
 import express from 'express';
 import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
-import { pinoHttp, type HttpLogger } from 'pino-http';
+import type { HttpLogger } from 'pino-http';
+import { createRequestLogger } from './lib/logRedaction.js';
 import type Database from 'better-sqlite3-multiple-ciphers';
 import type { AppConfig } from './config.js';
 import { createAuthMiddleware } from './middleware/auth.js';
@@ -100,7 +101,8 @@ export function createApp(deps: AppDeps): express.Express {
   // must match the Host when present).
   app.use(createSameOriginGuard({ skip: (req) => req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS' }));
   if (deps.logger !== false) {
-    app.use(deps.logger ?? pinoHttp({ autoLogging: { ignore: (req) => req.url === '/api/health' } }));
+    // Redacts token-bearing query values and credential headers (P5, lib/logRedaction).
+    app.use(deps.logger ?? createRequestLogger());
   }
   // 1 MB JSON everywhere except the dev browser-capture upload, which parses
   // its own larger body after its auth checks (routes/screenings.ts).

@@ -119,7 +119,8 @@ describe('patient password recovery', () => {
     const second = latestToken('pt@test.local');
     // The newer request kills the older link and its unsent email.
     expect((await reset(first)).body.error.code).toBe('INVALID_TOKEN');
-    expect(outbox('pt@test.local')[0]).toMatchObject({ status: 'failed' });
+    // P5: never sent, so 'cancelled' (was 'failed'), and only that purpose's mail.
+    expect(outbox('pt@test.local')[0]).toMatchObject({ status: 'cancelled' });
 
     ctx.db.prepare(`UPDATE email_tokens SET expires_at = ? WHERE purpose = 'password_reset'`).run(new Date(Date.now() - 1000).toISOString());
     expect((await reset(second)).body.error.code).toBe('TOKEN_EXPIRED');

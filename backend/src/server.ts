@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { pino } from 'pino';
-import { pinoHttp } from 'pino-http';
+import { createRequestLogger } from './lib/logRedaction.js';
 import { loadConfig } from './config.js';
 import { createApp } from './app.js';
 import { findUserByEmail, openDatabase } from './db/index.js';
@@ -126,7 +126,7 @@ async function main(): Promise<void> {
     }
   }
   // Emails that failed under an older config retry now with this one.
-  const requeued = requeueUndelivered(db, config.EMAIL_VERIFICATION_TTL_MINUTES);
+  const requeued = requeueUndelivered(db);
   if (requeued > 0) logger.info({ requeued }, 'undelivered emails re-queued for retry with current SMTP settings');
   // Background retry for queued outbox rows (offline units catch up later).
   const outboxWorker = startOutboxWorker(email, (msg, extra) => logger.info(extra, msg));
@@ -136,7 +136,7 @@ async function main(): Promise<void> {
   // After a restore is staged the process restarts; the swap runs at start-up.
   let restartForRestore: () => void = () => process.exit(EXIT_RESTART);
   const app = createApp({
-    db, config, camera, gpio, imageProcessing, inference, printer, email, audit, logger: pinoHttp({ logger }),
+    db, config, camera, gpio, imageProcessing, inference, printer, email, audit, logger: createRequestLogger(logger),
     requestRestart: () => restartForRestore(),
   });
   const server = http.createServer(app);

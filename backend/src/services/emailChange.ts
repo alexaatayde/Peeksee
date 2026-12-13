@@ -3,7 +3,7 @@ import type Database from 'better-sqlite3-multiple-ciphers';
 import type { AppConfig } from '../config.js';
 import { ApiError, Errors } from '../lib/ApiError.js';
 import type { AuditService } from './auditService.js';
-import type { EmailDelivery, EmailService } from './emailService.js';
+import { supersedePendingEmails, type EmailDelivery, type EmailService } from './emailService.js';
 
 /**
  * Patient email change (audit M1). A requested address is held in
@@ -54,6 +54,8 @@ async function sendLink(
       expiresAt,
     );
   })();
+  // The older link is dead: its unsent email must not go out (P5).
+  supersedePendingEmails(db, user.id, PURPOSE);
   const link = `${linkBase(config, origin)}/confirm-email#token=${raw}`;
   const hours = Math.round(config.EMAIL_VERIFICATION_TTL_MINUTES / 60);
   const { delivery } = await emailService.send(
@@ -65,6 +67,8 @@ async function sendLink(
         `If it was you, confirm it here:\n${link}\n\n` +
         `The link works once and expires after ${hours} hours. Until you confirm, the account keeps its current email. ` +
         `If this wasn't you, ignore this email.`,
+      purpose: PURPOSE,
+      token: { hash: hash(raw), expiresAt },
     },
     user.id,
   );
@@ -111,6 +115,8 @@ export function cancelEmailChange(db: Database.Database, audit: AuditService, us
     db.prepare(`UPDATE users SET pending_email = NULL, updated_at = datetime('now') WHERE id = ?`).run(user.id);
     db.prepare(`DELETE FROM email_tokens WHERE user_id = ? AND purpose = ? AND used_at IS NULL`).run(user.id, PURPOSE);
   })();
+  // Its link no longer works: an email still waiting in the outbox is not sent.
+  supersedePendingEmails(db, user.id, PURPOSE);
   audit.log({ actorId: user.id, action: 'settings.email_change_cancelled', entityType: 'user', entityId: user.id });
 }
 
@@ -162,6 +168,7 @@ export async function confirmEmailChange(
         text:
           `The email address of your PeekSee patient account was changed to a new address that its owner confirmed.\n\n` +
           `If you did not make this change, contact the health center right away.`,
+        purpose: 'email_change_notice',
       },
       changed.userId,
     )

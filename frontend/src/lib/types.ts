@@ -587,7 +587,7 @@ export interface OutboxEmail {
   id: number;
   to: string;
   type: string;
-  status: 'sent' | 'queued' | 'failed';
+  status: 'sent' | 'queued' | 'failed' | 'expired' | 'cancelled';
   tries: number;
   queuedAt: string;
   sentAt: string | null;

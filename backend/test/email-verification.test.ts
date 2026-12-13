@@ -143,7 +143,8 @@ describe('patient email verification (offline-first)', () => {
     // One live token per user; the older queued email is never sent (dead link).
     expect((ctx.db.prepare(`SELECT count(*) AS n FROM email_tokens`).get() as { n: number }).n).toBe(1);
     const old = ctx.db.prepare(`SELECT status, last_error FROM email_outbox WHERE id = ?`).get(first.id);
-    expect(old).toEqual({ status: 'failed', last_error: SUPERSEDED_ERROR });
+    // P5: a replaced email is 'cancelled' (never sent), not 'failed'.
+    expect(old).toEqual({ status: 'cancelled', last_error: SUPERSEDED_ERROR });
 
     // Unknown address: no account enumeration, no mail.
     const before = (ctx.db.prepare(`SELECT count(*) AS n FROM email_outbox`).get() as { n: number }).n;

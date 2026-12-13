@@ -29,6 +29,9 @@ const STATUS: Record<OutboxEmail['status'], [BadgeTone, string]> = {
   sent: ['on', 'Sent'],
   queued: ['warn', 'Queued'],
   failed: ['off', 'Failed'],
+  // Never sent (P5): the link ran out, or it was replaced or revoked.
+  expired: ['neu', 'Expired'],
+  cancelled: ['neu', 'Cancelled'],
 };
 
 type Msg = { tone: 'blue' | 'orange'; text: string } | null;
