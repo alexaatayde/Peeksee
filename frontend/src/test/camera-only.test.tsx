@@ -321,7 +321,7 @@ describe('screening wizard in camera-only development mode', () => {
     expect(await screen.findByAltText('Live fundus camera preview')).toHaveAttribute('src', expect.stringMatching(/^blob:frame-/));
     expect(screen.getByText(/Pi camera · camera-only · Development \/ Not for clinical use/)).toBeTruthy();
     expect(screen.getByText('Not used')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /IR Alignment/ })).toBeNull();
+    expect(screen.getByRole('button', { name: /IR Alignment/ })).toBeInTheDocument(); // unified buttons always shown; GPIO still zero (checked below)
 
     fireEvent.click(screen.getByRole('button', { name: /Alignment confirmed/ }));
     fireEvent.click(await screen.findByRole('button', { name: /Capture \(triple shot\)/ }));

@@ -64,8 +64,7 @@ const LED_MODES = [
 
 type PreviewLedMode = 'off' | 'ir' | 'white';
 
-function IlluminationBrightnessPreview() {
-  const [previewMode, setPreviewMode] = useState<PreviewLedMode>('ir');
+function IlluminationBrightnessPreview({ mode }: { mode: PreviewLedMode }) {
   const [irPct, setIrPct] = useState(0);
   const [whitePct, setWhitePct] = useState(0);
 
@@ -76,22 +75,9 @@ function IlluminationBrightnessPreview() {
         <br />
         Preview percentages show slider positions only. Adjusting them has no effect on light output.
       </Note>
-      <div role="radiogroup" aria-label="Preview illumination mode" className="seg">
-        {LED_MODES.map((m) => (
-          <button
-            key={m.key}
-            type="button"
-            role="radio"
-            aria-checked={previewMode === m.key}
-            onClick={() => setPreviewMode(m.key)}
-          >
-            {m.label}
-          </button>
-        ))}
-      </div>
-      {previewMode === 'off' ? (
+      {mode === 'off' ? (
         <p className="t2" style={{ margin: 0 }}>Illumination Off</p>
-      ) : previewMode === 'ir' ? (
+      ) : mode === 'ir' ? (
         <div className="fld">
           <label htmlFor="st-ir-brightness" className="flex items-center justify-between gap-2">
             IR LED Brightness
@@ -243,6 +229,7 @@ export function ScreeningSession() {
   const [elapsed, setElapsed] = useState(0);
   const [gpio, setGpio] = useState<GpioStatus | null>(null);
   const [ending, setEnding] = useState<'finish' | 'cancel' | null>(null);
+  const [previewMode, setPreviewMode] = useState<PreviewLedMode>('ir');
   const stepRef = useRef(step);
   stepRef.current = step;
 
@@ -772,6 +759,7 @@ export function ScreeningSession() {
             <button
               type="button"
               onClick={() => {
+                setPreviewMode('ir');
                 void setMode('ir');
                 setStep('alignment');
               }}
@@ -1000,44 +988,44 @@ export function ScreeningSession() {
                   </span>
                 </PanelHeader>
                 {cameraOnly ? (
-                  <p className="t2" style={{ margin: 0 }}>
+                  <p className="t2" style={{ margin: '0 0 8px' }}>
                     Camera-only development mode: no IR or white LEDs are installed and GPIO is never switched. Images are
-                    captured under room light only.
+                    captured under room light only. The buttons below select the preview only.
                   </p>
                 ) : !ledsAllowed ? (
-                  <p className="t2" style={{ margin: 0 }} data-testid="illumination-disabled">
+                  <p className="t2" style={{ margin: '0 0 8px' }} data-testid="illumination-disabled">
                     {unitDown
                       ? 'The unit is disconnected: no LED commands are sent. Illumination stays off until the unit is back and its hardware mode is confirmed.'
                       : 'Waiting to confirm this unit’s hardware mode: no LED commands are sent until it is known to have illumination.'}
+                    {' '}The buttons below select the preview only.
                   </p>
-                ) : (
-                  <>
-                    {gpio?.available && gpio.provider === 'mock' && (
-                      <p className="t2" style={{ margin: '0 0 8px' }}>
-                        Simulated illumination: GPIO is in mock mode, so no IR or white LEDs are switched on this unit.
-                      </p>
-                    )}
-                    <div className="grid grid-cols-3 gap-2">
-                      {LED_MODES.map((m) => (
-                        <button
-                          key={m.key}
-                          type="button"
-                          aria-pressed={gpio?.mode === m.key}
-                          disabled={!gpio?.available || busy !== null}
-                          onClick={() => void setMode(m.key)}
-                          className={gpio?.mode === m.key ? 'choice on' : 'choice'}
-                          style={{ minHeight: 76, fontSize: 13 }}
-                        >
-                          <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
-                            {m.icon}
-                          </span>
-                          {m.label}
-                        </button>
-                      ))}
-                    </div>
-                  </>
-                )}
-                <IlluminationBrightnessPreview />
+                ) : gpio?.available && gpio.provider === 'mock' ? (
+                  <p className="t2" style={{ margin: '0 0 8px' }}>
+                    Simulated illumination: GPIO is in mock mode, so no IR or white LEDs are switched on this unit.
+                  </p>
+                ) : null}
+                <div className="grid grid-cols-3 gap-2">
+                  {LED_MODES.map((m) => (
+                    <button
+                      key={m.key}
+                      type="button"
+                      aria-pressed={previewMode === m.key}
+                      disabled={(ledsAllowed && !gpio?.available) || busy !== null}
+                      onClick={() => {
+                        setPreviewMode(m.key);
+                        void setMode(m.key);
+                      }}
+                      className={previewMode === m.key ? 'choice on' : 'choice'}
+                      style={{ minHeight: 76, fontSize: 13 }}
+                    >
+                      <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
+                        {m.icon}
+                      </span>
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+                <IlluminationBrightnessPreview mode={previewMode} />
               </Panel>
             )}
 
