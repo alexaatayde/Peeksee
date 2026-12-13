@@ -58,7 +58,7 @@ describe('patients', () => {
 
     it('rejects duplicate patient emails with 409', async () => {
       await admin.post('/api/patients').send(validPatient);
-      const dup = await admin.post('/api/patients').send(validPatient);
+      const dup = await admin.post('/api/patients').send({ ...validPatient, duplicatesReviewed: true });
       expect(dup.status).toBe(409);
       expect(dup.body.error.code).toBe('CONFLICT');
     });
@@ -82,7 +82,7 @@ describe('patients', () => {
   describe('Patient ID assignment (automatic at registration)', () => {
     it('assigns sequential unique Patient IDs when walk-ins are created', async () => {
       const a = await admin.post('/api/patients').send(validPatient);
-      const b = await hw.post('/api/patients').send({ ...validPatient, email: 'pepper@test.local' });
+      const b = await hw.post('/api/patients').send({ ...validPatient, email: 'pepper@test.local', duplicatesReviewed: true });
       expect(a.status).toBe(201);
       expect(a.body.patient.patient_code).toBe('PK01-P0001');
       expect(b.body.patient.patient_code).toBe('PK01-P0002');
@@ -128,7 +128,7 @@ describe('patients', () => {
       ctx.db
         .prepare(`INSERT INTO patients (patient_code, full_name, dob, gender, status) VALUES ('PK01-P0041', 'Imported', '1950-01-01', 'male', 'active')`)
         .run();
-      const next = await admin.post('/api/patients').send(validPatient);
+      const next = await admin.post('/api/patients').send({ ...validPatient, email: 'next@test.local', duplicatesReviewed: true });
       expect(next.body.patient.patient_code).toBe('PK01-P0042');
     });
   });
@@ -137,7 +137,7 @@ describe('patients', () => {
     it('a patient can only read their own record and screenings', async () => {
       // Patient P1 (linked account) and P2 (unlinked).
       const p1 = await admin.post('/api/patients').send(validPatient);
-      const p2 = await admin.post('/api/patients').send({ ...validPatient, email: 'other@test.local' });
+      const p2 = await admin.post('/api/patients').send({ ...validPatient, email: 'other@test.local', duplicatesReviewed: true });
       await insertActiveUser(ctx.db, 'patient', 'pt@test.local');
       ctx.db.prepare(`UPDATE patients SET user_id = (SELECT id FROM users WHERE email='pt@test.local'), verified_at = datetime('now') WHERE uuid = ?`).run(
         p1.body.patient.id,
@@ -157,8 +157,8 @@ describe('patients', () => {
   describe('search, filter, pagination', () => {
     it('filters by query and status and paginates', async () => {
       await admin.post('/api/patients').send({ ...validPatient, fullName: 'Alice Alpha' });
-      await admin.post('/api/patients').send({ ...validPatient, fullName: 'Bob Beta', email: 'bob@test.local' });
-      await admin.post('/api/patients').send({ ...validPatient, fullName: 'Carol Gamma', email: 'carol@test.local' });
+      await admin.post('/api/patients').send({ ...validPatient, fullName: 'Bob Beta', email: 'bob@test.local', duplicatesReviewed: true });
+      await admin.post('/api/patients').send({ ...validPatient, fullName: 'Carol Gamma', email: 'carol@test.local', duplicatesReviewed: true });
       const bob = (await hw.get('/api/patients?q=bob')).body;
       expect(bob.total).toBe(1);
       expect(bob.patients[0].full_name).toBe('Bob Beta');
@@ -198,7 +198,7 @@ describe('clinic Patient List (audit H3)', () => {
   let staff: ReturnType<typeof request.agent>;
   let adminAgent: ReturnType<typeof request.agent>;
   const mk = async (fullName: string, extra: Record<string, unknown> = {}) =>
-    (await staff.post('/api/patients').send({ fullName, dob: '1960-02-03', gender: 'female', ...extra })).body.patient as {
+    (await staff.post('/api/patients').send({ fullName, dob: '1960-02-03', gender: 'female', duplicatesReviewed: true, ...extra })).body.patient as {
       id: string;
       patient_code: string;
     };

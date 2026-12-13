@@ -150,6 +150,10 @@ const envSchema = z.object({
   // how many recovery requests one address (IP) may make per 15 minutes.
   PASSWORD_RESET_TTL_MINUTES: z.coerce.number().int().positive().max(24 * 60).default(30),
   PASSWORD_RESET_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(30),
+  // Patient account invitations (P6): how long an invitation link works, and
+  // how many invitations one staff account may send per 15 minutes.
+  PATIENT_INVITATION_TTL_MINUTES: z.coerce.number().int().positive().max(7 * 24 * 60).default(24 * 60),
+  PATIENT_INVITE_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(30),
   /** IANA zone of the clinic's calendar: "today", per-day and per-month counts (audit M4). */
   CLINIC_TIMEZONE: z
     .string()
@@ -290,4 +294,6 @@ export const DEFAULT_TEST_CONFIG: AppConfig = {
   EMAIL_VERIFICATION_TTL_MINUTES: 24 * 60,
   PASSWORD_RESET_TTL_MINUTES: 30,
   PASSWORD_RESET_RATE_LIMIT_MAX: 1000,
+  PATIENT_INVITATION_TTL_MINUTES: 24 * 60,
+  PATIENT_INVITE_RATE_LIMIT_MAX: 1000,
 };

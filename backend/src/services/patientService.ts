@@ -24,6 +24,8 @@ export interface PatientRow {
   deleted_at: string | null;
   /** Record version (migration 022): bumped on every update. */
   version: number;
+  /** Migration 028: 'walk_in' (staff), 'online' (self-registration) or 'unknown'. */
+  registration_source?: 'walk_in' | 'online' | 'unknown';
 }
 
 export interface PatientInput {
@@ -56,8 +58,8 @@ export function createPatient(
 
   const result = db
     .prepare(
-      `INSERT INTO patients (full_name, dob, gender, phone, email, address, status, user_id, created_by, updated_by)
-       VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
+      `INSERT INTO patients (full_name, dob, gender, phone, email, address, status, user_id, created_by, updated_by, registration_source)
+       VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, 'walk_in')`,
     )
     .run(
       input.fullName,

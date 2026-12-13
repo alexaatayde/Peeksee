@@ -91,6 +91,8 @@ function reasonFor(row: OutboxDbRow): string | null {
   if (err === ALREADY_VERIFIED_ERROR) return 'The account is already verified';
   if (err === CHANGE_GONE_ERROR) return 'The email change was confirmed, cancelled or replaced';
   if (err.startsWith('unclassified:')) return 'Not sent: unknown purpose';
+  // Other cancellations (patient invitations, P6) carry their own reason.
+  if (row.status === 'cancelled' && err.startsWith('cancelled: ')) return `Not sent: ${err.slice('cancelled: '.length)}`;
   if (err.startsWith(PERMANENT_PREFIX)) return 'Refused by the mail server';
   if (err.startsWith(OFFLINE_PREFIX)) return 'Waiting for the network';
   if (err.startsWith('SMTP not configured')) return 'SMTP not configured';

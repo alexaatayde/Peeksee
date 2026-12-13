@@ -12,6 +12,7 @@ import { IcChevronRight, IcClock, IcEdit, IcEye, IcMail, IcTrash, IcUser } from 
 import { Field, Modal, Note, Panel, PanelHeader } from '../components/admin/ui';
 import { Avatar, EmptyState, PageHead } from '../components/hw/ui';
 import { AccountLinkCard } from '../components/hw/AccountLinkCard';
+import { InvitationCard } from '../components/hw/InvitationCard';
 import { ConsentCard } from '../components/hw/ConsentCard';
 import { PatientAppointmentsCard } from '../components/hw/PatientAppointmentsCard';
 import { PatientForm, type PatientFormValues } from './PatientForm';
@@ -35,6 +36,7 @@ export function PatientProfile() {
   const canScreen = useCan('screening.operate');
   const canRecordConsent = useCan('consent.record');
   const canSeeScreenings = useCan('screening.view');
+  const canInvite = useCan('patients.invite');
   const tz = useClinicTimeZone();
   const navigate = useNavigate();
   const location = useLocation();
@@ -339,6 +341,8 @@ export function PatientProfile() {
               }}
             />
           )}
+
+          {canInvite && !offlineCached && <InvitationCard patientId={patient.id} />}
 
           {role && role !== 'patient' && !offlineCached && (
             <ConsentCard patient={patient} canRecord={canRecordConsent} />

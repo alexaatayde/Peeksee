@@ -4,7 +4,8 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type Database from 'better-sqlite3-multiple-ciphers';
 import type { AppConfig } from '../config.js';
-import { findUserByEmail, toPublicUserResolved } from '../db/index.js';
+import { findUserByEmail, findUserById, toPublicUserResolved } from '../db/index.js';
+import { activateInvitedAccount, invitationOwner, isAwaitingActivation } from '../services/patientInvitations.js';
 import { hashPassword, verifyPassword } from '../lib/argon.js';
 import { PORTALS, PORTAL_ROLES, roleToPortal, signToken, type Portal } from '../lib/jwt.js';
 import { ApiError, Errors } from '../lib/ApiError.js';
@@ -510,6 +511,10 @@ export function createAuthRouter(
     if (new Date(row.expires_at).getTime() < Date.now()) {
       return fail('TOKEN_EXPIRED', 'This verification link has expired. Request a new one below.', 'expired');
     }
+    // An invited account activates only through its invitation (P6).
+    if (isAwaitingActivation(findUserById(db, row.user_id))) {
+      return fail('INVALID_TOKEN', 'This verification link is invalid. Request a new one below.', 'awaiting_invitation');
+    }
 
     // Email verification ACTIVATES the patient account — no Admin approval is
     // needed to sign in (Admin verification only issues the Patient ID). The
@@ -541,7 +546,7 @@ export function createAuthRouter(
     asyncHandler(async (req, res) => {
       const { email } = req.body as z.infer<typeof RESEND_SCHEMA>;
       const user = findUserByEmail(db, email);
-      if (user && user.role === 'patient' && !user.email_verified) {
+      if (user && user.role === 'patient' && !user.email_verified && !isAwaitingActivation(user)) {
         const origin = `${req.protocol}://${req.get('host')}`;
         const result = await sendVerificationEmail(db, config, emailService, audit, user, origin);
         audit.log({ actorId: user.id, action: 'email.verification_resend', entityType: 'user', entityId: user.id, details: { delivery: result.delivery } });
@@ -705,6 +710,33 @@ export function createAuthRouter(
     }),
   );
 
+  /* --------------------------------------- patient invitations (P6) ---
+   * Public: the invited patient has no password yet, so no session. The
+   * token alone (sent as #token=… and posted in the body, never in a URL the
+   * server sees) names the account. Rate-limited per IP like password
+   * recovery. Answers never reveal an email or patient for a bad token.
+   */
+  router.post('/patient/invitation/check', recoveryIpLimiter, validate(RESET_CHECK_SCHEMA), (req, res) => {
+    const { user } = invitationOwner(db, (req.body as z.infer<typeof RESET_CHECK_SCHEMA>).token);
+    // The token holder received it at this address; they need it to sign in.
+    res.json({ ok: true, email: user.email });
+  });
+
+  router.post(
+    '/patient/invitation/accept',
+    recoveryIpLimiter,
+    validate(RESET_SCHEMA),
+    asyncHandler(async (req, res) => {
+      const body = req.body as z.infer<typeof RESET_SCHEMA>;
+      invitationOwner(db, body.token); // early answer before the (slow) hash
+      assertPasswordPolicy(db, body.password);
+      const passwordHash = await hashPassword(body.password);
+      // Re-checked and consumed in one transaction: of two racing tabs, one wins.
+      const { email } = activateInvitedAccount(db, audit, body.token, passwordHash);
+      res.json({ ok: true, email, message: 'Your account is active. Sign in with your email address and new password.' });
+    }),
+  );
+
   /** Patient email change (audit M1): the link sent to the NEW address.
    *  Public (it may be opened on another device); the token alone decides
    *  which account changes. */
@@ -828,8 +860,8 @@ async function createPendingAccount(
         `INSERT INTO patient_registrations (user_id, dob, gender, address) VALUES (?, ?, ?, ?)`,
       ).run(userId, body.dob!, body.gender!, body.address ?? null);
       db.prepare(
-        `INSERT INTO patients (full_name, dob, gender, phone, email, address, status, user_id)
-         VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`,
+        `INSERT INTO patients (full_name, dob, gender, phone, email, address, status, user_id, registration_source)
+         VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, 'online')`,
       ).run(body.fullName, body.dob!, body.gender!, body.phone ?? null, body.email, body.address ?? null, userId);
     }
     return userId;

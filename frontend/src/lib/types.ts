@@ -21,6 +21,26 @@ export interface Patient {
 }
 
 /** In-person account link (staff view, GET /api/patients/:id `account`). */
+/** Secretary view of a walk-in's account invitation (P6). Never carries the token. */
+export interface InvitationStatus {
+  account: 'none' | 'awaiting_activation' | 'unverified' | 'active' | 'disabled';
+  email: string | null;
+  invitation: { state: 'none' | 'active' | 'expired' | 'used' | 'revoked'; issuedAt: string | null; expiresAt: string | null; usedAt: string | null };
+  delivery: { status: 'queued' | 'sent' | 'failed' | 'expired' | 'cancelled'; attempts: number; updatedAt: string; message: string } | null;
+  canSend: boolean;
+  canRevoke: boolean;
+}
+
+/** A record that may be the same person as a new registration (P6). */
+export interface DuplicateCandidate {
+  id: string;
+  patient_code: string | null;
+  full_name: string;
+  dob: string;
+  reason: 'name_and_dob' | 'phone_and_dob';
+  account: 'none' | 'linked' | 'not_linked';
+}
+
 export interface PatientAccount {
   /** Staff confirmed the patient's identity and linked the account to this record. */
   linked: boolean;

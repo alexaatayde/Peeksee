@@ -26,6 +26,7 @@ import { PatientProfile } from './pages/PatientProfile';
 import { Settings } from './pages/Settings';
 import { Register } from './pages/Register';
 import { ResetPassword } from './pages/ResetPassword';
+import { ActivateAccount } from './pages/ActivateAccount';
 import { ConfirmEmailChange } from './pages/ConfirmEmailChange';
 import { Reports } from './pages/Reports';
 import { ScreeningSessions } from './pages/ScreeningSessions';
@@ -134,6 +135,7 @@ export function App() {
       <Route path="/forgot-password" element={<ForgotPassword />} />
       <Route path="/forgot-password/:role" element={<ForgotPassword />} />
       <Route path="/reset-password" element={<ResetPassword />} />
+      <Route path="/activate-account" element={<ActivateAccount />} />
       <Route path="/confirm-email" element={<ConfirmEmailChange />} />
       <Route path="/verify-email" element={<VerifyEmail />} />
       <Route path="/change-password" element={<ChangePassword />} />

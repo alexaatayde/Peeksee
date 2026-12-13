@@ -152,6 +152,9 @@ export const REVOKED_ERROR = 'revoked: the link in this email is no longer valid
 /** last_error for verification emails to an account that is already verified. */
 export const ALREADY_VERIFIED_ERROR = 'cancelled: the account is already verified';
 /** last_error for email-change links whose change was confirmed, cancelled or replaced. */
+export const INVITATION_GONE_ERROR = 'cancelled: the account was activated, deactivated or re-addressed, so the invitation no longer applies';
+/** Mirrors patientInvitations.INVITED_PASSWORD_HASH (kept here to avoid an import cycle). */
+const INVITED_PASSWORD_HASH = '!invited';
 export const CHANGE_GONE_ERROR = 'cancelled: the email change was confirmed, cancelled or replaced';
 /** last_error for rows whose purpose is unknown: never sent on a guessed workflow. */
 export const UNCLASSIFIED_ERROR = 'unclassified: purpose unknown; not sent';
@@ -187,9 +190,13 @@ export function outboxBlocker(db: Database.Database, row: OutboxRow, now = Date.
     tokenHash = sha256(raw);
   }
   const token = db
-    .prepare(`SELECT user_id, expires_at, used_at FROM email_tokens WHERE token_hash = ? AND purpose = ?`)
-    .get(tokenHash, row.purpose) as { user_id: number; expires_at: string; used_at: string | null } | undefined;
-  if (!token || token.used_at || token.user_id !== row.user_id) return { status: 'cancelled', reason: REVOKED_ERROR };
+    .prepare(`SELECT user_id, expires_at, used_at, revoked_at FROM email_tokens WHERE token_hash = ? AND purpose = ?`)
+    .get(tokenHash, row.purpose) as
+    | { user_id: number; expires_at: string; used_at: string | null; revoked_at: string | null }
+    | undefined;
+  if (!token || token.used_at || token.revoked_at || token.user_id !== row.user_id) {
+    return { status: 'cancelled', reason: REVOKED_ERROR };
+  }
   if (!row.token_hash) {
     db.prepare(`UPDATE email_outbox SET token_hash = ?, expires_at = ? WHERE id = ?`).run(tokenHash, token.expires_at, row.id);
   }
@@ -198,6 +205,24 @@ export function outboxBlocker(db: Database.Database, row: OutboxRow, now = Date.
     const user = db.prepare(`SELECT email_verified FROM users WHERE id = ?`).get(row.user_id) as { email_verified: number } | undefined;
     if (!user) return { status: 'cancelled', reason: REVOKED_ERROR };
     if (user.email_verified === 1) return { status: 'cancelled', reason: ALREADY_VERIFIED_ERROR };
+  }
+  if (row.purpose === 'patient_invitation') {
+    // Only for an account still waiting for its password, at the address the
+    // invitation was made for, with a live patient record (P6).
+    const user = db.prepare(`SELECT email, role, status, password_hash FROM users WHERE id = ?`).get(row.user_id) as
+      | { email: string; role: string; status: string; password_hash: string }
+      | undefined;
+    const record = db.prepare(`SELECT 1 FROM patients WHERE user_id = ? AND deleted_at IS NULL`).get(row.user_id);
+    if (
+      !user ||
+      user.role !== 'patient' ||
+      user.password_hash !== INVITED_PASSWORD_HASH ||
+      user.status === 'disabled' ||
+      user.email.toLowerCase() !== row.to.toLowerCase() ||
+      !record
+    ) {
+      return { status: 'cancelled', reason: INVITATION_GONE_ERROR };
+    }
   }
   if (row.purpose === 'email_change') {
     const user = db.prepare(`SELECT pending_email FROM users WHERE id = ?`).get(row.user_id) as { pending_email: string | null } | undefined;
@@ -663,12 +688,22 @@ export const SUPERSEDED_ERROR = 'superseded: a newer email of the same kind repl
  *  receives duplicates with links that no longer work. Other purposes'
  *  mail (a password reset while a verification is queued) is untouched. */
 export function supersedePendingEmails(db: Database.Database, userId: number, purpose: EmailPurpose): number {
+  return cancelPendingEmails(db, userId, purpose, SUPERSEDED_ERROR);
+}
+
+/** Cancels every unsent email of one purpose for one account, with the given reason. */
+export function cancelPendingEmails(
+  db: Database.Database,
+  userId: number,
+  purpose: EmailPurpose,
+  reason: string = SUPERSEDED_ERROR,
+): number {
   return db
     .prepare(
       `UPDATE email_outbox SET status = 'cancelled', last_error = ?, updated_at = datetime('now')
         WHERE user_id = ? AND purpose = ? AND status IN ('pending', 'failed')`,
     )
-    .run(SUPERSEDED_ERROR, userId, purpose).changes;
+    .run(reason, userId, purpose).changes;
 }
 
 /** Startup: give undelivered emails a fresh start under the current SMTP

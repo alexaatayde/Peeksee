@@ -27,7 +27,7 @@ describe('sync conflicts (M3, M3.1)', () => {
   const uuid = () => `client-uuid-${String(++seq).padStart(6, '0')}-${Date.now()}`;
 
   async function createPatient(extra: Record<string, unknown> = {}): Promise<{ id: string; version: number }> {
-    const res = await hw.post('/api/patients').send({ ...base, phone: '+63 900 000 0001', ...extra });
+    const res = await hw.post('/api/patients').send({ ...base, phone: '+63 900 000 0001', duplicatesReviewed: true, ...extra });
     expect(res.status).toBe(201);
     expect(typeof res.body.patient.version).toBe('number'); // the API exposes the version
     return { id: res.body.patient.id, version: res.body.patient.version };
@@ -162,7 +162,7 @@ describe('sync conflicts (M3, M3.1)', () => {
   });
 
   it('refusals carry a code: incomplete, duplicate email, record gone', async () => {
-    await hw.post('/api/patients').send({ ...base, email: 'taken@test.local' });
+    await hw.post('/api/patients').send({ ...base, email: 'taken@test.local', duplicatesReviewed: true });
     const res = await hw.post('/api/sync').send({
       writes: [
         { clientUuid: uuid(), op: 'patient_create', data: { fullName: 'No Dob' }, updatedAt: new Date().toISOString() },

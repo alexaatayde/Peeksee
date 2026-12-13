@@ -21,6 +21,7 @@ export function PatientForm({
   onCancel,
   onDirtyChange,
   layout = 'card',
+  extra,
 }: {
   initial?: Patient;
   submitLabel: string;
@@ -31,6 +32,8 @@ export function PatientForm({
   /** `card`: standalone page card with heading. `plain`: fields only, for a
    *  modal that supplies its own frame and title. */
   layout?: 'card' | 'plain';
+  /** Extra controls under the fields (walk-in registration: the invitation choice). */
+  extra?: (values: { email: string }) => ReactNode;
 }) {
   const [fullName, setFullName] = useState(initial?.full_name ?? '');
   const [dob, setDob] = useState(initial?.dob ?? '');
@@ -182,6 +185,7 @@ export function PatientForm({
             disabled={loading}
           />
         </FormField>
+        {extra && <div className="sm:col-span-2">{extra({ email: email.trim() })}</div>}
         <div className="sm:col-span-2 flex flex-wrap items-center justify-end gap-3 pt-2">
           {onCancel && (
             <LightButton onClick={onCancel} className="min-h-[48px]">

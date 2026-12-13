@@ -10,7 +10,7 @@ SMTP right away or later by the retry worker (`services/emailService.ts`).
 | `email_verification` | yes, `email_verification` | token TTL (`EMAIL_VERIFICATION_TTL_MINUTES`) |
 | `email_change` | yes, `email_change` | token TTL (`EMAIL_VERIFICATION_TTL_MINUTES`) |
 | `password_reset` | yes, `password_reset` | token TTL (`PASSWORD_RESET_TTL_MINUTES`) |
-| `patient_invitation` | yes (reserved for P6, not used yet) | its own token TTL |
+| `patient_invitation` | yes, `patient_invitation` (P6) | token TTL (`PATIENT_INVITATION_TTL_MINUTES`, 24 h) |
 | `email_change_notice` | no | 7 days after queueing |
 | `smtp_test` | no | 7 days after queueing |
 | `unclassified` | pre-027 rows with an unknown subject only | never sent |
@@ -22,7 +22,9 @@ expiry, and a token on a non-link purpose. Nothing is queued in those cases.
 
 A link email is sent only while its token is live: present, unused, same
 account, not expired. Verification mail also needs an unverified account, and
-email-change mail needs the same pending address. Otherwise the row becomes:
+email-change mail needs the same pending address. Invitation mail needs a
+non-revoked token, an account still without a password, at the same address,
+with a live patient record (see `docs/patient-invitations.md`). Otherwise the row becomes:
 
 - `expired`: the link or time ran out (never sent);
 - `cancelled`: replaced by a newer email of the same purpose, token used or
