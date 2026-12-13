@@ -62,13 +62,12 @@ const LED_MODES = [
   { key: 'white', label: 'White Capture', icon: 'light_mode' },
 ] as const;
 
+type PreviewLedMode = 'off' | 'ir' | 'white';
+
 function IlluminationBrightnessPreview() {
-  const [ir, setIr] = useState(0);
-  const [white, setWhite] = useState(0);
-  const sliders = [
-    { id: 'st-ir-brightness', label: 'IR LED Brightness', value: ir, setValue: setIr },
-    { id: 'st-white-brightness', label: 'White Superflux LED Brightness', value: white, setValue: setWhite },
-  ];
+  const [previewMode, setPreviewMode] = useState<PreviewLedMode>('ir');
+  const [irPct, setIrPct] = useState(0);
+  const [whitePct, setWhitePct] = useState(0);
 
   return (
     <div className="stack tight mt-3">
@@ -77,23 +76,54 @@ function IlluminationBrightnessPreview() {
         <br />
         Preview percentages show slider positions only. Adjusting them has no effect on light output.
       </Note>
-      {sliders.map(({ id, label, value, setValue }) => (
-        <div className="fld" key={id}>
-          <label htmlFor={id} className="flex items-center justify-between gap-2">
-            {label}
-            <span className="tabular-nums" aria-hidden="true">{value}%</span>
+      <div role="radiogroup" aria-label="Preview illumination mode" className="seg">
+        {LED_MODES.map((m) => (
+          <button
+            key={m.key}
+            type="button"
+            role="radio"
+            aria-checked={previewMode === m.key}
+            onClick={() => setPreviewMode(m.key)}
+          >
+            {m.label}
+          </button>
+        ))}
+      </div>
+      {previewMode === 'off' ? (
+        <p className="t2" style={{ margin: 0 }}>Illumination Off</p>
+      ) : previewMode === 'ir' ? (
+        <div className="fld">
+          <label htmlFor="st-ir-brightness" className="flex items-center justify-between gap-2">
+            IR LED Brightness
+            <span className="tabular-nums" aria-hidden="true">{irPct}%</span>
           </label>
           <input
-            id={id}
+            id="st-ir-brightness"
             type="range"
             min={0}
             max={100}
-            value={value}
-            aria-valuetext={`${value}% preview`}
-            onChange={(event) => setValue(event.currentTarget.valueAsNumber)}
+            value={irPct}
+            aria-valuetext={`${irPct}% preview`}
+            onChange={(e) => setIrPct(e.currentTarget.valueAsNumber)}
           />
         </div>
-      ))}
+      ) : (
+        <div className="fld">
+          <label htmlFor="st-white-brightness" className="flex items-center justify-between gap-2">
+            White Superflux LED Brightness
+            <span className="tabular-nums" aria-hidden="true">{whitePct}%</span>
+          </label>
+          <input
+            id="st-white-brightness"
+            type="range"
+            min={0}
+            max={100}
+            value={whitePct}
+            aria-valuetext={`${whitePct}% preview`}
+            onChange={(e) => setWhitePct(e.currentTarget.valueAsNumber)}
+          />
+        </div>
+      )}
     </div>
   );
 }

@@ -482,32 +482,125 @@ describe('Screening Session never sends illumination commands unless LED-capable
     fireEvent.click(await screen.findByRole('button', { name: /Continue to alignment/ }));
     await waitFor(() => expect(gpioCommands(be.calls)).toEqual([{ method: 'POST', url: '/api/gpio/mode' }]));
     expect(screen.getByText('UI Preview — Hardware integration pending')).toBeInTheDocument();
-    const ir = screen.getByRole('slider', { name: 'IR LED Brightness' });
-    const white = screen.getByRole('slider', { name: 'White Superflux LED Brightness' });
-    expect(ir).toHaveValue('0');
-    expect(white).toHaveValue('0');
+
+    // IR is the default preview mode — only the IR slider is shown
+    expect(screen.getByRole('slider', { name: 'IR LED Brightness' })).toHaveValue('0');
+    expect(screen.queryByRole('slider', { name: 'White Superflux LED Brightness' })).not.toBeInTheDocument();
 
     const callsBeforeAdjustments = be.calls.length;
-    fireEvent.change(ir, { target: { value: '37' } });
-    expect(ir).toHaveValue('37');
-    expect(white).toHaveValue('0');
+
+    // Adjust IR slider; White slider is absent and unaffected
+    fireEvent.change(screen.getByRole('slider', { name: 'IR LED Brightness' }), { target: { value: '37' } });
+    expect(screen.getByRole('slider', { name: 'IR LED Brightness' })).toHaveValue('37');
     expect(screen.getByText('37%')).toBeVisible();
 
-    fireEvent.change(white, { target: { value: '100' } });
-    expect(ir).toHaveValue('37');
-    expect(white).toHaveValue('100');
+    // Switch preview to White, adjust White slider; IR slider unmounts
+    fireEvent.click(screen.getByRole('radio', { name: 'White Capture' }));
+    expect(screen.queryByRole('slider', { name: 'IR LED Brightness' })).not.toBeInTheDocument();
+    expect(screen.getByRole('slider', { name: 'White Superflux LED Brightness' })).toHaveValue('0');
+    fireEvent.change(screen.getByRole('slider', { name: 'White Superflux LED Brightness' }), { target: { value: '100' } });
     expect(screen.getByText('100%')).toBeVisible();
-    await Promise.resolve();
-    expect(be.calls).toHaveLength(callsBeforeAdjustments);
 
+    await Promise.resolve();
+    expect(be.calls).toHaveLength(callsBeforeAdjustments); // slider adjustments: zero extra requests
+
+    // Values are retained across mode switches (IR 37, White 100)
+    fireEvent.click(screen.getByRole('radio', { name: 'IR Alignment' }));
+    expect(screen.getByRole('slider', { name: 'IR LED Brightness' })).toHaveValue('37');
+    fireEvent.click(screen.getByRole('radio', { name: 'White Capture' }));
+    expect(screen.getByRole('slider', { name: 'White Superflux LED Brightness' })).toHaveValue('100');
+
+    // The existing LED panel buttons (GPIO) are still functional and do not reset preview values
     const off = screen.getByRole('button', { name: 'Off' });
-    expect(off).toHaveAttribute('aria-pressed', 'true');
+    expect(off).toHaveAttribute('aria-pressed', 'true'); // fake GPIO always reports mode:off
     for (const label of ['IR Alignment', 'White Capture', 'Off']) {
       await waitFor(() => expect(screen.getByRole('button', { name: label })).toBeEnabled());
       fireEvent.click(screen.getByRole('button', { name: label }));
     }
     expect(gpioCommands(be.calls)).toEqual(Array.from({ length: 4 }, () => ({ method: 'POST', url: '/api/gpio/mode' })));
-    expect(ir).toHaveValue('37');
-    expect(white).toHaveValue('100');
+    // Confirm preview values survived all LED button clicks
+    fireEvent.click(screen.getByRole('radio', { name: 'IR Alignment' }));
+    expect(screen.getByRole('slider', { name: 'IR LED Brightness' })).toHaveValue('37');
+    fireEvent.click(screen.getByRole('radio', { name: 'White Capture' }));
+    expect(screen.getByRole('slider', { name: 'White Superflux LED Brightness' })).toHaveValue('100');
+  });
+});
+
+/* -------------------------------- conditional slider display (preview) --- */
+
+describe('IlluminationBrightnessPreview: conditional slider display', () => {
+  async function setupAndGoToAlignment() {
+    useDevBackend.setState({ backend: { remote: false, target: 'http://localhost:3000' }, connection: 'checking', pollMs: 30, metaSynced: false });
+    useMeta.setState({ loaded: true, modes: LOCAL_MOCK_META.modes as never, camera: LOCAL_MOCK_META.camera, raspberryPiHost: false });
+    const be = fakeBackend(LOCAL_MOCK_META);
+    renderWizard();
+    fireEvent.click(await screen.findByRole('button', { name: /Continue to alignment/ }));
+    return be;
+  }
+
+  it('defaults to IR mode: only the IR slider is visible', async () => {
+    await setupAndGoToAlignment();
+    expect(screen.getByRole('slider', { name: 'IR LED Brightness' })).toBeInTheDocument();
+    expect(screen.queryByRole('slider', { name: 'White Superflux LED Brightness' })).not.toBeInTheDocument();
+    expect(screen.queryByText('Illumination Off')).not.toBeInTheDocument();
+  });
+
+  it('Off mode hides both sliders and shows the Illumination Off message', async () => {
+    await setupAndGoToAlignment();
+    fireEvent.click(screen.getByRole('radio', { name: 'Off' }));
+    expect(screen.queryByRole('slider', { name: 'IR LED Brightness' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('slider', { name: 'White Superflux LED Brightness' })).not.toBeInTheDocument();
+    expect(screen.getByText('Illumination Off')).toBeInTheDocument();
+    expect(screen.getByText('UI Preview — Hardware integration pending')).toBeInTheDocument();
+  });
+
+  it('White Capture mode shows only the White Superflux LED slider', async () => {
+    await setupAndGoToAlignment();
+    fireEvent.click(screen.getByRole('radio', { name: 'White Capture' }));
+    expect(screen.queryByRole('slider', { name: 'IR LED Brightness' })).not.toBeInTheDocument();
+    expect(screen.getByRole('slider', { name: 'White Superflux LED Brightness' })).toBeInTheDocument();
+    expect(screen.queryByText('Illumination Off')).not.toBeInTheDocument();
+  });
+
+  it('IR and White sliders each retain their value across mode changes', async () => {
+    await setupAndGoToAlignment();
+    fireEvent.change(screen.getByRole('slider', { name: 'IR LED Brightness' }), { target: { value: '72' } });
+    fireEvent.click(screen.getByRole('radio', { name: 'White Capture' }));
+    fireEvent.change(screen.getByRole('slider', { name: 'White Superflux LED Brightness' }), { target: { value: '55' } });
+    // Off → White: White still 55
+    fireEvent.click(screen.getByRole('radio', { name: 'Off' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'White Capture' }));
+    expect(screen.getByRole('slider', { name: 'White Superflux LED Brightness' })).toHaveValue('55');
+    // White → IR: IR still 72
+    fireEvent.click(screen.getByRole('radio', { name: 'IR Alignment' }));
+    expect(screen.getByRole('slider', { name: 'IR LED Brightness' })).toHaveValue('72');
+  });
+
+  it('slider adjustments add no API requests in any preview mode', async () => {
+    const be = await setupAndGoToAlignment();
+    await waitFor(() => expect(gpioCommands(be.calls)).toHaveLength(1));
+    const baseline = be.calls.length;
+    fireEvent.change(screen.getByRole('slider', { name: 'IR LED Brightness' }), { target: { value: '45' } });
+    fireEvent.click(screen.getByRole('radio', { name: 'White Capture' }));
+    fireEvent.change(screen.getByRole('slider', { name: 'White Superflux LED Brightness' }), { target: { value: '90' } });
+    fireEvent.click(screen.getByRole('radio', { name: 'Off' }));
+    await Promise.resolve();
+    expect(be.calls).toHaveLength(baseline);
+  });
+
+  it('camera-only mode: preview radio buttons do not issue illumination commands', async () => {
+    useDevBackend.setState({ backend: { remote: true, target: 'http://raspberry5.local:3000' }, connection: 'checking', pollMs: 30, metaSynced: false });
+    useMeta.setState({ loaded: true, modes: null, camera: null, raspberryPiHost: null });
+    const be = fakeBackend(PI_META);
+    renderWizard();
+    fireEvent.click(await screen.findByRole('button', { name: /Continue to alignment/ }));
+    expect(await screen.findByTestId('camera-only-banner')).toBeTruthy();
+    fireEvent.click(screen.getByRole('radio', { name: 'White Capture' }));
+    expect(screen.getByRole('slider', { name: 'White Superflux LED Brightness' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('radio', { name: 'Off' }));
+    expect(screen.getByText('Illumination Off')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('radio', { name: 'IR Alignment' }));
+    await Promise.resolve();
+    expect(gpioCommands(be.calls)).toEqual([]);
   });
 });
