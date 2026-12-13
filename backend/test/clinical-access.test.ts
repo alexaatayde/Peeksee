@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import { attachSocket } from '../src/socket.js';
 import { emitScreeningEvent } from '../src/socket/events.js';
-import { createTestContext, insertActiveUser, loginCookie, loginPath, type TestContext } from './helpers.js';
+import { createTestContext, insertActiveUser, loginCookie, loginPath, type TestContext, deskAgent } from './helpers.js';
 
 /**
  * Phase 2 of the Secretary / Doctor split: clinical data (screenings, fundus
@@ -89,8 +89,8 @@ describe('clinical data access (P2)', () => {
         .status,
     ).toBe(200);
 
-    patientAId = (await doctor.post('/api/patients').send({ fullName: 'Ana Synthetic', dob: '1950-05-05', gender: 'female' })).body.patient.id;
-    patientBId = (await doctor.post('/api/patients').send({ fullName: 'Ben Synthetic', dob: '1948-02-02', gender: 'male' })).body.patient.id;
+    patientAId = (await (await deskAgent(ctx)).post('/api/patients').send({ fullName: 'Ana Synthetic', dob: '1950-05-05', gender: 'female' })).body.patient.id;
+    patientBId = (await (await deskAgent(ctx)).post('/api/patients').send({ fullName: 'Ben Synthetic', dob: '1948-02-02', gender: 'male' })).body.patient.id;
     // In-person linked accounts (results are visible to a linked patient once released).
     ctx.db.prepare(`UPDATE patients SET user_id = ?, verified_at = datetime('now') WHERE uuid = ?`).run(ptA, patientAId);
     ctx.db.prepare(`UPDATE patients SET user_id = ?, verified_at = datetime('now') WHERE uuid = ?`).run(ptB, patientBId);

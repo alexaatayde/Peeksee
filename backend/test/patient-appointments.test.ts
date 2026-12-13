@@ -18,7 +18,8 @@ function at(days: number, h: number, m = 0): string {
 }
 
 async function agentFor(ctx: TestContext, role: 'healthworker' | 'admin' | 'patient' | 'superadmin', email: string) {
-  const userId = await insertActiveUser(ctx.db, role, email);
+  // Front-desk work (P3): a Health Worker here is a Secretary.
+  const userId = await insertActiveUser(ctx.db, role, email, 'password-123', { subrole: 'secretary' });
   const agent = request.agent(ctx.app);
   await agent.post(loginPath(email)).send({ email, password: 'password-123' });
   return { agent, userId };
@@ -89,34 +90,45 @@ describe('patient-scoped appointments (Patient Record card)', () => {
     expect(ids(second)).toEqual(made.slice(5));
   });
 
-  it('staff rows keep the linked screening (distinct from appointment status); walk-ins stay independent', async () => {
+  it('clinical staff rows keep the linked screening (distinct from appointment status); a Secretary never gets it; walk-ins stay independent', async () => {
     ctx = await createTestContext({ CLINIC_TIMEZONE: TZ });
-    const { agent: hw } = await agentFor(ctx, 'healthworker', 'hw@test.local');
+    const { agent: hw } = await agentFor(ctx, 'healthworker', 'hw@test.local'); // Secretary: books and confirms
+    await insertActiveUser(ctx.db, 'healthworker', 'doc@test.local', 'password-123', { subrole: 'doctor' });
+    const doctor = request.agent(ctx.app);
+    await doctor.post(loginPath('doc@test.local')).send({ email: 'doc@test.local', password: 'password-123' });
     const ana = await register(hw, 'Ana Reyes');
     const booked = await hw.post('/api/appointments').send({ patientId: ana, start: at(1, 10), notes: 'Bring glasses' });
     const apptId = booked.body.appointment.id as number;
     expect((await hw.patch(`/api/appointments/${apptId}`).send({ status: 'confirmed' })).status).toBe(200);
 
-    const before = await hw.get(`/api/appointments?patientId=${ana}&when=upcoming`);
+    const before = await doctor.get(`/api/appointments?patientId=${ana}&when=upcoming`);
     expect(before.body.appointments[0]).toMatchObject({ id: apptId, status: 'confirmed', screening: null, notes: 'Bring glasses' });
 
-    const started = await hw.post('/api/screenings').send({ patientId: ana, laterality: 'od', appointmentId: apptId });
+    const started = await doctor.post('/api/screenings').send({ patientId: ana, laterality: 'od', appointmentId: apptId });
     expect(started.status).toBe(201);
-    const linked = await hw.get(`/api/appointments?patientId=${ana}&when=upcoming`);
+    const linked = await doctor.get(`/api/appointments?patientId=${ana}&when=upcoming`);
     expect(linked.body.appointments[0].status).toBe('confirmed'); // screening never moves the appointment
     expect(linked.body.appointments[0].screening).toEqual({ id: started.body.screening.id, status: 'in_progress' });
 
-    // The linked screening shows in the record's history with its appointment time.
-    const record = await hw.get(`/api/patients/${ana}`);
+    // The Secretary sees the same appointment without the screening link.
+    for (const url of [`/api/appointments?patientId=${ana}&when=upcoming`, '/api/appointments']) {
+      const row = (await hw.get(url)).body.appointments[0];
+      expect(row, url).toMatchObject({ id: apptId, status: 'confirmed' });
+      expect(row, url).not.toHaveProperty('screening');
+    }
+    expect((await hw.get(`/api/appointments/${apptId}`)).body.appointment).not.toHaveProperty('screening');
+
+    // The linked screening shows in the record's history (clinical staff) with its appointment time.
+    const record = await doctor.get(`/api/patients/${ana}`);
     expect(record.body.screenings.map((s: { id: number }) => s.id)).toEqual([started.body.screening.id]);
     expect(record.body.screenings[0].appointment_scheduled_at).toBe(linked.body.appointments[0].scheduledAt);
 
     // A walk-in for another patient: in their history, never in anyone's appointment list.
     const ben = await register(hw, 'Ben Cruz');
-    const walkIn = await hw.post('/api/screenings').send({ patientId: ben, laterality: 'os' });
+    const walkIn = await doctor.post('/api/screenings').send({ patientId: ben, laterality: 'os' });
     expect(walkIn.status).toBe(201);
     expect((await hw.get(`/api/appointments?patientId=${ben}`)).body.total).toBe(0);
-    const benRecord = await hw.get(`/api/patients/${ben}`);
+    const benRecord = await doctor.get(`/api/patients/${ben}`);
     expect(benRecord.body.screenings).toHaveLength(1);
     expect(benRecord.body.screenings[0].appointment_scheduled_at).toBeNull();
   });

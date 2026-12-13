@@ -8,6 +8,7 @@ import { SearchSortBar, type SortOption } from '../components/SearchSortBar';
 import { ApiError, get } from '../lib/api';
 import { ageOf, type PatientListItem, type PatientListResponse } from '../lib/types';
 import { parseDbDate } from './Reports';
+import { useCan } from '../lib/useCan';
 
 const PAGE_SIZE = 10;
 
@@ -122,6 +123,8 @@ export function Patients() {
   }, [data, total, page, totalPages, update]);
 
   const rows = data?.patients ?? [];
+  // Registering walk-ins is front-desk work (P3).
+  const canRegister = useCan('patients.register');
   const filtered = Boolean(q || status || account);
   const from = `${location.pathname}${location.search}`;
 
@@ -131,10 +134,12 @@ export function Patients() {
         title="Patients"
         sub="Find a patient to open their record, link their online account, record consent or start a screening."
         action={
-          <Link to="/patients/new" className="btn">
-            <IcPlus />
-            Register Patient
-          </Link>
+          canRegister ? (
+            <Link to="/patients/new" className="btn">
+              <IcPlus />
+              Register Patient
+            </Link>
+          ) : undefined
         }
       />
       <Panel>

@@ -137,7 +137,7 @@ describe('My Activity access', () => {
   function signIn(role: Role) {
     useAuth.setState({
       status: 'signedIn',
-      user: { id: 1, email: `${role}@x`, fullName: 'Test User', phone: null, role, status: 'active', facilityCode: null, lastLoginAt: null },
+      user: { id: 1, email: `${role}@x`, fullName: 'Test User', phone: null, role, subrole: role === 'healthworker' ? 'doctor' : null, status: 'active', facilityCode: null, lastLoginAt: null },
     });
   }
   function Shell({ page: name }: { page: string }) {

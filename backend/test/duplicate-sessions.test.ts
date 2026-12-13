@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import { addDays, clinicDate, clinicWallTimeToUtc } from '../src/lib/clinicTime.js';
 import { PRIVACY_NOTICE_VERSION } from '../src/services/consentService.js';
-import { createTestContext, insertActiveUser, loginPath, type TestContext } from './helpers.js';
+import { createTestContext, insertActiveUser, loginPath, type TestContext, deskAgent } from './helpers.js';
 
 /**
  * Audit B3 — accidental duplicate screening sessions.
@@ -20,11 +20,17 @@ async function agentFor(ctx: TestContext, role: 'healthworker' | 'admin' | 'pati
   const userId = await insertActiveUser(ctx.db, role, email);
   const agent = request.agent(ctx.app);
   await agent.post(loginPath(email)).send({ email, password: 'password-123' });
+  contextOf.set(agent, ctx);
   return { agent, userId };
 }
 
+/** The test context an agent belongs to: front-desk setup (registering,
+ *  booking, confirming) goes through that context's Secretary (P3). */
+const contextOf = new WeakMap<object, TestContext>();
+const desk = (staff: request.Agent) => deskAgent(contextOf.get(staff)!);
+
 async function register(hw: request.Agent, fullName: string): Promise<string> {
-  const res = await hw.post('/api/patients').send({ fullName, dob: '1958-04-02', gender: 'male' });
+  const res = await (await desk(hw)).post('/api/patients').send({ fullName, dob: '1958-04-02', gender: 'male' });
   expect(res.status).toBe(201);
   return res.body.patient.id as string;
 }
@@ -32,9 +38,10 @@ async function register(hw: request.Agent, fullName: string): Promise<string> {
 async function confirmedAppointment(hw: request.Agent, patientId: string, days = 1): Promise<number> {
   const [y, mo, d] = addDays(clinicDate(TZ), days).split('-').map(Number);
   const start = clinicWallTimeToUtc(TZ, y, mo, d, 10, 0)!.toISOString();
-  const res = await hw.post('/api/appointments').send({ patientId, start });
+  const front = await desk(hw);
+  const res = await front.post('/api/appointments').send({ patientId, start });
   expect(res.status).toBe(201);
-  await hw.patch(`/api/appointments/${res.body.appointment.id}`).send({ status: 'confirmed' });
+  await front.patch(`/api/appointments/${res.body.appointment.id}`).send({ status: 'confirmed' });
   return res.body.appointment.id as number;
 }
 

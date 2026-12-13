@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import { PRIVACY_NOTICE_VERSION, researchEligibleImages } from '../src/services/consentService.js';
-import { createTestContext, insertActiveUser, type TestContext, loginPath } from './helpers.js';
+import { createTestContext, insertActiveUser, type TestContext, loginPath, deskAgent } from './helpers.js';
 
 const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
 const V = PRIVACY_NOTICE_VERSION;
@@ -52,7 +52,7 @@ describe('consent records', () => {
 
   it('walk-in: no screening without care consent; staff-assisted consent needs a valid signature', async () => {
     const hw = await setup(true);
-    const patient = (await hw.post('/api/patients').send({ fullName: 'Walk In', dob: '1950-01-01', gender: 'male' })).body.patient;
+    const patient = (await (await deskAgent(ctx)).post('/api/patients').send({ fullName: 'Walk In', dob: '1950-01-01', gender: 'male' })).body.patient;
     const blocked = await hw.post('/api/screenings').send({ patientId: patient.id, laterality: 'od' });
     expect(blocked.status).toBe(409);
     expect(blocked.body.error.code).toBe('CONSENT_REQUIRED');
@@ -75,7 +75,7 @@ describe('consent records', () => {
 
   it('is append-only', async () => {
     const hw = await setup(false);
-    const patient = (await hw.post('/api/patients').send({ fullName: 'Ann Lee', dob: '1950-01-01', gender: 'male' })).body.patient;
+    const patient = (await (await deskAgent(ctx)).post('/api/patients').send({ fullName: 'Ann Lee', dob: '1950-01-01', gender: 'male' })).body.patient;
     await hw.post(`/api/patients/${patient.id}/consents`).send({ consentType: 'care', decision: 'granted', noticeVersion: V, signaturePng: PNG });
     expect(() => ctx.db.prepare(`UPDATE consents SET decision = 'declined'`).run()).toThrow(/append-only/);
     expect(() => ctx.db.prepare(`DELETE FROM consents`).run()).toThrow(/append-only/);
@@ -87,7 +87,7 @@ describe('consent records', () => {
     await signup('pt@test.local', { noticeVersion: V, care: true, research: false });
     ctx.db.prepare(`UPDATE users SET email_verified = 1, status = 'active' WHERE email = 'pt@test.local'`).run();
     const recordUuid = (ctx.db.prepare(`SELECT p.uuid FROM patients p JOIN users u ON u.id = p.user_id WHERE u.email = 'pt@test.local'`).get() as { uuid: string }).uuid;
-    const other = (await hw.post('/api/patients').send({ fullName: 'No Research', dob: '1950-01-01', gender: 'male' })).body.patient;
+    const other = (await (await deskAgent(ctx)).post('/api/patients').send({ fullName: 'No Research', dob: '1950-01-01', gender: 'male' })).body.patient;
     for (const pid of [recordUuid, other.id]) {
       const s = (await hw.post('/api/screenings').send({ patientId: pid, laterality: 'od' })).body.screening;
       await hw.post(`/api/screenings/${s.id}/capture`).send({ eye: 'od' });
@@ -110,7 +110,7 @@ describe('consent records', () => {
 
   it('care consent cannot be withdrawn by a button; patients cannot use staff consent endpoints or see signatures', async () => {
     const hw = await setup(false);
-    const patient = (await hw.post('/api/patients').send({ fullName: 'Ann Lee', dob: '1950-01-01', gender: 'male' })).body.patient;
+    const patient = (await (await deskAgent(ctx)).post('/api/patients').send({ fullName: 'Ann Lee', dob: '1950-01-01', gender: 'male' })).body.patient;
     const withdraw = await hw.post(`/api/patients/${patient.id}/consents`).send({ consentType: 'care', decision: 'withdrawn', noticeVersion: V, signaturePng: PNG });
     expect(withdraw.status).toBe(400);
     await signup('p2@test.local', { noticeVersion: V, care: true, research: true });
@@ -125,7 +125,7 @@ describe('staff-assisted consent session (audit H2)', () => {
   const rid = () => crypto.randomUUID();
   const count = () => (ctx.db.prepare(`SELECT count(*) AS n FROM consents`).get() as { n: number }).n;
   const walkIn = async (hw: ReturnType<typeof request.agent>) =>
-    (await hw.post('/api/patients').send({ fullName: 'Walk In', dob: '1950-01-01', gender: 'male' })).body.patient as { id: string };
+    (await (await deskAgent(ctx)).post('/api/patients').send({ fullName: 'Walk In', dob: '1950-01-01', gender: 'male' })).body.patient as { id: string };
 
   it('/api/meta tells the screens whether consent is required', async () => {
     await setup(true);
@@ -284,7 +284,7 @@ describe('patient consent view and research withdrawal (audit H7)', () => {
     const a = await onlinePatient('a@test.local', true);
     const b = await onlinePatient('b@test.local', false);
     expect((await a.agent.get(`/api/patients/${b.record}/consents`)).status).toBe(403);
-    const walkIn = (await hw.post('/api/patients').send({ fullName: 'Walk In', dob: '1950-01-01', gender: 'male' })).body.patient;
+    const walkIn = (await (await deskAgent(ctx)).post('/api/patients').send({ fullName: 'Walk In', dob: '1950-01-01', gender: 'male' })).body.patient;
     const signed = await hw
       .post(`/api/patients/${walkIn.id}/consents/assisted`)
       .send({ requestId: crypto.randomUUID(), noticeVersion: V, care: 'granted', signaturePng: PNG });

@@ -130,7 +130,7 @@ beforeEach(() => {
   lists = { upcoming: [], past: [] };
   useMeta.setState({ clinicTimeZone: 'Asia/Manila', consentRequired: false });
   useAuth.setState({
-    user: { id: 3, email: 'hw@x.y', fullName: 'HW', role: 'healthworker', status: 'active' } as never,
+    user: { id: 3, email: 'hw@x.y', fullName: 'HW', role: 'healthworker', subrole: 'doctor', status: 'active' } as never,
     status: 'signedIn',
   });
 });

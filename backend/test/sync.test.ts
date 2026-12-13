@@ -13,7 +13,7 @@ describe('sync', () => {
 
   beforeEach(async () => {
     ctx = await createTestContext();
-    await insertActiveUser(ctx.db, 'healthworker', 'hw@test.local');
+    await insertActiveUser(ctx.db, 'healthworker', 'hw@test.local', 'password-123', { subrole: 'secretary' });
     hw = request.agent(ctx.app);
     await hw.post(loginPath('hw@test.local')).send({ email: 'hw@test.local', password: 'password-123' });
   });

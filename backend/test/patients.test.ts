@@ -10,7 +10,7 @@ describe('patients', () => {
   beforeEach(async () => {
     ctx = await createTestContext();
     await insertActiveUser(ctx.db, 'admin', 'admin@test.local');
-    await insertActiveUser(ctx.db, 'healthworker', 'hw@test.local');
+    await insertActiveUser(ctx.db, 'healthworker', 'hw@test.local', 'password-123', { subrole: 'secretary' });
     admin = request.agent(ctx.app);
     hw = request.agent(ctx.app);
     await admin.post(loginPath('admin@test.local')).send({ email: 'admin@test.local', password: 'password-123' });
@@ -205,7 +205,7 @@ describe('clinic Patient List (audit H3)', () => {
 
   beforeEach(async () => {
     c = await createTestContext();
-    await insertActiveUser(c.db, 'healthworker', 'list.hw@test.local');
+    await insertActiveUser(c.db, 'healthworker', 'list.hw@test.local', 'password-123', { subrole: 'secretary' });
     await insertActiveUser(c.db, 'admin', 'list.admin@test.local');
     staff = request.agent(c.app);
     await staff.post(loginPath('list.hw@test.local')).send({ email: 'list.hw@test.local', password: 'password-123' });

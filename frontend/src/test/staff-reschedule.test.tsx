@@ -86,7 +86,7 @@ beforeEach(() => {
   useMeta.setState({ clinicTimeZone: 'Asia/Manila' });
   useAuth.setState({
     status: 'signedIn',
-    user: { id: 1, email: 'hw@x', fullName: 'HW', phone: null, role: 'healthworker', status: 'active', facilityCode: null, lastLoginAt: null },
+    user: { id: 1, email: 'hw@x', fullName: 'HW', phone: null, role: 'healthworker', subrole: 'secretary', status: 'active', facilityCode: null, lastLoginAt: null },
   });
   rows = [
     row(1, 'Ada Pending', 'PK01-P0001', manila(TODAY, 10), 'pending'),

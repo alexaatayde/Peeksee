@@ -70,7 +70,9 @@ export function AppShell({ pathname, children }: { pathname: string; children: R
   const subrole = useAuth((s) => s.user?.subrole);
   const title = titleFor(pathname);
   // Role-restricted entries (Users, Activity Logs) come from lib/access.
-  const items = NAV_ITEMS.filter((item) => canAccessRoute(role, item.to));
+  // A Health Worker's clinic role narrows the clinic pages (P3).
+  const clinicRole = role === 'healthworker' ? (subrole ?? null) : undefined;
+  const items = NAV_ITEMS.filter((item) => canAccessRoute(role, item.to, clinicRole));
 
   // PWA update prompt (new build waiting in the service worker).
   useEffect(() => {
@@ -80,7 +82,7 @@ export function AppShell({ pathname, children }: { pathname: string; children: R
   }, []);
 
   // Route guard: a role that may not use this route never renders it.
-  if (!canAccessRoute(role, pathname)) {
+  if (!canAccessRoute(role, pathname, clinicRole)) {
     return <Navigate to={homeRoute(role)} replace />;
   }
 

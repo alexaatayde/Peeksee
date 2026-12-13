@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { Appointments } from '../pages/Appointments';
+import { useAuth } from '../stores/auth';
 import { canAccessRoute } from '../lib/access';
 import type { AppointmentRow, AppointmentStatus } from '../lib/types';
 import { useMeta } from '../stores/meta';
@@ -69,6 +70,9 @@ const applyPatch: Patch = (id, status) => {
 
 beforeEach(() => {
   live.handlers = [];
+    // Every action on this page (front desk + clinical): an Admin. Role-specific
+    // views are covered in clinic-roles.test.tsx (P3).
+    useAuth.setState({ status: 'signedIn', user: { id: 1, email: 'admin@x', fullName: 'Admin', role: 'admin', status: 'active' } as never });
   useMeta.setState({ clinicTimeZone: 'Asia/Manila' });
   rows = [row(1, 'Ada Pending', 'pending')];
   total = null;

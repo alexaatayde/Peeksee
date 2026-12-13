@@ -21,7 +21,8 @@ function at(days: number, h: number, m = 0): string {
 }
 
 async function staff(ctx: TestContext, role: 'healthworker' | 'admin', email: string) {
-  await insertActiveUser(ctx.db, role, email);
+  // Front-desk work (P3): a Health Worker here is a Secretary.
+  await insertActiveUser(ctx.db, role, email, 'password-123', { subrole: 'secretary' });
   const agent = request.agent(ctx.app);
   await agent.post(loginPath(email)).send({ email, password: 'password-123' });
   return agent;

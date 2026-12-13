@@ -33,7 +33,7 @@ function slot(h = 10, m = 0, days = 1): string {
 
 /** Staff agent + a patient account linked to a patient record with an issued Patient ID. */
 async function setup(ctx: TestContext) {
-  await insertActiveUser(ctx.db, 'healthworker', 'hw@test.local');
+  await insertActiveUser(ctx.db, 'healthworker', 'hw@test.local', 'password-123', { subrole: 'secretary' });
   const ptUser = await insertActiveUser(ctx.db, 'patient', 'pt@test.local');
   const hw = request.agent(ctx.app);
   await hw.post(loginPath('hw@test.local')).send({ email: 'hw@test.local', password: 'password-123' });

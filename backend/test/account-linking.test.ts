@@ -12,6 +12,8 @@ import { resetLinkCodeThrottle } from '../src/services/linkCodes.js';
 let ctx: TestContext;
 let hw: ReturnType<typeof request.agent>;
 let hwId: number;
+/** Clinical steps (screening, release, reports) are a Doctor's (P3); `hw` is the front desk. */
+let doctor: ReturnType<typeof request.agent>;
 
 /** Self-registers a patient and confirms their email (as the link would). */
 async function registeredPatient(email: string) {
@@ -38,11 +40,11 @@ async function linkCode(agent: ReturnType<typeof request.agent>): Promise<string
 }
 
 async function releasedScreening(patientId: number) {
-  const id = (await hw.post('/api/screenings').send({ patientId, laterality: 'od' })).body.screening.id as number;
-  await hw.post(`/api/screenings/${id}/capture`).send({ eye: 'od' });
-  await hw.post(`/api/screenings/${id}/analyze`).send({ eye: 'od' });
-  await hw.post(`/api/screenings/${id}/finish`);
-  await hw.post(`/api/screenings/${id}/release`);
+  const id = (await doctor.post('/api/screenings').send({ patientId, laterality: 'od' })).body.screening.id as number;
+  await doctor.post(`/api/screenings/${id}/capture`).send({ eye: 'od' });
+  await doctor.post(`/api/screenings/${id}/analyze`).send({ eye: 'od' });
+  await doctor.post(`/api/screenings/${id}/finish`);
+  await doctor.post(`/api/screenings/${id}/release`);
   return id;
 }
 
@@ -55,9 +57,12 @@ const audit = (action: string) =>
 beforeEach(async () => {
   resetLinkCodeThrottle();
   ctx = await createTestContext();
-  hwId = await insertActiveUser(ctx.db, 'healthworker', 'hw@test.local');
+  hwId = await insertActiveUser(ctx.db, 'healthworker', 'hw@test.local', 'password-123', { subrole: 'secretary' });
   hw = request.agent(ctx.app);
   await hw.post(loginPath('hw@test.local')).send({ email: 'hw@test.local', password: 'password-123' });
+  await insertActiveUser(ctx.db, 'healthworker', 'doctor@test.local', 'password-123', { subrole: 'doctor' });
+  doctor = request.agent(ctx.app);
+  await doctor.post(loginPath('doctor@test.local')).send({ email: 'doctor@test.local', password: 'password-123' });
 });
 afterEach(() => ctx.cleanup());
 
@@ -119,7 +124,7 @@ describe('in-person account linking', () => {
     expect((await hw.post(`/api/patients/${b.recordId}/link-account`).send({ code: bCode })).status).toBe(200);
     // The account's own record already has screenings → needs review, not a silent merge.
     const walkIn = (await hw.post('/api/patients').send({ fullName: 'Other', dob: '1960-01-01', gender: 'male' })).body.patient;
-    await hw.post('/api/screenings').send({ patientId: a.recordId, laterality: 'od' });
+    await doctor.post('/api/screenings').send({ patientId: a.recordId, laterality: 'od' });
     expect((await hw.post(`/api/patients/${walkIn.id}/link-account`).send({ code: await linkCode(a.agent) })).status).toBe(409);
     // Linking by email is gone.
     expect((await hw.post(`/api/patients/${a.recordId}/link-account`).send({ email: 'a@test.local' })).status).toBe(400);
@@ -287,11 +292,11 @@ describe('account linking UI contract (audit H1)', () => {
     const pt = await registeredPatient('visibility@test.local');
     const released = await releasedScreening(pt.recordId);
     // An unreleased (pending review) screening on the same record.
-    const pending = (await hw.post('/api/screenings').send({ patientId: pt.recordId, laterality: 'od' })).body.screening.id as number;
-    await hw.post(`/api/screenings/${pending}/capture`).send({ eye: 'od' });
-    await hw.post(`/api/screenings/${pending}/analyze`).send({ eye: 'od' });
-    await hw.post(`/api/screenings/${pending}/finish`);
-    await hw.post(`/api/screenings/${released}/reports/provider_chart/generate`);
+    const pending = (await doctor.post('/api/screenings').send({ patientId: pt.recordId, laterality: 'od' })).body.screening.id as number;
+    await doctor.post(`/api/screenings/${pending}/capture`).send({ eye: 'od' });
+    await doctor.post(`/api/screenings/${pending}/analyze`).send({ eye: 'od' });
+    await doctor.post(`/api/screenings/${pending}/finish`);
+    await doctor.post(`/api/screenings/${released}/reports/provider_chart/generate`);
     const other = (await hw.post('/api/patients').send({ fullName: 'Someone Else', dob: '1970-01-01', gender: 'male' })).body.patient;
     const otherScreening = await releasedScreening(other.id);
 

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { IcBan, IcCalendar, IcPlus, IcSearch } from '../components/admin/icons';
+import { useCan } from '../lib/useCan';
+import type { Capability } from '../lib/capabilities';
 import { BookAppointmentDialog, longDay, slotLabel, type BookingReturn } from '../components/hw/BookAppointmentDialog';
 import { RESCHEDULABLE, RescheduleAppointmentDialog } from '../components/hw/RescheduleAppointmentDialog';
 import { Modal, Note, Panel, PanelHeader } from '../components/admin/ui';
@@ -50,11 +52,12 @@ const STATUS_KEYS: StatusKey[] = ['', 'pending', 'confirmed', 'completed', 'decl
 
 type Action = 'confirm' | 'decline' | 'complete' | 'cancel';
 
-const ACTIONS: Record<Action, { label: string; busy: string; to: AppointmentStatus; danger: boolean }> = {
-  confirm: { label: 'Confirm', busy: 'Confirming…', to: 'confirmed', danger: false },
-  decline: { label: 'Decline', busy: 'Declining…', to: 'declined', danger: true },
-  complete: { label: 'Mark Completed', busy: 'Saving…', to: 'completed', danger: false },
-  cancel: { label: 'Cancel', busy: 'Cancelling…', to: 'cancelled', danger: true },
+/** `needs`: the capability the server checks for that change (P3). */
+const ACTIONS: Record<Action, { label: string; busy: string; to: AppointmentStatus; danger: boolean; needs: Capability }> = {
+  confirm: { label: 'Confirm', busy: 'Confirming…', to: 'confirmed', danger: false, needs: 'appointments.review' },
+  decline: { label: 'Decline', busy: 'Declining…', to: 'declined', danger: true, needs: 'appointments.review' },
+  complete: { label: 'Mark Completed', busy: 'Saving…', to: 'completed', danger: false, needs: 'appointments.complete' },
+  cancel: { label: 'Cancel', busy: 'Cancelling…', to: 'cancelled', danger: true, needs: 'appointments.manage' },
 };
 
 /** The actions offered per status. The server's rules (appointmentService
@@ -114,6 +117,15 @@ export function Appointments() {
   const [params, setParams] = useSearchParams();
   const location = useLocation();
   const navigate = useNavigate();
+  // What this clinic role may do here (the server re-checks every change).
+  const allowed: Record<Capability, boolean> = {
+    'appointments.review': useCan('appointments.review'),
+    'appointments.manage': useCan('appointments.manage'),
+    'appointments.complete': useCan('appointments.complete'),
+  } as Record<Capability, boolean>;
+  const canBook = useCan('appointments.book');
+  const canRegister = useCan('patients.register');
+  const canScreen = useCan('screening.operate');
 
   const dayParam = params.get('day');
   const day: 'today' | 'all' | string = dayParam === 'all' || (dayParam && DATE_RE.test(dayParam)) ? dayParam : 'today';
@@ -279,21 +291,25 @@ export function Appointments() {
               <IcSearch />
               Find Existing Patient
             </Link>
-            <Link to="/patients/new" className="btn2">
-              <IcPlus />
-              Register New Patient
-            </Link>
-            <button
-              type="button"
-              className="btn"
-              onClick={() => {
-                setNotice(null);
-                setBooking({});
-              }}
-            >
-              <IcCalendar />
-              Book Appointment
-            </button>
+            {canRegister && (
+              <Link to="/patients/new" className="btn2">
+                <IcPlus />
+                Register New Patient
+              </Link>
+            )}
+            {canBook && (
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  setNotice(null);
+                  setBooking({});
+                }}
+              >
+                <IcCalendar />
+                Book Appointment
+              </button>
+            )}
           </>
         }
       />
@@ -487,7 +503,7 @@ export function Appointments() {
                     </td>
                     <td className="end">
                       <div className="acts" style={{ gap: 8, flexWrap: 'wrap' }}>
-                        {canStartScreening(r) && (
+                        {canScreen && canStartScreening(r) && (
                           <Link
                             to={startScreeningPath(r)}
                             state={{ from: `${location.pathname}${location.search}` }}
@@ -507,7 +523,7 @@ export function Appointments() {
                             Open Screening
                           </Link>
                         )}
-                        {ACTIONS_FOR[r.status].map((a) => (
+                        {ACTIONS_FOR[r.status].filter((a) => allowed[ACTIONS[a].needs]).map((a) => (
                           <button
                             key={a}
                             type="button"
@@ -519,7 +535,7 @@ export function Appointments() {
                             {rowBusy && busy?.action === a && !ACTIONS[a].danger ? ACTIONS[a].busy : ACTIONS[a].label}
                           </button>
                         ))}
-                        {RESCHEDULABLE.includes(r.status) && (
+                        {allowed['appointments.manage'] && RESCHEDULABLE.includes(r.status) && (
                           <button
                             type="button"
                             className="btn2 sm"

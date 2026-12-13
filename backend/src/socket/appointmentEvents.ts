@@ -1,5 +1,5 @@
 import type Database from 'better-sqlite3-multiple-ciphers';
-import { emitStaffEvent, emitUserEvent } from './events.js';
+import { emitClinicalEvent, emitStaffEvent, emitUserEvent } from './events.js';
 
 /**
  * appointment:update fan-out: all operators (staff room) and the patient's
@@ -27,8 +27,9 @@ export function emitAppointmentUpdate(
 /**
  * A screening started from an appointment began or changed state (finished,
  * cancelled, released): the staff Appointments page re-fetches so its
- * "screening" indicator stays current. Staff room only — the appointment
- * itself did not change, so the patient's portal has nothing to refresh.
+ * "screening" indicator stays current. Clinical room only (P3): a Secretary
+ * gets no screening progress, and the patient's portal has nothing to
+ * refresh (the appointment itself did not change).
  * Walk-in screenings (no appointment) emit nothing.
  */
 export function emitAppointmentScreening(db: Database.Database, screeningId: number): void {
@@ -41,7 +42,7 @@ export function emitAppointmentScreening(db: Database.Database, screeningId: num
     )
     .get(screeningId) as { id: number; status: string; uuid: string } | undefined;
   if (!row) return;
-  emitStaffEvent('appointment:update', {
+  emitClinicalEvent('appointment:update', {
     appointmentId: row.id,
     patientId: row.uuid,
     status: row.status,

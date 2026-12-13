@@ -7,7 +7,7 @@ import { isAccountLinked } from './services/accountLinking.js';
 import { verifyToken } from './lib/jwt.js';
 import { can } from './lib/permissions.js';
 import { AUTH_COOKIE } from './middleware/auth.js';
-import { sessionRoom, setSocketServer, STAFF_ROOM } from './socket/events.js';
+import { CLINICAL_ROOM, sessionRoom, setSocketServer, STAFF_ROOM } from './socket/events.js';
 
 /**
  * Socket.IO server (Increment 3):
@@ -23,7 +23,8 @@ import { sessionRoom, setSocketServer, STAFF_ROOM } from './socket/events.js';
  *    Unknown screenings (stale tabs) get `screening:stale` instead of a
  *    silent join.
  *  - The `staff` room carries appointment ids and statuses only (no results
- *    or images), for every assigned clinic role.
+ *    or images), for every assigned clinic role. The `clinical` room
+ *    (screening.view) carries the appointment-linked screening updates.
  *  - All server-emitted events carry unique `eventId`s (see socket/events.ts)
  *    so clients can dedupe across reconnects; on reconnect the client re-joins
  *    and re-syncs state through REST — the socket is never the source of truth.
@@ -55,6 +56,7 @@ export function attachSocket(server: HttpServer, db: Database.Database, config: 
     // Clinic access is fixed for the life of the socket: a subrole change
     // revokes the session, which disconnects this socket (disconnectSessions).
     socket.data.clinic = can(user, 'clinic.access');
+    socket.data.screeningView = can(user, 'screening.view');
     socket.data.jti = payload.jti;
     next();
   });
@@ -66,6 +68,8 @@ export function attachSocket(server: HttpServer, db: Database.Database, config: 
     // Operators share a room for unit-wide updates (appointment:update).
     // A Health Worker with no assigned subrole is not an operator here.
     if (OPERATOR_ROLES.has(socket.data.role) && socket.data.clinic) socket.join(STAFF_ROOM);
+    // Screening progress on appointments: clinical staff only (never a Secretary).
+    if (OPERATOR_ROLES.has(socket.data.role) && socket.data.screeningView) socket.join(CLINICAL_ROOM);
 
     socket.on('screening:join', (msg: unknown, ack?: (res: unknown) => void) => {
       const screeningId = Number((msg as { screeningId?: unknown } | null)?.screeningId);

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type Database from 'better-sqlite3-multiple-ciphers';
 import type { AppConfig } from '../config.js';
 import { createAuthMiddleware } from '../middleware/auth.js';
+import { can, type Capability } from '../lib/permissions.js';
 import { validate } from '../middleware/validate.js';
 import { ApiError, Errors } from '../lib/ApiError.js';
 import { patientIdFromPublic } from '../lib/publicIds.js';
@@ -23,6 +24,22 @@ import { emitAppointmentUpdate } from '../socket/appointmentEvents.js';
 
 const STATUSES = ['pending', 'confirmed', 'completed', 'declined', 'cancelled'] as const;
 const STAFF_ROLES = ['superadmin', 'admin', 'healthworker'];
+
+/**
+ * Who may make each staff change (lib/permissions.ts, P3). Checked from the
+ * request body before the appointment is looked up.
+ *  - confirm / decline a request: appointments.review (front desk)
+ *  - cancel, reschedule, staff notes: appointments.manage (front desk)
+ *  - complete after the screening: appointments.complete (clinical)
+ */
+function capabilitiesForUpdate(body: { status?: string; scheduledAt?: string; notes?: string | null }): Capability[] {
+  const needed = new Set<Capability>();
+  if (body.status === 'confirmed' || body.status === 'declined') needed.add('appointments.review');
+  else if (body.status === 'completed') needed.add('appointments.complete');
+  else if (body.status !== undefined) needed.add('appointments.manage');
+  if (body.scheduledAt !== undefined || body.notes !== undefined) needed.add('appointments.manage');
+  return [...needed];
+}
 
 const listQuerySchema = z.object({
   q: z.string().max(120).optional(),
@@ -51,6 +68,8 @@ const createSchema = z.object({
   notes: z.string().max(500).optional(),
   /** Idempotency key: resending the same booking returns the first one. */
   clientUuid: z.string().uuid().optional(),
+  /** Staff only (appointments.review): book as Confirmed at once. */
+  confirm: z.boolean().optional(),
 });
 
 const updateSchema = z
@@ -75,14 +94,24 @@ function parseId(value: string): number {
 /**
  * Appointments (docs/architecture.md §4). One table, one API for both portals:
  *  - patients see and book only their own appointments (patient portal);
- *  - operators see all, and confirm/decline/complete/cancel/reschedule.
+ *  - front desk (Secretary, Admin, SuperAdmin) sees every request, books,
+ *    confirms/declines, cancels and reschedules;
+ *  - a Doctor / Specialist sees Confirmed appointments only and marks them
+ *    Completed once the screening is finished;
+ *  - the linked screening (id, clinical status) is sent to clinical staff only.
  * Every write emits `appointment:update` so open pages refresh live.
  */
 export function createAppointmentsRouter(db: Database.Database, config: AppConfig, audit: AuditService): Router {
   const router = Router();
-  const { requireAuth, requireRole, requirePortal } = createAuthMiddleware(db, config);
-  const staffOnly: RequestHandler[] = [requireRole(...STAFF_ROLES), requirePortal('admin', 'healthworker')];
+  const { requireAuth, requireCapability, requirePortal } = createAuthMiddleware(db, config);
+  // Every clinic role sees (at least) Confirmed appointments.
+  const staffOnly: RequestHandler[] = [requireCapability('appointments.viewConfirmed'), requirePortal('admin', 'healthworker')];
   const isPatient = (role: string) => role === 'patient';
+  type User = NonNullable<Express.Request['user']>;
+  /** Front desk: every status. Otherwise (Doctor): Confirmed only. */
+  const seesAllStatuses = (user: User) => can(user, 'appointments.review');
+  /** Linked screening ids and clinical status: clinical staff only. */
+  const seesScreening = (user: User) => can(user, 'patients.clinical');
 
   router.get('/', requireAuth, validate(listQuerySchema, 'query'), (req, res) => {
     const { date, patientId: patientParam, when, ...query } = req.query as unknown as z.infer<typeof listQuerySchema>;
@@ -103,12 +132,28 @@ export function createAppointmentsRouter(db: Database.Database, config: AppConfi
       res.json({ ...listAppointments(db, { ...query, range, split, patientId: own.id }), ...meta });
       return;
     }
-    if (!STAFF_ROLES.includes(user.role)) throw Errors.forbidden();
+    if (!STAFF_ROLES.includes(user.role) || !can(user, 'appointments.viewConfirmed')) throw Errors.forbidden();
     // Patient Record card: one patient's appointments (same record access rule as GET /api/patients/:id).
     // Read-only — nothing is audited or changed by listing them.
     const patientId =
       patientParam !== undefined ? assertCanViewPatient(db, patientIdFromPublic(db, patientParam), user).id : undefined;
-    res.json({ ...listAppointments(db, { ...query, range, split, patientId, staffView: true }), ...meta });
+    const withScreening = seesScreening(user);
+    if (!seesAllStatuses(user)) {
+      // Doctor / Specialist: Confirmed appointments only. Asking for another
+      // status is an empty list, not an error (and says nothing about it).
+      const scope = { scope: 'confirmed' as const };
+      if (query.status !== undefined && query.status !== 'confirmed') {
+        res.json({ appointments: [], total: 0, page: query.page, pageSize: query.pageSize, ...meta, ...scope });
+        return;
+      }
+      res.json({
+        ...listAppointments(db, { ...query, status: 'confirmed', range, split, patientId, staffView: true, withScreening }),
+        ...meta,
+        ...scope,
+      });
+      return;
+    }
+    res.json({ ...listAppointments(db, { ...query, range, split, patientId, staffView: true, withScreening }), ...meta });
   });
 
   router.get('/slots', requireAuth, validate(slotsQuerySchema, 'query'), (req, res) => {
@@ -117,10 +162,12 @@ export function createAppointmentsRouter(db: Database.Database, config: AppConfi
     res.json({ slots: listSlots(db, config.CLINIC_TIMEZONE, date), timeZone: config.CLINIC_TIMEZONE });
   });
 
-  /** Staff: one appointment (New Screening shows which appointment it belongs to). */
+  /** Staff: one appointment (New Screening shows which appointment it belongs to).
+   *  A Doctor / Specialist sees Confirmed ones only (others: 404). */
   router.get('/:id', ...staffOnly, (req, res) => {
-    const appointment = getAppointment(db, parseId(req.params.id));
-    if (!appointment) throw Errors.notFound('Appointment');
+    const user = req.user!;
+    const appointment = getAppointment(db, parseId(req.params.id), false, seesScreening(user));
+    if (!appointment || (!seesAllStatuses(user) && appointment.status !== 'confirmed')) throw Errors.notFound('Appointment');
     res.json({ appointment });
   });
 
@@ -134,7 +181,13 @@ export function createAppointmentsRouter(db: Database.Database, config: AppConfi
       // Same rule the portal shows: booking opens once the Patient ID is issued.
       if (own.patient_code == null) throw new ApiError(403, 'PATIENT_ID_PENDING', PATIENT_ID_PENDING_MESSAGE);
       patientId = own.id;
+      // Patients send requests; only clinic staff confirm them.
+      if (body.confirm) throw new ApiError(400, 'VALIDATION', 'Only clinic staff can confirm an appointment.');
     } else if (STAFF_ROLES.includes(user.role)) {
+      if (req.portal !== 'admin' && req.portal !== 'healthworker') throw Errors.portalMismatch();
+      // Booking for a patient is front-desk work (Secretary, Admin, SuperAdmin).
+      if (!can(user, 'appointments.book')) throw Errors.forbidden();
+      if (body.confirm && !can(user, 'appointments.review')) throw Errors.forbidden();
       if (!body.patientId) throw new ApiError(400, 'VALIDATION', 'Choose the patient for this appointment');
       patientId = patientIdFromPublic(db, body.patientId);
       // Staff booking (M7a): only a live record. A deleted one would hold a slot
@@ -157,9 +210,12 @@ export function createAppointmentsRouter(db: Database.Database, config: AppConfi
       clientUuid: body.clientUuid,
       actorId: user.id,
       tz: config.CLINIC_TIMEZONE,
+      confirm: !isPatient(user.role) && body.confirm === true,
     });
     if (created) emitAppointmentUpdate(db, appointment, 'booked');
-    res.status(created ? 201 : 200).json({ appointment: getAppointment(db, appointment.id, isPatient(user.role)) });
+    res
+      .status(created ? 201 : 200)
+      .json({ appointment: getAppointment(db, appointment.id, isPatient(user.role), !isPatient(user.role) && seesScreening(user)) });
   });
 
   /** Patient: cancel own Pending/Confirmed appointment. */
@@ -172,7 +228,8 @@ export function createAppointmentsRouter(db: Database.Database, config: AppConfi
     res.json({ appointment: getAppointment(db, appt.id, true) });
   });
 
-  /** Staff: confirm / decline / complete / cancel, reschedule, notes. */
+  /** Staff: confirm / decline / complete / cancel, reschedule, notes — each by
+   *  its own capability (capabilitiesForUpdate), checked before the lookup. */
   router.patch('/:id', ...staffOnly, validate(updateSchema), (req, res) => {
     const body = req.body as {
       status?: AppointmentStatus;
@@ -180,10 +237,20 @@ export function createAppointmentsRouter(db: Database.Database, config: AppConfi
       notes?: string | null;
       expectedScheduledAt?: string;
     };
+    const user = req.user!;
+    for (const capability of capabilitiesForUpdate(body)) {
+      if (!can(user, capability)) throw Errors.forbidden();
+    }
+    const id = parseId(req.params.id);
+    // A Doctor / Specialist may act only on appointments they can see (Confirmed).
+    if (!seesAllStatuses(user)) {
+      const current = db.prepare(`SELECT status FROM appointments WHERE id = ?`).get(id) as { status: string } | undefined;
+      if (!current || current.status !== 'confirmed') throw Errors.notFound('Appointment');
+    }
     const { appointment: appt, changed, rescheduled } = updateAppointment(
       db,
       audit,
-      parseId(req.params.id),
+      id,
       body,
       req.user!.id,
       config.CLINIC_TIMEZONE,
@@ -192,7 +259,7 @@ export function createAppointmentsRouter(db: Database.Database, config: AppConfi
     if (changed) {
       emitAppointmentUpdate(db, appt, rescheduled ? 'rescheduled' : appt.status === 'cancelled' ? 'cancelled' : 'updated');
     }
-    res.json({ appointment: getAppointment(db, appt.id) });
+    res.json({ appointment: getAppointment(db, appt.id, false, seesScreening(user)) });
   });
 
   return router;

@@ -92,7 +92,7 @@ beforeEach(() => {
   useMeta.setState({ clinicTimeZone: 'Asia/Manila' });
   useAuth.setState({
     status: 'signedIn',
-    user: { id: 1, email: 'hw@x', fullName: 'HW', phone: null, role: 'healthworker', status: 'active', facilityCode: null, lastLoginAt: null },
+    user: { id: 1, email: 'hw@x', fullName: 'HW', phone: null, role: 'healthworker', subrole: 'secretary', status: 'active', facilityCode: null, lastLoginAt: null },
   });
   people = [
     patient(ADA_ID, 'Ada Lovelace', 'PK01-P0001'),

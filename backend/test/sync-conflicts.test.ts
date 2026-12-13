@@ -15,7 +15,7 @@ describe('sync conflicts (M3, M3.1)', () => {
 
   beforeEach(async () => {
     ctx = await createTestContext();
-    await insertActiveUser(ctx.db, 'healthworker', 'hw@test.local');
+    await insertActiveUser(ctx.db, 'healthworker', 'hw@test.local', 'password-123', { subrole: 'secretary' });
     await insertActiveUser(ctx.db, 'patient', 'pat@test.local');
     hw = request.agent(ctx.app);
     await hw.post(loginPath('hw@test.local')).send({ email: 'hw@test.local', password: 'password-123' });

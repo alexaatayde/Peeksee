@@ -239,3 +239,28 @@ export function extractPdfText(file: string): string {
   }
   return text.join(' ');
 }
+
+const deskAgents = new WeakMap<TestContext, Promise<ReturnType<typeof request.agent>>>();
+
+/**
+ * A signed-in Secretary (front desk) for tests whose subject is clinical but
+ * whose setup needs front-desk work: registering a patient, booking and
+ * confirming an appointment (P3: those are Secretary / Admin capabilities,
+ * not a Doctor's). One synthetic account per test context.
+ */
+export function deskAgent(ctx: TestContext): Promise<ReturnType<typeof request.agent>> {
+  let agent = deskAgents.get(ctx);
+  if (!agent) {
+    agent = (async () => {
+      const email = 'desk.secretary@test.local';
+      await insertActiveUser(ctx.db, 'healthworker', email, 'password-123', { subrole: 'secretary' });
+      const a = request.agent(ctx.app);
+      const res = await a.post(loginPath(email)).send({ email, password: 'password-123' });
+      if (res.status !== 200) throw new Error(`desk login failed: ${res.status}`);
+      return a;
+    })();
+    deskAgents.set(ctx, agent);
+  }
+  return agent;
+}
+

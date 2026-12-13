@@ -56,6 +56,20 @@ export function emitStaffEvent(event: string, payload: Record<string, unknown> =
   });
 }
 
+/** Room of the operators who may see screenings (screening.view: Doctor /
+ *  Specialist, Admin, SuperAdmin) — never a Secretary (P3). */
+export const CLINICAL_ROOM = 'clinical';
+
+/** Emit to clinical staff only (screening progress tied to appointments). */
+export function emitClinicalEvent(event: string, payload: Record<string, unknown> = {}): void {
+  if (!io) return;
+  io.to(CLINICAL_ROOM).emit(event, {
+    eventId: randomUUID(),
+    at: new Date().toISOString(),
+    ...payload,
+  });
+}
+
 /** Room holding the sockets opened by one login session (JWT jti). */
 export function sessionRoom(jti: string): string {
   return `session:${jti}`;

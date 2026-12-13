@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import { createFileVault, findPlaintextFiles } from '../src/lib/fileVault.js';
-import { createTestContext, insertActiveUser, readTestFile, type TestContext, loginPath } from './helpers.js';
+import { createTestContext, insertActiveUser, readTestFile, type TestContext, loginPath, deskAgent } from './helpers.js';
 
 const dirs: string[] = [];
 const tmp = () => {
@@ -61,7 +61,7 @@ describe('screening flow leaves no readable patient file on disk', () => {
     await insertActiveUser(ctx.db, 'healthworker', 'hw@test.local');
     const hw = request.agent(ctx.app);
     await hw.post(loginPath('hw@test.local')).send({ email: 'hw@test.local', password: 'password-123' });
-    const patientId = (await hw.post('/api/patients').send({ fullName: 'Vault Patient', dob: '1950-01-01', gender: 'male' })).body.patient.id;
+    const patientId = (await (await deskAgent(ctx)).post('/api/patients').send({ fullName: 'Vault Patient', dob: '1950-01-01', gender: 'male' })).body.patient.id;
     const id = (await hw.post('/api/screenings').send({ patientId, laterality: 'od' })).body.screening.id;
     await hw.post(`/api/screenings/${id}/capture`).send({ eye: 'od' });
     await hw.post(`/api/screenings/${id}/analyze`).send({ eye: 'od' });

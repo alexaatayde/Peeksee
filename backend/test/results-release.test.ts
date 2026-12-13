@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import { createTestContext, insertActiveUser, type TestContext, loginPath } from './helpers.js';
+import { createTestContext, insertActiveUser, type TestContext, loginPath, deskAgent } from './helpers.js';
 
 /**
  * pending_review → released: patients see results and PDFs only after a
@@ -25,7 +25,7 @@ describe('results release workflow', () => {
     hw = request.agent(ctx.app);
     await hw.post(loginPath('hw@test.local')).send({ email: 'hw@test.local', password: 'password-123' });
 
-    const created = await hw.post('/api/patients').send({ fullName: 'Release Patient', dob: '1950-05-05', gender: 'female' });
+    const created = await (await deskAgent(ctx)).post('/api/patients').send({ fullName: 'Release Patient', dob: '1950-05-05', gender: 'female' });
     patientId = created.body.patient.id;
     ctx.db.prepare(`UPDATE patients SET user_id = ?, verified_at = datetime('now') WHERE uuid = ?`).run(ptUserId, patientId);
 

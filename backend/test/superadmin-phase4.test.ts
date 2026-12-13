@@ -3,7 +3,7 @@ import request from 'supertest';
 import type { Transporter } from 'nodemailer';
 import type { SmtpSettings } from '../src/services/emailService.js';
 import { applyStoredSmtpSettings, maskEmail } from '../src/services/smtpSettings.js';
-import { createTestContext, insertActiveUser, type TestContext, loginPath } from './helpers.js';
+import { createTestContext, insertActiveUser, type TestContext, loginPath, deskAgent } from './helpers.js';
 
 type Agent = ReturnType<typeof request.agent>;
 
@@ -154,7 +154,7 @@ describe('Consent Notice (/api/system/consent)', () => {
   });
 
   it('screening still needs care consent (backend rule unchanged)', async () => {
-    const patient = (await t.hw.post('/api/patients').send({ fullName: 'Walk In', dob: '1950-01-01', gender: 'male' })).body.patient;
+    const patient = (await (await deskAgent(t.ctx)).post('/api/patients').send({ fullName: 'Walk In', dob: '1950-01-01', gender: 'male' })).body.patient;
     const res = await t.hw.post('/api/screenings').send({ patientId: patient.id, laterality: 'od' });
     expect(res.status).toBe(409);
     expect(res.body.error.code).toBe('CONSENT_REQUIRED');

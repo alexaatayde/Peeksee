@@ -4,7 +4,7 @@ import { z } from 'zod';
 import type Database from 'better-sqlite3-multiple-ciphers';
 import type { AppConfig } from '../config.js';
 import { createAuthMiddleware } from '../middleware/auth.js';
-import { can } from '../lib/permissions.js';
+import { can, type Capability } from '../lib/permissions.js';
 import { validate } from '../middleware/validate.js';
 import type { AuditService } from '../services/auditService.js';
 import {
@@ -130,7 +130,6 @@ const listQuerySchema = z.object({
   sort: z.enum(['name', 'code', 'created']).default('created'),
 });
 
-const PATIENT_WRITE_ROLES = ['superadmin', 'admin', 'healthworker'];
 const PATIENT_DELETE_ROLES = ['superadmin', 'admin'];
 const EMAIL_OVERRIDE_ROLES = ['superadmin', 'admin'];
 
@@ -148,10 +147,17 @@ export function createPatientsRouter(
   emailService?: EmailService,
 ): Router {
   const router = Router();
-  const { requireAuth, requireRole, requireCapabilityOrPatient, requirePortal } = createAuthMiddleware(db, config);
-  // Write/delete are an operator route group: role checks first
-  // (unchanged), then the portal claim.
-  const writeRoles: RequestHandler[] = [requireRole(...PATIENT_WRITE_ROLES), requirePortal('admin', 'healthworker')];
+  const { requireAuth, requireRole, requireCapability, requireCapabilityOrPatient, requirePortal } = createAuthMiddleware(db, config);
+  // Staff route groups by capability (lib/permissions.ts, P3), portal-bound.
+  const staff = (capability: Capability): RequestHandler[] => [requireCapability(capability), requirePortal('admin', 'healthworker')];
+  /** Patient directory (list): every clinic role. */
+  const directory = staff('patients.directory');
+  /** Walk-in registration: front desk (Secretary, Admin, SuperAdmin). */
+  const register = staff('patients.register');
+  /** Demographics, contact details and the linked online account: front desk. */
+  const edit = staff('patients.edit');
+  /** Consent (and its stored signature): Secretary and Doctor / Specialist alike (D4). */
+  const consent = staff('consent.record');
   const deleteRoles: RequestHandler[] = [requireRole(...PATIENT_DELETE_ROLES), requirePortal('admin', 'healthworker')];
   // Email override: Admins only (superadmin + admin), via the Admin portal.
   const emailVerifyRoles: RequestHandler[] = [requireRole(...EMAIL_OVERRIDE_ROLES), requirePortal('admin')];
@@ -163,7 +169,7 @@ export function createPatientsRouter(
    */
   router.get(
     '/',
-    ...writeRoles,
+    ...directory,
     validate(listQuerySchema, 'query'),
     (req, res) => {
       const query = req.query as unknown as z.infer<typeof listQuerySchema>;
@@ -299,7 +305,7 @@ export function createPatientsRouter(
 
   router.post(
     '/',
-    ...writeRoles,
+    ...register,
     validate(patientInputSchema),
     (req, res) => {
       const body = req.body as z.infer<typeof patientInputSchema>;
@@ -310,7 +316,7 @@ export function createPatientsRouter(
 
   router.patch(
     '/:id',
-    ...writeRoles,
+    ...edit,
     validate(patientInputSchema.partial()),
     (req, res) => {
       const id = patientIdFromPublic(db, req.params.id);
@@ -381,7 +387,7 @@ export function createPatientsRouter(
    * Only linked accounts see released results. A code is used up only when
    * the link succeeds.
    */
-  router.post('/:id/link-account', ...writeRoles, validate(linkCodeSchema), (req, res) => {
+  router.post('/:id/link-account', ...edit, validate(linkCodeSchema), (req, res) => {
     const { code } = req.body as z.infer<typeof linkCodeSchema>;
     const patientId = patientIdFromPublic(db, req.params.id);
     const patient = db.transaction(() => {
@@ -400,7 +406,7 @@ export function createPatientsRouter(
    */
   router.post(
     '/:id/reassign-email',
-    ...writeRoles,
+    ...edit,
     validate(accountEmailSchema),
     asyncHandler(async (req, res) => {
       const { email } = req.body as z.infer<typeof accountEmailSchema>;
@@ -415,7 +421,7 @@ export function createPatientsRouter(
   );
 
   /** Staff-assisted consent at the Pi (walk-ins): signature captured and stored with the record. */
-  router.post('/:id/consents', ...writeRoles, validate(staffConsentSchema), (req, res) => {
+  router.post('/:id/consents', ...consent, validate(staffConsentSchema), (req, res) => {
     const id = patientIdFromPublic(db, req.params.id);
     assertCanViewPatient(db, id, req.user!);
     const body = req.body as z.infer<typeof staffConsentSchema>;
@@ -441,7 +447,7 @@ export function createPatientsRouter(
    * nothing. A resent request (same requestId) writes nothing new and
    * returns the recorded state (duplicate-submission protection).
    */
-  router.post('/:id/consents/assisted', ...writeRoles, validate(assistedConsentSchema), (req, res) => {
+  router.post('/:id/consents/assisted', ...consent, validate(assistedConsentSchema), (req, res) => {
     const id = patientIdFromPublic(db, req.params.id);
     assertCanViewPatient(db, id, req.user!);
     const body = req.body as z.infer<typeof assistedConsentSchema>;
@@ -503,7 +509,7 @@ export function createPatientsRouter(
   });
 
   /** A stored signature (staff only), served from the encrypted database. */
-  router.get('/:id/consents/:consentId/signature', ...writeRoles, (req, res) => {
+  router.get('/:id/consents/:consentId/signature', ...consent, (req, res) => {
     const id = patientIdFromPublic(db, req.params.id);
     const row = db
       .prepare(`SELECT signature_png FROM consents WHERE uuid = ? AND patient_id = ?`)
