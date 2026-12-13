@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { Appointments } from '../pages/Appointments';
+import { useAuth } from '../stores/auth';
 import { canAccessRoute } from '../lib/access';
 import type { AppointmentRow, AppointmentStatus } from '../lib/types';
 import { useMeta } from '../stores/meta';
@@ -69,6 +70,9 @@ const applyPatch: Patch = (id, status) => {
 
 beforeEach(() => {
   live.handlers = [];
+    // Every action on this page (front desk + clinical): an Admin. Role-specific
+    // views are covered in clinic-roles.test.tsx (P3).
+    useAuth.setState({ status: 'signedIn', user: { id: 1, email: 'admin@x', fullName: 'Admin', role: 'admin', status: 'active' } as never });
   useMeta.setState({ clinicTimeZone: 'Asia/Manila' });
   rows = [row(1, 'Ada Pending', 'pending')];
   total = null;
@@ -239,6 +243,7 @@ describe('Appointment actions', () => {
       row(3, 'Cy Completed', 'completed'),
       row(4, 'Di Declined', 'declined'),
       row(5, 'Ed Cancelled', 'cancelled'),
+      row(6, 'Fe NoShow', 'no_show'),
     ];
     renderPage();
     await screen.findByText('Ada Pending');
@@ -247,10 +252,14 @@ describe('Appointment actions', () => {
         .getAllByRole('button')
         .map((b) => b.textContent);
     expect(actionsOf('Ada Pending')).toEqual(['Confirm', 'Decline', 'Reschedule']);
-    expect(actionsOf('Bo Confirmed')).toEqual(['Mark Completed', 'Cancel', 'Reschedule']);
+    // P7: No-Show sits between them (disabled until the 2030 visit has ended).
+    expect(actionsOf('Bo Confirmed')).toEqual(['Mark Completed', 'Mark as No-Show', 'Cancel', 'Reschedule']);
+    expect(screen.getByRole('button', { name: 'Mark as No-Show appointment for Bo Confirmed' })).toBeDisabled();
     for (const done of ['Cy Completed', 'Di Declined', 'Ed Cancelled']) {
       expect(within(screen.getByText(done).closest('tr')!).queryAllByRole('button')).toHaveLength(0);
     }
+    // P8: a No-Show offers only the Admin / SuperAdmin correction (this page is signed in as Admin).
+    expect(actionsOf('Fe NoShow')).toEqual(['Correct No-Show']);
     expect(screen.getByRole('button', { name: 'Confirm appointment for Ada Pending' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Mark Completed appointment for Bo Confirmed' })).toBeInTheDocument();
     // Every row can still open the patient record.

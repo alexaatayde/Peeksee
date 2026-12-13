@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import { createTestContext, extractPdfText, insertActiveUser, loginPath, type TestContext } from './helpers.js';
+import { createTestContext, extractPdfText, insertActiveUser, loginPath, type TestContext, deskAgent } from './helpers.js';
 import { buildReportContext } from '../src/services/reportService.js';
 import type { Classification } from '../src/services/inferenceService.js';
 
@@ -36,7 +36,7 @@ describe('two eyes in one screening session (B1)', () => {
 
     hw = request.agent(ctx.app);
     await hw.post(loginPath('hw@test.local')).send({ email: 'hw@test.local', password: 'password-123' });
-    const created = await hw.post('/api/patients').send({ fullName: 'Two Eyes', dob: '1950-04-05', gender: 'female' });
+    const created = await (await deskAgent(ctx)).post('/api/patients').send({ fullName: 'Two Eyes', dob: '1950-04-05', gender: 'female' });
     patientId = created.body.patient.id;
     ctx.db.prepare(`UPDATE patients SET user_id = ?, verified_at = datetime('now') WHERE uuid = ?`).run(ptUserId, patientId);
 

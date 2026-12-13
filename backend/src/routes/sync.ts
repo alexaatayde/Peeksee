@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type Database from 'better-sqlite3-multiple-ciphers';
 import type { AppConfig } from '../config.js';
 import { createAuthMiddleware } from '../middleware/auth.js';
+import { can } from '../lib/permissions.js';
 import { validate } from '../middleware/validate.js';
 import type { AuditService } from '../services/auditService.js';
 import { patientUuidOf, publicPatient } from '../lib/publicIds.js';
@@ -83,7 +84,7 @@ const purgeSchema = z
   .strict();
 
 /** Why a write was not applied (shown to staff; never contains patient data). */
-export type SyncErrorCode = 'CONFLICT' | 'VERSION_UNKNOWN' | 'INVALID' | 'INCOMPLETE' | 'DUPLICATE_EMAIL' | 'NOT_FOUND';
+export type SyncErrorCode = 'CONFLICT' | 'VERSION_UNKNOWN' | 'INVALID' | 'INCOMPLETE' | 'DUPLICATE_EMAIL' | 'NOT_FOUND' | 'FORBIDDEN';
 
 function refused(clientUuid: string, code: SyncErrorCode, error: string, extra: Record<string, unknown> = {}) {
   return { clientUuid, ok: false, code, error, ...extra };
@@ -118,6 +119,12 @@ export function createSyncRouter(
         continue;
       }
       const write = parsed.data;
+      // Same capabilities as the online routes (P3): registering and editing
+      // patients is front-desk work. A refused write stays in the device queue.
+      if (!can(req.user!, write.op === 'patient_create' ? 'patients.register' : 'patients.edit')) {
+        results.push(refused(write.clientUuid, 'FORBIDDEN', 'Your clinic role cannot make this change'));
+        continue;
+      }
       if (write.op === 'patient_create') {
         results.push(applyPatientCreate(db, audit, write, actorId));
       } else {

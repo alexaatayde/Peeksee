@@ -34,6 +34,8 @@ const REMARKS: Record<AppointmentStatus, string | null> = {
   cancelled: null,
   declined: 'No available examiner. Please book a new schedule.',
   completed: 'The session is completed. Proceed to My Reports to view your results.',
+  // Set by the clinic only; nothing is rebooked automatically (P7).
+  no_show: 'The clinic recorded that this appointment was missed. Please book a new schedule if you still need a screening.',
 };
 
 function SectionTitle({ icon, children }: { icon: ReactNode; children: string }) {
@@ -109,7 +111,7 @@ export function AppointmentDetailsModal({
   const tz = useClinicTimeZone();
   const start = clinicWallClock(appointment.start, tz); // clinic time (audit B2)
   const remarks = REMARKS[appointment.status];
-  const reschedulable = appointment.status === 'cancelled' || appointment.status === 'declined';
+  const reschedulable = appointment.status === 'cancelled' || appointment.status === 'declined' || appointment.status === 'no_show';
 
   const confirmCancel = async () => {
     setBusy(true);

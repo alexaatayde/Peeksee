@@ -3,12 +3,14 @@ import path from 'node:path';
 import express from 'express';
 import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
-import { pinoHttp, type HttpLogger } from 'pino-http';
+import type { HttpLogger } from 'pino-http';
+import { createRequestLogger } from './lib/logRedaction.js';
 import type Database from 'better-sqlite3-multiple-ciphers';
 import type { AppConfig } from './config.js';
 import { createAuthMiddleware } from './middleware/auth.js';
 import { errorHandler } from './middleware/error.js';
 import { passwordChangeGate } from './middleware/passwordChange.js';
+import { clinicRoleGate } from './middleware/clinicRoleGate.js';
 import { createSameOriginGuard } from './middleware/sameOrigin.js';
 import { createAppointmentsRouter } from './routes/appointments.js';
 import { createAuthRouter } from './routes/auth.js';
@@ -99,7 +101,8 @@ export function createApp(deps: AppDeps): express.Express {
   // must match the Host when present).
   app.use(createSameOriginGuard({ skip: (req) => req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS' }));
   if (deps.logger !== false) {
-    app.use(deps.logger ?? pinoHttp({ autoLogging: { ignore: (req) => req.url === '/api/health' } }));
+    // Redacts token-bearing query values and credential headers (P5, lib/logRedaction).
+    app.use(deps.logger ?? createRequestLogger());
   }
   // 1 MB JSON everywhere except the dev browser-capture upload, which parses
   // its own larger body after its auth checks (routes/screenings.ts).
@@ -116,6 +119,8 @@ export function createApp(deps: AppDeps): express.Express {
   app.use(attachUser);
   // A reset with "require change" limits the session to setting a new password.
   app.use('/api', passwordChangeGate);
+  // A Health Worker with no assigned clinic role reaches only sign-in and own-account settings.
+  app.use('/api', clinicRoleGate);
   // While a restore is staged nothing writes to the database (Phase 5).
   app.use('/api', maintenanceGate);
 

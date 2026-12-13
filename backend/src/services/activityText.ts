@@ -54,6 +54,7 @@ export const ACTION_LABELS: Record<string, string> = {
   'appointment.updated': 'Appointment Updated',
   'appointment.rescheduled': 'Appointment Rescheduled',
   'appointment.cancelled': 'Appointment Cancelled',
+  'appointment.no_show_corrected': 'No-Show Corrected',
   'settings.profile_updated': 'Profile Updated',
   'settings.password_changed': 'Password Changed',
   'settings.session_revoked': 'Device Signed Out',
@@ -81,7 +82,7 @@ export const MY_ACTIVITY_CATEGORIES: Record<string, { label: string; actions: st
   accounts: { label: 'Account linking', actions: ['patient.account_linked', 'patient.email_reassigned'] },
   appointments: {
     label: 'Appointments',
-    actions: ['appointment.booked', 'appointment.updated', 'appointment.rescheduled', 'appointment.cancelled'],
+    actions: ['appointment.booked', 'appointment.updated', 'appointment.rescheduled', 'appointment.cancelled', 'appointment.no_show_corrected'],
   },
   sync: {
     label: 'Offline sync',
@@ -257,11 +258,13 @@ export function describeActivity(row: ActivitySource): ActivityText {
     case 'appointment.booked':
       return t('Booked appointment', patient);
     case 'appointment.updated':
-      return t('Updated appointment', patient);
+      return t(details.to === 'no_show' ? 'Marked appointment No-Show' : 'Updated appointment', patient);
     case 'appointment.rescheduled':
       return t('Rescheduled appointment', patient);
     case 'appointment.cancelled':
       return t('Cancelled appointment', patient);
+    case 'appointment.no_show_corrected':
+      return t('Corrected a No-Show appointment', patient);
     case 'settings.profile_updated':
       return t('Updated own profile', null);
     case 'settings.password_changed':

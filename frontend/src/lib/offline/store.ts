@@ -54,7 +54,7 @@ export const FOREIGN_QUEUE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 export type WriteStatus = 'pending' | 'conflict' | 'failed';
 
 export interface WriteProblem {
-  /** Server refusal code (CONFLICT, VERSION_UNKNOWN, INVALID, INCOMPLETE, DUPLICATE_EMAIL, NOT_FOUND). */
+  /** Server refusal code (CONFLICT, VERSION_UNKNOWN, INVALID, INCOMPLETE, DUPLICATE_EMAIL, NOT_FOUND, FORBIDDEN). */
   code: string;
   message: string;
   /** CONFLICT / VERSION_UNKNOWN: the record version now on the server. */

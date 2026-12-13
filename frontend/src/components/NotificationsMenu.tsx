@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { ApiError, get } from '../lib/api';
-import type { DashboardStats, PatientListResponse, UserListResponse } from '../lib/types';
+import type { AppointmentListResponse, DashboardStats, PatientListResponse, UserListResponse } from '../lib/types';
+import { can } from '../lib/capabilities';
 import { useAuth } from '../stores/auth';
 import { HeaderPanel, headerIconButtonClass, useHeaderPopover } from './HeaderPopover';
 import { IconBell } from './icons';
@@ -26,8 +27,9 @@ interface NotificationGroup {
 /**
  * Header notifications bell. Notifications are derived from live work queues
  * (no separate notification store exists): pending access requests
- * (SuperAdmin), patients awaiting verification (Admins), and screening
- * sessions still in progress (operators). An item disappears once the
+ * (SuperAdmin), patients awaiting verification (Admins), pending appointment
+ * requests (Secretary, P4), and screening sessions still in progress
+ * (clinical roles only: a Secretary never loads screening data here). An item disappears once the
  * underlying work is done (approved, verified, finished).
  */
 export function NotificationsMenu({
@@ -43,6 +45,7 @@ export function NotificationsMenu({
   icon?: ReactNode;
 }) {
   const role = useAuth((s) => s.user?.role);
+  const subrole = useAuth((s) => s.user?.subrole);
   const [groups, setGroups] = useState<NotificationGroup[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -57,12 +60,18 @@ export function NotificationsMenu({
     setError(null);
     try {
       const next: NotificationGroup[] = [];
-      const [users, patients, stats] = await Promise.all([
+      const actor = { role, subrole };
+      const clinical = can(actor, 'dashboard.clinical');
+      const deskRequests = role === 'healthworker' && can(actor, 'appointments.review');
+      const [users, patients, stats, requests] = await Promise.all([
         role === 'superadmin' ? get<UserListResponse>('/api/users?status=pending&scope=staff') : Promise.resolve(null),
         role === 'superadmin' || role === 'admin'
           ? get<PatientListResponse>(`/api/patients?status=pending&pageSize=${GROUP_LIMIT}&sort=created`)
           : Promise.resolve(null),
-        get<DashboardStats>('/api/dashboard/stats'),
+        clinical ? get<DashboardStats>('/api/dashboard/stats') : Promise.resolve(null),
+        deskRequests
+          ? get<AppointmentListResponse>(`/api/appointments?status=pending&when=upcoming&sort=date&pageSize=${GROUP_LIMIT}`)
+          : Promise.resolve(null),
       ]);
       if (users && users.total > 0) {
         next.push({
@@ -91,12 +100,26 @@ export function NotificationsMenu({
           })),
         });
       }
-      const inProgress = stats.recentScreenings.filter((s) => s.status === 'in_progress');
+      if (requests && requests.total > 0) {
+        next.push({
+          key: 'requests',
+          label: 'Pending appointment requests',
+          total: requests.total,
+          viewAll: '/appointments?day=all&status=pending',
+          items: requests.appointments.map((a) => ({
+            key: `appointment-${a.id}`,
+            title: a.patientName,
+            detail: `Requested ${new Date(a.scheduledAt).toLocaleString()}`,
+            to: '/appointments?day=all&status=pending',
+          })),
+        });
+      }
+      const inProgress = (stats?.recentScreenings ?? []).filter((s) => s.status === 'in_progress');
       if (inProgress.length > 0) {
         next.push({
           key: 'sessions',
           label: 'Sessions in progress',
-          total: stats.activeSessions,
+          total: stats?.activeSessions ?? inProgress.length,
           items: inProgress.slice(0, GROUP_LIMIT).map((s) => ({
             key: `screening-${s.id}`,
             title: s.patientName,
@@ -111,7 +134,7 @@ export function NotificationsMenu({
     } finally {
       setLoading(false);
     }
-  }, [role]);
+  }, [role, subrole]);
 
   // Badge stays live across navigation; the panel refreshes each time it opens.
   useEffect(() => {

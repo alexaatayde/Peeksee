@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import { attachSocket } from '../src/socket.js';
 import { addDays, clinicDate, clinicWallTimeToUtc } from '../src/lib/clinicTime.js';
-import { createTestContext, insertActiveUser, loginCookie, loginPath, type TestContext } from './helpers.js';
+import { createTestContext, insertActiveUser, loginCookie, loginPath, type TestContext, deskAgent } from './helpers.js';
 
 /**
  * Appointment → screening integration (migration 023 screenings.appointment_id).
@@ -22,11 +22,17 @@ async function agentFor(ctx: TestContext, role: 'healthworker' | 'admin' | 'pati
   const userId = await insertActiveUser(ctx.db, role, email);
   const agent = request.agent(ctx.app);
   await agent.post(loginPath(email)).send({ email, password: 'password-123' });
+  contextOf.set(agent, ctx);
   return { agent, userId };
 }
 
+/** The test context an agent belongs to: front-desk setup (registering,
+ *  booking, confirming) goes through that context's Secretary (P3). */
+const contextOf = new WeakMap<object, TestContext>();
+const desk = (staff: request.Agent) => deskAgent(contextOf.get(staff)!);
+
 async function register(hw: request.Agent, fullName: string): Promise<string> {
-  const res = await hw.post('/api/patients').send({ fullName, dob: '1958-04-02', gender: 'male' });
+  const res = await (await desk(hw)).post('/api/patients').send({ fullName, dob: '1958-04-02', gender: 'male' });
   expect(res.status).toBe(201);
   return res.body.patient.id as string;
 }
@@ -34,10 +40,11 @@ async function register(hw: request.Agent, fullName: string): Promise<string> {
 let slotDay = 1;
 /** Books (and by default confirms) an appointment in a fresh future slot. */
 async function book(hw: request.Agent, patientId: string, status: 'pending' | 'confirmed' = 'confirmed'): Promise<number> {
-  const res = await hw.post('/api/appointments').send({ patientId, start: at(slotDay++, 10) });
+  const front = await desk(hw);
+  const res = await front.post('/api/appointments').send({ patientId, start: at(slotDay++, 10) });
   expect(res.status).toBe(201);
   const id = res.body.appointment.id as number;
-  if (status === 'confirmed') expect((await hw.patch(`/api/appointments/${id}`).send({ status: 'confirmed' })).status).toBe(200);
+  if (status === 'confirmed') expect((await front.patch(`/api/appointments/${id}`).send({ status: 'confirmed' })).status).toBe(200);
   return id;
 }
 
@@ -107,7 +114,9 @@ describe('appointment → screening', () => {
     expect(apptStatus(ctx, apptId)).toBe('pending'); // not silently confirmed
     expect(ctx.db.prepare(`SELECT count(*) AS n FROM screenings`).get()).toEqual({ n: 0 });
 
-    expect((await hw.patch(`/api/appointments/${apptId}`).send({ status: 'confirmed' })).status).toBe(200);
+    // Confirming is the front desk's action (P3), not the Doctor's.
+    expect((await hw.patch(`/api/appointments/${apptId}`).send({ status: 'confirmed' })).status).toBe(403);
+    expect((await (await desk(hw)).patch(`/api/appointments/${apptId}`).send({ status: 'confirmed' })).status).toBe(200);
     const ok = await hw.post('/api/screenings').send({ patientId, appointmentId: apptId });
     expect(ok.status).toBe(201);
     expect(ok.body.screening.appointment_id).toBe(apptId);
@@ -118,7 +127,13 @@ describe('appointment → screening', () => {
     const { agent: hw } = await agentFor(ctx, 'healthworker', 'hw@test.local');
     const patientId = await register(hw, 'Closed Patient');
     const apptId = await book(hw, patientId, final === 'declined' ? 'pending' : 'confirmed');
-    expect((await hw.patch(`/api/appointments/${apptId}`).send({ status: final })).status).toBe(200);
+    if (final === 'completed') {
+      // Fixture: completion now needs a finished screening (P3); this test is
+      // about the closed appointment, so the status is set directly.
+      ctx.db.prepare(`UPDATE appointments SET status = 'completed' WHERE id = ?`).run(apptId);
+    } else {
+      expect((await (await desk(hw)).patch(`/api/appointments/${apptId}`).send({ status: final })).status).toBe(200);
+    }
 
     const res = await hw.post('/api/screenings').send({ patientId, appointmentId: apptId });
     expect(res.status).toBe(409);
@@ -281,7 +296,9 @@ describe('appointment → screening', () => {
     // Completion stays an explicit staff action — and the link survives it.
     expect((await hw.patch(`/api/appointments/${apptId}`).send({ status: 'completed' })).status).toBe(200);
     expect((await hw.get(`/api/screenings/${sid}`)).body.appointment).toMatchObject({ id: apptId, status: 'completed' });
-    expect((await hw.get(`/api/appointments/${apptId}`)).body.appointment.screening).toEqual({ id: sid, status: 'released' });
+    // The Doctor's appointment view is Confirmed-only; the link is kept (staff with every status see it).
+    expect((await hw.get(`/api/appointments/${apptId}`)).status).toBe(404);
+    expect(linkedRows(ctx, apptId)).toEqual([{ id: sid, status: 'released' }]);
     // A completed appointment takes no new screening.
     expect((await hw.post('/api/screenings').send({ patientId, appointmentId: apptId })).body.error.code).toBe('APPOINTMENT_CLOSED');
   });

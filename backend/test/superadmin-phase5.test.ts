@@ -16,7 +16,7 @@ import {
 } from '../src/services/backupService.js';
 import { dueForAutoBackup } from '../src/services/backupScheduler.js';
 import { setMaintenance } from '../src/services/maintenance.js';
-import { createTestContext, insertActiveUser, type TestContext, loginPath } from './helpers.js';
+import { createTestContext, insertActiveUser, type TestContext, loginPath, deskAgent } from './helpers.js';
 
 type Agent = ReturnType<typeof request.agent>;
 
@@ -62,7 +62,7 @@ describe('Backups (/api/system/backups)', () => {
   beforeEach(async () => {
     t = await setup();
     writePatientFiles(t.ctx, 'cap-1');
-    await t.hw.post('/api/patients').send({ fullName: 'Before Backup', dob: '1950-01-01', gender: 'female' });
+    await (await deskAgent(t.ctx)).post('/api/patients').send({ fullName: 'Before Backup', dob: '1950-01-01', gender: 'female' });
   });
   afterEach(() => t.ctx.cleanup());
 
@@ -82,7 +82,7 @@ describe('Backups (/api/system/backups)', () => {
       'Images are encrypted',
     ]);
     expect(b.rowCounts.patients).toBe(1);
-    expect(b.latestMigration).toBe('025_camera_only_capture_source.sql');
+    expect(b.latestMigration).toBe('029_appointment_no_show.sql');
 
     const dir = path.join(backupsDir(t.ctx.config), b.id);
     const dbFile = path.join(dir, 'peeksee.db');
@@ -266,11 +266,11 @@ describe('Restore — end to end on an isolated temporary database', () => {
 
   it('confirmation required; screenings block it; then: stage → read-only → restart → data is the backup’s, everyone signed out, rollback kept', async () => {
     writePatientFiles(t.ctx, 'cap-before');
-    await t.hw.post('/api/patients').send({ fullName: 'In The Backup', dob: '1950-01-01', gender: 'female' });
+    await (await deskAgent(t.ctx)).post('/api/patients').send({ fullName: 'In The Backup', dob: '1950-01-01', gender: 'female' });
     const backupId = (await t.sa.post('/api/system/backups').send({ images: true, reports: true })).body.backup.id;
 
     // Changes after the backup.
-    await t.hw.post('/api/patients').send({ fullName: 'After The Backup', dob: '1960-01-01', gender: 'male' });
+    await (await deskAgent(t.ctx)).post('/api/patients').send({ fullName: 'After The Backup', dob: '1960-01-01', gender: 'male' });
     fs.rmSync(path.join(t.ctx.config.DATA_DIR, 'captures', 'cap-before.png'));
     writePatientFiles(t.ctx, 'cap-after');
 
@@ -293,7 +293,7 @@ describe('Restore — end to end on an isolated temporary database', () => {
     const preRestoreId = staged.body.preRestoreBackupId as string;
     expect(listBackups(t.ctx.config).find((b) => b.id === preRestoreId)).toMatchObject({ type: 'pre-restore' });
     // Read-only from now on: every API call answers 503 (except health), sessions ended.
-    const blocked = await t.hw.post('/api/patients').send({ fullName: 'Too Late', dob: '1970-01-01', gender: 'male' });
+    const blocked = await (await deskAgent(t.ctx)).post('/api/patients').send({ fullName: 'Too Late', dob: '1970-01-01', gender: 'male' });
     expect(blocked.status).toBe(503);
     expect(blocked.body.error.code).toBe('MAINTENANCE');
     expect((await request(t.ctx.app).get('/api/health')).status).toBe(200);
@@ -328,9 +328,9 @@ describe('Restore — end to end on an isolated temporary database', () => {
   });
 
   it('a restore that fails at start-up puts the original data back', async () => {
-    await t.hw.post('/api/patients').send({ fullName: 'Original', dob: '1950-01-01', gender: 'female' });
+    await (await deskAgent(t.ctx)).post('/api/patients').send({ fullName: 'Original', dob: '1950-01-01', gender: 'female' });
     const backupId = (await t.sa.post('/api/system/backups').send({ images: false, reports: false })).body.backup.id;
-    await t.hw.post('/api/patients').send({ fullName: 'Newer', dob: '1950-01-01', gender: 'female' });
+    await (await deskAgent(t.ctx)).post('/api/patients').send({ fullName: 'Newer', dob: '1950-01-01', gender: 'female' });
     expect((await t.sa.post(`/api/system/backups/${backupId}/restore`).send({ confirm: 'RESTORE' })).status).toBe(202);
 
     // The staged copy gets damaged before the restart (power loss, bad SD card…).
@@ -463,7 +463,7 @@ describe('System Settings (/api/system/settings)', () => {
 
   it('auto-print after release prints the patient sheet as a real print job', async () => {
     await save({ ...SETTINGS, minPasswordLength: 8, patientSignup: true, autoPrintAfterRelease: true });
-    const patient = (await t.hw.post('/api/patients').send({ fullName: 'Print Me', dob: '1950-01-01', gender: 'female' })).body.patient;
+    const patient = (await (await deskAgent(t.ctx)).post('/api/patients').send({ fullName: 'Print Me', dob: '1950-01-01', gender: 'female' })).body.patient;
     const s = (await t.hw.post('/api/screenings').send({ patientId: patient.id, laterality: 'od' })).body.screening;
     await t.hw.post(`/api/screenings/${s.id}/capture`).send({ eye: 'od' });
     await t.hw.post(`/api/screenings/${s.id}/analyze`).send({ eye: 'od' });

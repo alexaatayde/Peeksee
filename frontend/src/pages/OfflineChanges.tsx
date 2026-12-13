@@ -32,6 +32,7 @@ const REASON: Record<string, string> = {
   INCOMPLETE: 'The registration is missing required details (name, date of birth or sex).',
   NOT_FOUND: 'The patient record no longer exists on PeekSee. It may have been deleted.',
   INVALID: 'This change contains data PeekSee does not accept.',
+  FORBIDDEN: 'Your clinic role cannot register or edit patients. Ask the front desk to make this change, then discard it here.',
 };
 
 function reasonOf(w: PendingWrite): string {

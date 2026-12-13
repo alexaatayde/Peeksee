@@ -1,7 +1,7 @@
 import { inflateSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import { createTestContext, insertActiveUser, readTestFile, type TestContext, loginPath } from './helpers.js';
+import { createTestContext, insertActiveUser, readTestFile, type TestContext, loginPath, deskAgent } from './helpers.js';
 
 /** Text of a PDFKit file (enough to look for the eye-column labels). */
 function pdfText(file: string): string {
@@ -31,7 +31,7 @@ describe('printing / downloading reports before release', () => {
     await insertActiveUser(ctx.db, 'healthworker', 'hw@test.local');
     hw = request.agent(ctx.app);
     await hw.post(loginPath('hw@test.local')).send({ email: 'hw@test.local', password: 'password-123' });
-    patientId = (await hw.post('/api/patients').send({ fullName: 'Print Gate', dob: '1955-01-01', gender: 'male' })).body.patient.id;
+    patientId = (await (await deskAgent(ctx)).post('/api/patients').send({ fullName: 'Print Gate', dob: '1955-01-01', gender: 'male' })).body.patient.id;
   });
   afterEach(() => ctx.cleanup());
 

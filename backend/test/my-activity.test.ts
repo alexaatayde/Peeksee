@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
-import { createTestContext, insertActiveUser, loginPath, type TestContext } from './helpers.js';
+import { createTestContext, insertActiveUser, loginPath, type TestContext, deskAgent } from './helpers.js';
 
 /**
  * Audit M6: GET /api/audit-logs/mine — a Health Worker's own recorded
@@ -51,19 +51,21 @@ describe('My Activity (GET /api/audit-logs/mine)', () => {
   };
 
   it("returns the worker's real recorded actions, newest first, with descriptions and categories", async () => {
-    // Real actions through the API: register + edit a patient, start a screening.
-    const created = await hw.post('/api/patients').send({ fullName: 'Ana Cruz', dob: '1950-01-01', gender: 'female' }).expect(201);
-    await hw.patch(`/api/patients/${created.body.patient.id}`).send({ phone: '+63 900 000 0001' }).expect(200);
-    await hw.post('/api/screenings').send({ patientId: created.body.patient.id, laterality: 'od' }).expect(201);
+    // Real actions through the API. P3: the front desk registers the patient;
+    // the Doctor / Specialist (this worker) starts and cancels a screening.
+    const created = await (await deskAgent(ctx)).post('/api/patients').send({ fullName: 'Ana Cruz', dob: '1950-01-01', gender: 'female' }).expect(201);
+    const sid = (await hw.post('/api/screenings').send({ patientId: created.body.patient.id, laterality: 'od' }).expect(201)).body.screening.id;
+    await hw.post(`/api/screenings/${sid}/cancel`).expect(200);
 
     const body = await mine();
     const actions = body.activities.map((a) => a.action);
-    expect(actions.slice(0, 3)).toEqual(['screening.started', 'patient.updated', 'patient.created']);
+    expect(actions.slice(0, 2)).toEqual(['screening.cancelled', 'screening.started']);
+    // The Secretary's registration is theirs, not this worker's.
+    expect(actions).not.toContain('patient.created');
     expect(actions).toContain('auth.login');
-    const started = body.activities[0];
+    const started = body.activities[1];
     expect(started).toMatchObject({ category: 'screenings', label: 'Diagnostic Eye Scan', text: { action: 'Started screening' } });
     expect(started.patient).toEqual({ id: created.body.patient.id, code: created.body.patient.patient_code });
-    expect(body.activities.find((a) => a.action === 'patient.updated')).toMatchObject({ category: 'patients', text: { action: 'Updated patient' } });
     expect(body.activities.find((a) => a.action === 'auth.login')).toMatchObject({ category: 'sign_in', text: { action: 'Logged in' } });
     expect(body.categories.map((c) => c.key)).toContain('consent');
   });
@@ -171,7 +173,8 @@ describe('My Activity (GET /api/audit-logs/mine)', () => {
   });
 
   it('exposes no raw details, names, emails, tokens or signatures', async () => {
-    const created = await hw.post('/api/patients').send({ fullName: 'Secret Name', dob: '1950-01-01', gender: 'female', email: 'secret@patient.local' }).expect(201);
+    const created = await (await deskAgent(ctx)).post('/api/patients').send({ fullName: 'Secret Name', dob: '1950-01-01', gender: 'female', email: 'secret@patient.local' }).expect(201);
+    log(hwId, 'patient.updated', '2026-11-16 02:02:00', { entityType: 'patient', entityId: 1, details: { patientId: 1 } });
     log(hwId, 'consent.recorded', '2026-11-16 02:03:00', {
       entityType: 'patient',
       details: { type: 'care', decision: 'granted', signaturePng: 'data:image/png;base64,SIGNATURE', token: 'raw-token-value', patientId: 1 },

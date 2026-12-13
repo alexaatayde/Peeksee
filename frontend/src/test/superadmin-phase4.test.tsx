@@ -66,7 +66,7 @@ function renderAt(path: string, role: Role | null = 'superadmin') {
     role
       ? {
           status: 'signedIn',
-          user: { id: 1, email: `${role}@x.y`, fullName: 'System Admin', phone: null, role, status: 'active', facilityCode: null, lastLoginAt: null },
+          user: { id: 1, email: `${role}@x.y`, fullName: 'System Admin', phone: null, role, status: 'active', facilityCode: null, lastLoginAt: null, subrole: role === 'healthworker' ? 'doctor' : null },
           portal: role === 'healthworker' ? 'healthworker' : 'admin',
           patientId: null,
         }
@@ -160,6 +160,28 @@ describe('Email / SMTP', () => {
     expect(within(out).getByText('Queued', { selector: '.bd' })).toHaveClass('b-warn');
     expect(within(out).getByText('Waiting for the network')).toBeInTheDocument();
     expect(within(out).getAllByRole('button', { name: /Retry/ })).toHaveLength(1);
+  });
+
+  it('P5: expired and cancelled emails show as never sent, by purpose, without a retry', async () => {
+    const base = { tries: 0, queuedAt: '2026-11-02 05:00:00', sentAt: null, canRetry: false };
+    stubApi({
+      'GET /api/system/smtp': () => json(SMTP),
+      'GET /api/email-outbox': () =>
+        json({
+          emails: [
+            { ...base, id: 7, to: 'pt***@test.local', type: 'Password reset', status: 'expired', reason: 'Link expired before it could be sent' },
+            { ...base, id: 8, to: 'pt***@test.local', type: 'Email change confirmation', status: 'cancelled', reason: 'Its link is no longer valid' },
+          ],
+          failed: 0,
+        }),
+    });
+    renderAt('/admin/email');
+    const out = await screen.findByRole('region', { name: 'Outbox' });
+    expect(await within(out).findByText('Expired', { selector: '.bd' })).toHaveClass('b-neu');
+    expect(within(out).getByText('Cancelled', { selector: '.bd' })).toHaveClass('b-neu');
+    expect(within(out).getByText('Password reset')).toBeInTheDocument();
+    expect(within(out).getByText('Its link is no longer valid')).toBeInTheDocument();
+    expect(within(out).queryByRole('button', { name: /Retry/ })).not.toBeInTheDocument();
   });
 
   it('save sends the settings (blank password = keep) and reports a passed login test', async () => {

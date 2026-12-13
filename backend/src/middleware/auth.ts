@@ -4,6 +4,7 @@ import type { AppConfig } from '../config.js';
 import { findUserById, type UserRow } from '../db/index.js';
 import { verifyToken, type Portal } from '../lib/jwt.js';
 import { Errors } from '../lib/ApiError.js';
+import { can, isUnassignedHealthWorker, type Capability } from '../lib/permissions.js';
 
 export const AUTH_COOKIE = 'peeksee_token';
 
@@ -75,6 +76,20 @@ export function createAuthMiddleware(db: Database.Database, config: Pick<AppConf
     return (req: Request, _res: Response, next: NextFunction): void => {
       if (!req.user) throw Errors.unauthorized();
       if (!roles.includes(req.user.role)) throw Errors.forbidden();
+      // Defense in depth behind clinicRoleGate: 'healthworker' in a role list
+      // never admits an account whose subrole is not assigned.
+      if (isUnassignedHealthWorker(req.user)) throw Errors.roleNotAssigned();
+      next();
+    };
+  }
+
+  /** Capability guard (src/lib/permissions.ts). Reads the subrole from the
+   *  database row loaded for this request, never from the token. */
+  function requireCapability(capability: Capability) {
+    return (req: Request, _res: Response, next: NextFunction): void => {
+      if (!req.user) throw Errors.unauthorized();
+      if (isUnassignedHealthWorker(req.user)) throw Errors.roleNotAssigned();
+      if (!can(req.user, capability)) throw Errors.forbidden();
       next();
     };
   }
@@ -93,5 +108,25 @@ export function createAuthMiddleware(db: Database.Database, config: Pick<AppConf
     };
   }
 
-  return { attachUser, requireAuth, requireRole, requirePortal };
+  /**
+   * Routes shared by staff and the patient portal (one screening, its
+   * reports, a patient's screening history): a patient passes through to the
+   * handler's own-record checks (assertPatientMaySeeResults /
+   * assertCanViewPatient); everyone else needs `capability`. Runs before any
+   * lookup, so a refused caller gets the same 403 for a real id and an
+   * unknown one (no existence oracle).
+   */
+  function requireCapabilityOrPatient(capability: Capability) {
+    const staff = requireCapability(capability);
+    return (req: Request, res: Response, next: NextFunction): void => {
+      if (!req.user) throw Errors.unauthorized();
+      if (req.user.role === 'patient' && req.portal === 'patient') {
+        next();
+        return;
+      }
+      staff(req, res, next);
+    };
+  }
+
+  return { attachUser, requireAuth, requireRole, requireCapability, requireCapabilityOrPatient, requirePortal };
 }

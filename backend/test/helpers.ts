@@ -185,14 +185,21 @@ export async function insertActiveUser(
   role: string,
   email: string,
   password = 'password-123',
+  opts: {
+    /** Health Workers only. Default 'doctor' (the clinical operator these
+     *  fixtures always acted as); null = not assigned (fail-closed tests). */
+    subrole?: 'secretary' | 'doctor' | null;
+    professionalTitle?: string | null;
+  } = {},
 ): Promise<number> {
   const passwordHash = await hashPassword(password, TEST_HASH_OPTIONS);
+  const subrole = role === 'healthworker' ? (opts.subrole === undefined ? 'doctor' : opts.subrole) : null;
   const result = db
     .prepare(
-      `INSERT INTO users (email, password_hash, full_name, role, status, email_verified, email_verified_at)
-       VALUES (?, ?, ?, ?, 'active', 1, datetime('now'))`,
+      `INSERT INTO users (email, password_hash, full_name, role, status, email_verified, email_verified_at, subrole, professional_title)
+       VALUES (?, ?, ?, ?, 'active', 1, datetime('now'), ?, ?)`,
     )
-    .run(email, passwordHash, `Test ${role}`, role);
+    .run(email, passwordHash, `Test ${role}`, role, subrole, opts.professionalTitle ?? null);
   return Number(result.lastInsertRowid);
 }
 
@@ -232,3 +239,28 @@ export function extractPdfText(file: string): string {
   }
   return text.join(' ');
 }
+
+const deskAgents = new WeakMap<TestContext, Promise<ReturnType<typeof request.agent>>>();
+
+/**
+ * A signed-in Secretary (front desk) for tests whose subject is clinical but
+ * whose setup needs front-desk work: registering a patient, booking and
+ * confirming an appointment (P3: those are Secretary / Admin capabilities,
+ * not a Doctor's). One synthetic account per test context.
+ */
+export function deskAgent(ctx: TestContext): Promise<ReturnType<typeof request.agent>> {
+  let agent = deskAgents.get(ctx);
+  if (!agent) {
+    agent = (async () => {
+      const email = 'desk.secretary@test.local';
+      await insertActiveUser(ctx.db, 'healthworker', email, 'password-123', { subrole: 'secretary' });
+      const a = request.agent(ctx.app);
+      const res = await a.post(loginPath(email)).send({ email, password: 'password-123' });
+      if (res.status !== 200) throw new Error(`desk login failed: ${res.status}`);
+      return a;
+    })();
+    deskAgents.set(ctx, agent);
+  }
+  return agent;
+}
+

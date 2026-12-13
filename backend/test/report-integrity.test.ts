@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import { createTestContext, extractPdfText, insertActiveUser, readTestFile, type TestContext, loginPath } from './helpers.js';
+import { createTestContext, extractPdfText, insertActiveUser, readTestFile, type TestContext, loginPath, deskAgent } from './helpers.js';
 import { buildReportContext, type ReportType } from '../src/services/reportService.js';
 import type { Classification } from '../src/services/inferenceService.js';
 
@@ -30,7 +30,7 @@ describe('report integrity: no cross-screening eye results', () => {
     await insertActiveUser(ctx.db, 'healthworker', 'hw@test.local');
     hw = request.agent(ctx.app);
     await hw.post(loginPath('hw@test.local')).send({ email: 'hw@test.local', password: 'password-123' });
-    patientId = (await hw.post('/api/patients').send({ fullName: 'Integrity Patient', dob: '1950-05-05', gender: 'female' })).body
+    patientId = (await (await deskAgent(ctx)).post('/api/patients').send({ fullName: 'Integrity Patient', dob: '1950-05-05', gender: 'female' })).body
       .patient.id;
   });
   afterEach(() => ctx.cleanup());

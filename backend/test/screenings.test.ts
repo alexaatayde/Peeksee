@@ -178,7 +178,8 @@ describe('screenings', () => {
 
     const all = await admin.get("/api/screenings");
     expect(all.status).toBe(200);
-    expect(all.body.counts).toEqual({ all: 2, released: 1, completed: 1, pending: 1 });
+    // P4 adds the Screening Sessions counts (open = started, not finished; review = awaiting release).
+    expect(all.body.counts).toEqual({ all: 2, released: 1, completed: 1, pending: 1, open: 1, review: 0 });
     expect(all.body.screenings[0]).toMatchObject({ patientCode: patient.patient_code, patientName: "Screen Patient" });
 
     const released = await hw.get("/api/screenings?status=released");

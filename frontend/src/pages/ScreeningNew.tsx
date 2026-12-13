@@ -4,6 +4,7 @@ import { ApiError, get, patch, post } from '../lib/api';
 import type { AppointmentRow, Patient, Screening } from '../lib/types';
 import { ageOf } from '../lib/types';
 import { useAuth } from '../stores/auth';
+import { useCan } from '../lib/useCan';
 import { useMeta } from '../stores/meta';
 import { DECISION_LABEL, type ConsentSummary } from '../lib/consent';
 import { ConsentDialog } from '../components/hw/ConsentDialog';
@@ -32,6 +33,7 @@ const APPOINTMENT_STATUS_LABEL: Record<AppointmentRow['status'], string> = {
   completed: 'Completed',
   declined: 'Declined',
   cancelled: 'Cancelled',
+  no_show: 'No-Show',
 };
 
 /** Session start: confirm the patient, choose the eye, create the screenings row.
@@ -56,6 +58,8 @@ export function ScreeningNew() {
   const [appointment, setAppointment] = useState<AppointmentRow | null>(null);
   const [appointmentError, setAppointmentError] = useState<string | null>(null);
   const [confirmingAppointment, setConfirmingAppointment] = useState(false);
+  // Confirming a request is front-desk work (P3); a Doctor only sees Confirmed ones.
+  const canConfirm = useCan('appointments.review');
   // A screening already started for this appointment (from a refused start).
   const [existingScreeningId, setExistingScreeningId] = useState<number | null>(null);
   const inFlight = useRef(false);
@@ -291,12 +295,12 @@ export function ScreeningNew() {
                   Open Existing Screening
                 </Link>
               )}
-              {linkedId === null && appointment.status === 'pending' && appointment.patientId === p.id && (
+              {canConfirm && linkedId === null && appointment.status === 'pending' && appointment.patientId === p.id && (
                 <button type="button" className="btn" disabled={confirmingAppointment} onClick={() => void confirmAppointment()}>
                   {confirmingAppointment ? 'Confirming…' : 'Confirm appointment'}
                 </button>
               )}
-              {linkedId === null && ['completed', 'declined', 'cancelled'].includes(appointment.status) && (
+              {linkedId === null && ['completed', 'declined', 'cancelled', 'no_show'].includes(appointment.status) && (
                 <Link to={`/screenings/new?patientId=${p.id}`} state={recordReturn ? returnState : undefined} className="btn2">
                   Start a walk-in screening instead
                 </Link>

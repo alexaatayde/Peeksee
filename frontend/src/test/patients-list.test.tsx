@@ -66,7 +66,7 @@ function renderList(url = '/patients') {
 }
 
 beforeEach(() =>
-  useAuth.setState({ user: { id: 3, email: 'hw@x.y', fullName: 'HW', role: 'healthworker', status: 'active' } as never, status: 'signedIn' }),
+  useAuth.setState({ user: { id: 3, email: 'hw@x.y', fullName: 'HW', role: 'healthworker', subrole: 'secretary', status: 'active' } as never, status: 'signedIn' }),
 );
 afterEach(() => vi.unstubAllGlobals());
 
@@ -197,7 +197,9 @@ describe('Patient List', () => {
     renderList('/patients?q=patient&account=none');
     fireEvent.click(await screen.findByRole('link', { name: 'Open record for Patient 4' }));
     expect(await screen.findByRole('heading', { name: 'Patient 4' })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /Start Screening/ })).toHaveAttribute('href', `/screenings/new?patientId=${uuid(4)}`);
+    // Signed in as a Secretary: the record, without a screening shortcut (P3).
+    expect(screen.queryByRole('link', { name: /Start Screening/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Edit/ })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('link', { name: '← Back to patients' }));
     expect(await screen.findByLabelText(/Search patients/)).toHaveValue('patient');
     expect(Object.fromEntries(queries[queries.length - 1])).toMatchObject({ q: 'patient', account: 'none' });

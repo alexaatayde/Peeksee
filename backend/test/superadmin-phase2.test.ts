@@ -38,7 +38,8 @@ describe('SuperAdmin portal, phase 2', () => {
   beforeEach(async () => {
     ctx = await createTestContext();
     await insertActiveUser(ctx.db, 'admin', 'admin@test.local');
-    hwId = await insertActiveUser(ctx.db, 'healthworker', 'hw@test.local');
+    // Front-desk account (P3: registering patients is a Secretary's job).
+    hwId = await insertActiveUser(ctx.db, 'healthworker', 'hw@test.local', 'password-123', { subrole: 'secretary' });
     superagent = await signedIn(ctx, ctx.config.SUPERADMIN_EMAIL, ctx.config.SUPERADMIN_PASSWORD);
     adminAgent = await signedIn(ctx, 'admin@test.local', 'password-123');
     hwAgent = await signedIn(ctx, 'hw@test.local', 'password-123');

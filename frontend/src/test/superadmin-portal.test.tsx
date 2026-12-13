@@ -17,6 +17,7 @@ function userFor(role: Role, extra: Partial<AuthUser> = {}): AuthUser {
     fullName: 'System Admin',
     phone: null,
     role,
+    subrole: role === 'healthworker' ? 'doctor' : null,
     status: 'active',
     facilityCode: null,
     lastLoginAt: null,
@@ -650,8 +651,17 @@ describe('Users: patient portal accounts', () => {
     renderAt('/admin/users', 'superadmin');
     expect(await screen.findByText('Rejected')).toHaveClass('b-off');
     expect(screen.queryByRole('button', { name: 'Reactivate Rae Request' })).not.toBeInTheDocument();
+    // A Health Worker is approved together with its clinic role (dialog).
     fireEvent.click(screen.getByRole('button', { name: 'Approve Rae Request' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Approve' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(/Choose a clinic role/);
+    expect(calls.some((c) => c.url === '/api/users/30/approve')).toBe(false);
+    fireEvent.click(within(dialog).getByLabelText(/^Secretary/));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Approve' }));
     await waitFor(() => expect(calls.some((c) => c.url === '/api/users/30/approve' && c.method === 'POST')).toBe(true));
+    const sent = calls.find((c) => c.url === '/api/users/30/approve')!;
+    expect(sent.body).toMatchObject({ subrole: 'secretary' });
   });
 });
 

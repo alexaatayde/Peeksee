@@ -118,7 +118,7 @@ describe('booking, rescheduling and display across portals (server process in UT
   beforeEach(async () => {
     underServerTz('UTC'); // a Raspberry Pi left on its default zone
     ctx = await createTestContext();
-    await insertActiveUser(ctx.db, 'healthworker', 'hw@test.local');
+    await insertActiveUser(ctx.db, 'healthworker', 'hw@test.local', 'password-123', { subrole: 'secretary' });
     const ptUser = await insertActiveUser(ctx.db, 'patient', 'pt@test.local');
     hw = request.agent(ctx.app);
     await hw.post(loginPath('hw@test.local')).send({ email: 'hw@test.local', password: 'password-123' });

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { Appointments } from '../pages/Appointments';
+import { useAuth } from '../stores/auth';
 import type { AppointmentRow } from '../lib/types';
 
 const live = vi.hoisted(() => ({ handlers: [] as ((u: unknown) => void)[] }));
@@ -42,6 +43,9 @@ describe('staff Appointments page', () => {
   let fetchMock: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
+    // Every action on this page (front desk + clinical): an Admin. Role-specific
+    // views are covered in clinic-roles.test.tsx (P3).
+    useAuth.setState({ status: 'signedIn', user: { id: 1, email: 'admin@x', fullName: 'Admin', role: 'admin', status: 'active' } as never });
     live.handlers = [];
     rows = [row(1, 'Ada Booker', 'pending')];
     fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {

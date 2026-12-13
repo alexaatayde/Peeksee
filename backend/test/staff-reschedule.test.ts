@@ -40,7 +40,8 @@ function nextEvent<T>(socket: Socket, event: string, ms = 2000): Promise<T> {
 }
 
 async function agentFor(ctx: TestContext, role: 'healthworker' | 'admin' | 'patient' | 'superadmin', email: string) {
-  const userId = await insertActiveUser(ctx.db, role, email);
+  // Front-desk work (P3): a Health Worker here is a Secretary.
+  const userId = await insertActiveUser(ctx.db, role, email, 'password-123', { subrole: 'secretary' });
   const agent = request.agent(ctx.app);
   await agent.post(loginPath(email)).send({ email, password: 'password-123' });
   return { agent, userId };
@@ -150,7 +151,8 @@ describe('staff reschedule', () => {
     await hw.patch(`/api/appointments/${cancelled}`).send({ status: 'cancelled' });
     const completed = await book(hw, p, at(1, 11, 30));
     await hw.patch(`/api/appointments/${completed}`).send({ status: 'confirmed' });
-    await hw.patch(`/api/appointments/${completed}`).send({ status: 'completed' });
+    // Fixture: completing needs a finished screening (P3); this test is about rescheduling.
+    ctx.db.prepare(`UPDATE appointments SET status = 'completed' WHERE id = ?`).run(completed);
 
     for (const id of [declined, cancelled, completed]) {
       const before = stored(ctx, id);

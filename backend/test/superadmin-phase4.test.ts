@@ -1,9 +1,10 @@
+import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import type { Transporter } from 'nodemailer';
 import type { SmtpSettings } from '../src/services/emailService.js';
 import { applyStoredSmtpSettings, maskEmail } from '../src/services/smtpSettings.js';
-import { createTestContext, insertActiveUser, type TestContext, loginPath } from './helpers.js';
+import { createTestContext, insertActiveUser, type TestContext, loginPath, deskAgent } from './helpers.js';
 
 type Agent = ReturnType<typeof request.agent>;
 
@@ -154,7 +155,7 @@ describe('Consent Notice (/api/system/consent)', () => {
   });
 
   it('screening still needs care consent (backend rule unchanged)', async () => {
-    const patient = (await t.hw.post('/api/patients').send({ fullName: 'Walk In', dob: '1950-01-01', gender: 'male' })).body.patient;
+    const patient = (await (await deskAgent(t.ctx)).post('/api/patients').send({ fullName: 'Walk In', dob: '1950-01-01', gender: 'male' })).body.patient;
     const res = await t.hw.post('/api/screenings').send({ patientId: patient.id, laterality: 'od' });
     expect(res.status).toBe(409);
     expect(res.body.error.code).toBe('CONSENT_REQUIRED');
@@ -306,20 +307,31 @@ describe('Email / SMTP (/api/system/smtp, /api/email-outbox)', () => {
   it('outbox: masked recipients, no bodies or links; retry only where the link still works', async () => {
     const userId = await insertActiveUser(t.ctx.db, 'patient', 'maria.santos@yahoo.com');
     t.ctx.db.prepare(`UPDATE users SET email_verified = 0 WHERE id = ?`).run(userId);
-    const add = t.ctx.db.prepare(`INSERT INTO email_outbox (user_id, "to", subject, body, status, attempts, last_error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+    // P5: rows record their purpose and link token; retry checks that token is still live.
+    const add = t.ctx.db.prepare(
+      `INSERT INTO email_outbox (user_id, "to", subject, body, purpose, token_hash, expires_at, status, attempts, last_error, created_at) VALUES (?, ?, ?, ?, 'email_verification', ?, ?, ?, ?, ?, ?)`,
+    );
+    const token = (raw: string, expiresAt: string) => {
+      const hash = createHash('sha256').update(raw).digest('hex');
+      t.ctx.db.prepare(`INSERT INTO email_tokens (user_id, purpose, token_hash, expires_at) VALUES (?, 'email_verification', ?, ?)`).run(userId, hash, expiresAt);
+      return hash;
+    };
     const now = new Date().toISOString().replace('T', ' ').slice(0, 19);
-    const fresh = add.run(userId, 'maria.santos@yahoo.com', 'Verify your PeekSee account', 'Open http://unit/verify-email?token=SECRET-TOKEN', 'failed', 10, 'stage=auth | code=EAUTH', now).lastInsertRowid;
-    const superseded = add.run(userId, 'maria.santos@yahoo.com', 'Verify your PeekSee account', 'token=OLD', 'failed', 0, 'superseded: a newer verification email replaced this one', now).lastInsertRowid;
-    const expired = add.run(userId, 'maria.santos@yahoo.com', 'Verify your PeekSee account', 'token=EXPIRED', 'failed', 3, 'stage=auth', '2020-01-01 00:00:00').lastInsertRowid;
+    const later = new Date(Date.now() + 3600_000).toISOString();
+    const freshRaw = 'SECRET-TOKEN-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const fresh = add.run(userId, 'maria.santos@yahoo.com', 'Verify your PeekSee account', `Open http://unit/verify-email?token=${freshRaw}`, token(freshRaw, later), later, 'failed', 10, 'stage=auth | code=EAUTH', now).lastInsertRowid;
+    const superseded = add.run(userId, 'maria.santos@yahoo.com', 'Verify your PeekSee account', 'token=OLD', null, null, 'cancelled', 0, 'superseded: a newer email of the same kind replaced this one', now).lastInsertRowid;
+    const past = '2020-01-02T00:00:00.000Z';
+    const expired = add.run(userId, 'maria.santos@yahoo.com', 'Verify your PeekSee account', 'token=EXPIRED', token('EXPIRED-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', past), past, 'failed', 3, 'stage=auth', '2020-01-01 00:00:00').lastInsertRowid;
 
     const res = await t.sa.get('/api/email-outbox');
     expect(res.status).toBe(200);
     expect(JSON.stringify(res.body)).not.toMatch(/maria\.santos|TOKEN|token=|verify-email/);
     const byId = (id: number | bigint) => res.body.emails.find((e: { id: number }) => e.id === Number(id));
     expect(byId(fresh)).toMatchObject({ to: 'ma***@yahoo.com', type: 'Email verification', status: 'failed', tries: 10, reason: 'SMTP auth error', canRetry: true });
-    expect(byId(superseded)).toMatchObject({ canRetry: false, reason: 'Replaced by a newer verification email' });
+    expect(byId(superseded)).toMatchObject({ status: 'cancelled', canRetry: false, reason: 'Replaced by a newer email of the same kind' });
     expect(byId(expired).canRetry).toBe(false);
-    expect(res.body.failed).toBe(3);
+    expect(res.body.failed).toBe(2);
 
     expect((await t.sa.post(`/api/email-outbox/${superseded}/retry`)).status).toBe(409);
     expect((await t.sa.post(`/api/email-outbox/${expired}/retry`)).body.error.message).toContain('expired');

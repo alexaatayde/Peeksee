@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import { IcCalendar } from '../admin/icons';
 import { Modal, Note } from '../admin/ui';
 import { SlotPicker, longDay, slotLabel, useClinicSlots } from './SlotPicker';
-import { ApiError, patch } from '../../lib/api';
+import { ApiError, patch, post } from '../../lib/api';
 import { clinicWallClock } from '../../lib/clinicTime';
 import type { Slot } from '../../lib/patientTypes';
 import type { AppointmentRow, AppointmentStatus } from '../../lib/types';
@@ -16,6 +16,7 @@ const STATUS_LABEL: Record<AppointmentStatus, string> = {
   completed: 'Completed',
   declined: 'Declined',
   cancelled: 'Cancelled',
+  no_show: 'No-Show',
 };
 
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -29,7 +30,10 @@ export function clinicDay(iso: string, tz: string): string {
 /** Codes after which the slot list is stale: clear the choice and reload it. */
 const SLOT_CODES = ['SLOT_TAKEN', 'SLOT_IN_PAST', 'INVALID_SLOT'];
 /** Codes after which this appointment can't be moved from this dialog any more. */
-const STALE_CODES = ['APPOINTMENT_CHANGED', 'NOT_RESCHEDULABLE', 'NOT_FOUND'];
+const STALE_CODES = ['APPOINTMENT_CHANGED', 'NOT_RESCHEDULABLE', 'NOT_FOUND', 'NOT_NO_SHOW', 'PATIENT_ARCHIVED'];
+
+/** A correction reason must say something (the server requires 5–300 characters). */
+const REASON_MIN = 5;
 
 /**
  * Staff reschedule (audit M7b): move a Pending or Confirmed appointment to
@@ -39,6 +43,11 @@ const STALE_CODES = ['APPOINTMENT_CHANGED', 'NOT_RESCHEDULABLE', 'NOT_FOUND'];
  * move someone else made first is refused instead of overwritten. Patient and
  * status stay the same. The dialog only reports success after the server
  * accepted the change; on any refusal it stays open with the reason.
+ *
+ * `correction` (P8, Admin / SuperAdmin): the same dialog corrects an
+ * erroneous No-Show. A No-Show's own time has always ended, so the staff
+ * member picks a free time and writes a required reason; the server makes the
+ * appointment Confirmed there (POST /api/appointments/:id/correct-no-show).
  */
 export function RescheduleAppointmentDialog({
   appointment,
@@ -46,8 +55,11 @@ export function RescheduleAppointmentDialog({
   today,
   onClose,
   onRescheduled,
+  correction = false,
 }: {
   appointment: AppointmentRow;
+  /** Correct an erroneous No-Show (back to Confirmed at the chosen time). */
+  correction?: boolean;
   tz: string;
   /** The clinic's calendar day ("YYYY-MM-DD"), from the server. */
   today: string;
@@ -61,6 +73,8 @@ export function RescheduleAppointmentDialog({
   const [slot, setSlot] = useState<Slot | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [reason, setReason] = useState('');
+  const reasonOk = !correction || reason.trim().length >= REASON_MIN;
   // Set when the server says this appointment can't be moved from here any more.
   const [stale, setStale] = useState(false);
   const refused = useRef(false);
@@ -68,24 +82,31 @@ export function RescheduleAppointmentDialog({
   const inFlight = useRef(false);
 
   const differs = slot !== null && new Date(slot.start).getTime() !== new Date(appointment.scheduledAt).getTime();
-  const canSubmit = differs && !busy && !stale;
+  const canSubmit = differs && reasonOk && !busy && !stale;
 
   const submit = async () => {
-    if (!slot || !differs || stale || inFlight.current) return;
+    if (!slot || !differs || !reasonOk || stale || inFlight.current) return;
     inFlight.current = true;
     setBusy(true);
     setError(null);
     try {
-      const res = await patch<{ appointment: AppointmentRow }>(`/api/appointments/${appointment.id}`, {
-        scheduledAt: slot.start,
-        expectedScheduledAt: appointment.scheduledAt,
-      });
+      const res = correction
+        ? await post<{ appointment: AppointmentRow }>(`/api/appointments/${appointment.id}/correct-no-show`, {
+            reason: reason.trim(),
+            scheduledAt: slot.start,
+            expectedScheduledAt: appointment.scheduledAt,
+          })
+        : await patch<{ appointment: AppointmentRow }>(`/api/appointments/${appointment.id}`, {
+            scheduledAt: slot.start,
+            expectedScheduledAt: appointment.scheduledAt,
+          });
       onRescheduled(res.appointment, appointment);
     } catch (err) {
       refused.current = true;
       if (err instanceof ApiError) {
         if (err.status === 401) setError('Your session has expired. Sign in again, then reschedule.');
-        else if (err.status === 403) setError("You don't have permission to reschedule appointments.");
+        else if (err.status === 403)
+          setError(correction ? 'Only an Admin or SuperAdmin can correct a No-Show.' : "You don't have permission to reschedule appointments.");
         else setError(err.message);
         if (SLOT_CODES.includes(err.code)) {
           setSlot(null);
@@ -106,7 +127,13 @@ export function RescheduleAppointmentDialog({
   };
 
   return (
-    <Modal title="Reschedule appointment" icon={<IcCalendar />} onClose={close} wide>
+    <Modal title={correction ? 'Correct No-Show' : 'Reschedule appointment'} icon={<IcCalendar />} onClose={close} wide>
+      {correction && (
+        <p className="t2" style={{ margin: 0 }}>
+          Use this only when the No-Show was recorded in error. Its original time has passed, so choose a new time: the
+          appointment becomes Confirmed there. The No-Show stays in the activity log next to this correction.
+        </p>
+      )}
       <section className="book-step" aria-labelledby="resched-current-h">
         <span className="lbl" id="resched-current-h">
           Current appointment
@@ -181,14 +208,36 @@ export function RescheduleAppointmentDialog({
               </div>
             </dl>
             <p className="t2" style={{ margin: 0, fontSize: 13 }}>
-              The appointment stays {STATUS_LABEL[appointment.status]}. The current time becomes free for others, and the patient
-              sees the new time in My Appointments.
+              {correction
+                ? 'The appointment becomes Confirmed at the new time, and the patient sees it in My Appointments.'
+                : `The appointment stays ${STATUS_LABEL[appointment.status]}. The current time becomes free for others, and the patient sees the new time in My Appointments.`}
             </p>
           </>
         ) : (
           <p className="t2" style={{ margin: 0 }}>Select a new available time. It must differ from the current one.</p>
         )}
       </section>
+
+      {correction && (
+        <section className="book-step">
+          <label className="lbl" htmlFor="noshow-correction-reason">
+            3 · Reason for the correction (required)
+          </label>
+          <textarea
+            id="noshow-correction-reason"
+            className="inp"
+            rows={2}
+            maxLength={300}
+            value={reason}
+            disabled={busy || stale}
+            aria-describedby="noshow-correction-hint"
+            onChange={(e) => setReason(e.target.value)}
+          />
+          <p id="noshow-correction-hint" className="t2" style={{ margin: '4px 0 0', fontSize: 13 }}>
+            Kept in the activity log; not shown to the patient. Do not include clinical details.
+          </p>
+        </section>
+      )}
 
       {error && <Note role="alert">{error}</Note>}
 
@@ -197,7 +246,7 @@ export function RescheduleAppointmentDialog({
           {stale ? 'Close and refresh' : 'Close'}
         </button>
         <button className="btn" type="button" onClick={() => void submit()} disabled={!canSubmit}>
-          {busy ? 'Rescheduling…' : 'Reschedule appointment'}
+          {busy ? (correction ? 'Correcting…' : 'Rescheduling…') : correction ? 'Correct to Confirmed' : 'Reschedule appointment'}
         </button>
       </div>
     </Modal>

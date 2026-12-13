@@ -449,14 +449,17 @@ describe('SuperAdmin: patient portal accounts in User Management', () => {
       const reactivate = await superagent.patch(`/api/users/${id}`).send({ status: 'active' });
       expect(reactivate.status).toBe(409);
       expect(reactivate.body.error.message).toMatch(/rejected/);
-      const approve = await superagent.post(`/api/users/${id}/approve`);
+      // A Health Worker is approved together with its clinic role.
+      expect((await superagent.post(`/api/users/${id}/approve`)).body.error.code).toBe('CLINIC_ROLE_REQUIRED');
+      const approve = await superagent.post(`/api/users/${id}/approve`).send({ subrole: 'secretary' });
       expect(approve.status).toBe(200);
       expect(approve.body.user.status).toBe('active');
+      expect(approve.body.user.subrole).toBe('secretary');
     });
 
     it('a deactivated (not rejected) staff account reactivates normally', async () => {
       const id = await requestAccess('req@test.local');
-      await superagent.post(`/api/users/${id}/approve`);
+      await superagent.post(`/api/users/${id}/approve`).send({ subrole: 'secretary' });
       await superagent.patch(`/api/users/${id}`).send({ status: 'disabled' });
       expect((await superagent.get('/api/users?status=disabled')).body.users.find((u: { id: number }) => u.id === id).rejected).toBe(false);
       expect((await superagent.patch(`/api/users/${id}`).send({ status: 'active' })).status).toBe(200);

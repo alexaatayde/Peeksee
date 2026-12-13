@@ -2,6 +2,9 @@ import { Router } from 'express';
 import type Database from 'better-sqlite3-multiple-ciphers';
 import type { AppConfig } from '../config.js';
 import { createAuthMiddleware } from '../middleware/auth.js';
+import { Errors } from '../lib/ApiError.js';
+import { can } from '../lib/permissions.js';
+import { listAppointments } from '../services/appointmentService.js';
 import { clinicDate, clinicDayRange, clinicMonth, clinicTodayRange, clinicYear, inRangeSql, parseStoredUtc } from '../lib/clinicTime.js';
 
 /** First day ("YYYY-MM-01") of the clinic month `back` months before `month` ("YYYY-MM"). */
@@ -21,9 +24,12 @@ export function createDashboardRouter(db: Database.Database, config: AppConfig):
   const router = Router();
   const { requirePortal } = createAuthMiddleware(db, config);
 
-  // Operator route group: patient-portal sessions are rejected here even
-  // though the dashboard previously had no role restriction.
-  router.get('/stats', requirePortal('admin', 'healthworker'), (_req, res) => {
+  // Operator route group: patient-portal sessions are rejected. Front-desk
+  // numbers (patients) need dashboard.frontDesk; everything about screenings
+  // needs dashboard.clinical and is left out otherwise (Secretary).
+  router.get('/stats', requirePortal('admin', 'healthworker'), (req, res) => {
+    const clinical = can(req.user!, 'dashboard.clinical');
+    if (!clinical && !can(req.user!, 'dashboard.frontDesk')) throw Errors.forbidden();
     const one = (sql: string, ...params: unknown[]): number => (db.prepare(sql).get(...params) as { n: number }).n;
     const tz = config.CLINIC_TIMEZONE;
     const now = new Date();
@@ -121,21 +127,130 @@ export function createDashboardRouter(db: Database.Database, config: AppConfig):
       screeningDays[day] = (screeningDays[day] ?? 0) + 1;
     }
 
+    const front = { totalPatients, ageDistribution, monthly };
+    if (!clinical) {
+      res.json({
+        ...front,
+        trends: { patients: trends.patients },
+        clinical: false,
+        clinicToday: today.date,
+        timeZone: tz,
+        appointments: { total: 0, note: 'Appointments arrive in Phase 3' },
+      });
+      return;
+    }
     res.json({
-      totalPatients,
+      ...front,
       activeSessions,
       screeningsToday,
       completedToday,
-      ageDistribution,
-      monthly,
       trends,
       recentScreenings,
       screeningDays,
+      clinical: true,
       // The clinic's calendar (M4): the UI anchors "today" and month charts on this.
       clinicToday: today.date,
       timeZone: tz,
       appointments: { total: 0, note: 'Appointments arrive in Phase 3' },
     });
+  });
+
+  /**
+   * Role-specific dashboard summary (P4). One response per capability:
+   *  - `frontDesk` (dashboard.frontDesk: Secretary, Admin, SuperAdmin):
+   *    appointment queue numbers and rows WITHOUT any linked screening, plus
+   *    the most recently registered patients (name, Patient ID, date only).
+   *  - `clinical` (dashboard.clinical: Doctor / Specialist, Admin, SuperAdmin):
+   *    today's Confirmed appointments with their screening link, open
+   *    screening sessions and report counts.
+   * A section the caller may not see is absent, not empty. The appointment
+   * rows come from listAppointments, the same filter the P3 Appointments API
+   * uses, so no appointment rule is duplicated here.
+   */
+  router.get('/summary', requirePortal('admin', 'healthworker'), (req, res) => {
+    const user = req.user!;
+    const frontDesk = can(user, 'dashboard.frontDesk');
+    const clinical = can(user, 'dashboard.clinical');
+    if (!frontDesk && !clinical) throw Errors.forbidden();
+    const tz = config.CLINIC_TIMEZONE;
+    const today = clinicTodayRange(tz);
+    const fromToday = { at: today.start, side: 'upcoming' as const };
+    const count = (sql: string, ...params: unknown[]): number => (db.prepare(sql).get(...params) as { n: number }).n;
+    const body: Record<string, unknown> = { clinicToday: today.date, timeZone: tz };
+
+    if (frontDesk) {
+      const list = (opts: Partial<Parameters<typeof listAppointments>[1]>, pageSize: number) =>
+        listAppointments(db, { sort: 'date', page: 1, pageSize, ...opts, withScreening: false });
+      // Requests still ahead (from the clinic's midnight on); older ones have expired.
+      const pending = list({ status: 'pending', split: fromToday }, 6);
+      const todays = list({ range: today }, 10);
+      const confirmed = list({ status: 'confirmed', split: fromToday }, 6);
+      const recentPatients = db
+        .prepare(
+          `SELECT uuid AS id, patient_code AS patientCode, full_name AS patientName, created_at AS createdAt
+           FROM patients WHERE deleted_at IS NULL
+           ORDER BY created_at DESC, id DESC LIMIT 5`,
+        )
+        .all();
+      body.frontDesk = {
+        counts: {
+          today: todays.total,
+          pendingRequests: pending.total,
+          confirmedUpcoming: confirmed.total,
+          registeredThisWeek: count(
+            `SELECT count(*) AS n FROM patients WHERE deleted_at IS NULL AND created_at >= datetime('now', '-7 days')`,
+          ),
+        },
+        pendingRequests: pending.appointments,
+        today: todays.appointments,
+        upcomingConfirmed: confirmed.appointments,
+        recentPatients,
+      };
+    }
+
+    if (clinical) {
+      const todayConfirmed = listAppointments(db, {
+        status: 'confirmed',
+        range: today,
+        sort: 'date',
+        page: 1,
+        pageSize: 50,
+        withScreening: true,
+      });
+      const awaitingScreening = todayConfirmed.appointments.filter((a) => !a.screening).length;
+      const OPEN = `s.status IN ('in_progress', 'captured', 'analyzed')`;
+      const openSessions = db
+        .prepare(
+          `SELECT s.id, s.status, s.created_at AS createdAt, s.started_at AS startedAt,
+                  p.uuid AS patientId, p.patient_code AS patientCode, p.full_name AS patientName
+           FROM screenings s JOIN patients p ON p.id = s.patient_id
+           WHERE ${OPEN} AND p.deleted_at IS NULL
+           ORDER BY s.created_at DESC, s.id DESC LIMIT 6`,
+        )
+        .all();
+      body.clinical = {
+        counts: {
+          todayConfirmed: todayConfirmed.total,
+          awaitingScreening,
+          sessionsOpen: count(
+            `SELECT count(*) AS n FROM screenings s JOIN patients p ON p.id = s.patient_id WHERE ${OPEN} AND p.deleted_at IS NULL`,
+          ),
+          awaitingReview: count(
+            `SELECT count(*) AS n FROM screenings s JOIN patients p ON p.id = s.patient_id
+             WHERE s.status = 'pending_review' AND p.deleted_at IS NULL`,
+          ),
+          finishedToday: count(
+            `SELECT count(*) AS n FROM screenings WHERE status IN ('pending_review', 'released') AND ${inRangeSql('completed_at')}`,
+            today.start,
+            today.end,
+          ),
+        },
+        todayConfirmed: todayConfirmed.appointments,
+        openSessions,
+      };
+    }
+
+    res.json(body);
   });
 
   return router;

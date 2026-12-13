@@ -7,10 +7,12 @@ import { savePatientEdit } from '../lib/patientEdit';
 import type { EmailVerification, Patient, PatientAccount, Screening } from '../lib/types';
 import { ageOf } from '../lib/types';
 import { useAuth } from '../stores/auth';
+import { useCan } from '../lib/useCan';
 import { IcChevronRight, IcClock, IcEdit, IcEye, IcMail, IcTrash, IcUser } from '../components/admin/icons';
 import { Field, Modal, Note, Panel, PanelHeader } from '../components/admin/ui';
 import { Avatar, EmptyState, PageHead } from '../components/hw/ui';
 import { AccountLinkCard } from '../components/hw/AccountLinkCard';
+import { InvitationCard } from '../components/hw/InvitationCard';
 import { ConsentCard } from '../components/hw/ConsentCard';
 import { PatientAppointmentsCard } from '../components/hw/PatientAppointmentsCard';
 import { PatientForm, type PatientFormValues } from './PatientForm';
@@ -21,8 +23,6 @@ import { patientRecordState } from '../lib/appointmentScreening';
 // automatically at registration, so there is no manual verify step.
 const CAN_OVERRIDE_EMAIL = ['superadmin', 'admin'];
 const CAN_DELETE = ['superadmin', 'admin'];
-const CAN_WRITE = ['superadmin', 'admin', 'healthworker'];
-const CAN_SCREEN = ['superadmin', 'admin', 'healthworker'];
 
 /** Patient record: details + session history, email override (admin) and
  *  the Start Screening entry point. */
@@ -30,6 +30,13 @@ const CAN_SCREEN = ['superadmin', 'admin', 'healthworker'];
 export function PatientProfile() {
   const { id } = useParams<{ id: string }>();
   const role = useAuth((s) => s.user?.role);
+  // Clinic capabilities (lib/capabilities.ts, P3): demographics and the online
+  // account are front-desk work; screening is clinical; consent is both.
+  const canEdit = useCan('patients.edit');
+  const canScreen = useCan('screening.operate');
+  const canRecordConsent = useCan('consent.record');
+  const canSeeScreenings = useCan('screening.view');
+  const canInvite = useCan('patients.invite');
   const tz = useClinicTimeZone();
   const navigate = useNavigate();
   const location = useLocation();
@@ -200,7 +207,7 @@ export function PatientProfile() {
           </div>
         </div>
         <div className="acts-row">
-          {role && CAN_WRITE.includes(role) && !editing && (
+          {canEdit && !editing && (
             <button type="button" onClick={() => setEditing(true)} className="btn2">
               <IcEdit />
               Edit
@@ -233,7 +240,7 @@ export function PatientProfile() {
               Delete
             </button>
           )}
-          {role && CAN_SCREEN.includes(role) && (
+          {canScreen && (
             <Link to={`/screenings/new?patientId=${patient.id}`} className="btn">
               <IcEye />
               Start Screening
@@ -326,7 +333,7 @@ export function PatientProfile() {
             <AccountLinkCard
               patient={patient}
               account={account}
-              canLink={CAN_WRITE.includes(role)}
+              canLink={canEdit}
               onLinked={(next, nextAccount) => {
                 // Updated in place: the record now shows the link without a full reload.
                 setPatient(next);
@@ -335,8 +342,10 @@ export function PatientProfile() {
             />
           )}
 
+          {canInvite && !offlineCached && <InvitationCard patientId={patient.id} />}
+
           {role && role !== 'patient' && !offlineCached && (
-            <ConsentCard patient={patient} canRecord={CAN_WRITE.includes(role)} />
+            <ConsentCard patient={patient} canRecord={canRecordConsent} />
           )}
 
           {role && role !== 'patient' && !offlineCached && (
@@ -344,12 +353,13 @@ export function PatientProfile() {
               patientId={patient.id}
               listFrom={backTo}
               tz={tz}
-              canScreen={CAN_SCREEN.includes(role)}
+              canScreen={canScreen}
               onScreeningChange={() => void refreshScreenings()}
             />
           )}
 
-          {!patientIdPending && (
+          {/* Session history: the patient's own, or clinical staff (never a Secretary). */}
+          {!patientIdPending && (role === 'patient' || canSeeScreenings) && (
             <Panel labelledBy="sh-h">
               <PanelHeader id="sh-h" icon={<IcClock />} orange title="Session History">
                 <span className="chip">{screenings.length} Sessions Recorded</span>
@@ -358,7 +368,7 @@ export function PatientProfile() {
                 {screenings.length === 0 && (
                   <EmptyState
                     title="No screening sessions yet."
-                    hint={role && CAN_SCREEN.includes(role) ? 'Use Start Screening to begin the first one.' : undefined}
+                    hint={canScreen ? 'Use Start Screening to begin the first one.' : undefined}
                   />
                 )}
                 {screenings.map((s) => (

@@ -178,6 +178,12 @@ export interface UserRow {
   temp_password_expires_at: string | null;
   /** Migration 021: a requested new email awaiting verification (patients); NULL = none. */
   pending_email?: string | null;
+  /** Migration 026: Health Worker clinic role; NULL = not assigned (no clinic access). */
+  subrole?: string | null;
+  /** Migration 026: display only, never used for authorization. */
+  professional_title?: string | null;
+  subrole_assigned_at?: string | null;
+  subrole_assigned_by?: number | null;
   created_at: string;
   updated_at: string;
 }
@@ -204,6 +210,10 @@ export interface PublicUser {
   mustChangePassword: boolean;
   /** Requested new email awaiting verification (patients, audit M1); null = none. */
   pendingEmail: string | null;
+  /** Health Worker clinic role ('secretary' | 'doctor'); null = not assigned or not a Health Worker. */
+  subrole: string | null;
+  /** Display metadata only. */
+  professionalTitle: string | null;
 }
 
 export function toPublicUser(row: UserRow, facilityCode?: string | null): PublicUser {
@@ -219,6 +229,8 @@ export function toPublicUser(row: UserRow, facilityCode?: string | null): Public
     mustChangePassword: row.must_change_password === 1,
     // A new address the account owner has not confirmed yet (audit M1).
     pendingEmail: row.pending_email ?? null,
+    subrole: row.subrole ?? null,
+    professionalTitle: row.professional_title ?? null,
   };
 }
 

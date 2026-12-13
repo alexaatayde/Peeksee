@@ -96,7 +96,7 @@ export function AccountLinkCard({
           </>
         ) : email ? (
           <>
-            <b style={{ color: '#0B2545' }}>{email}</b> registered online and is waiting for an in-person ID check. Released
+            <b style={{ color: '#0B2545' }}>{email}</b> has a portal account waiting for an in-person ID check. Released
             results stay hidden from the portal until the account is linked.
           </>
         ) : (

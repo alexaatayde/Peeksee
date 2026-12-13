@@ -4,11 +4,13 @@ import { z } from 'zod';
 import type Database from 'better-sqlite3-multiple-ciphers';
 import type { AppConfig } from '../config.js';
 import { createAuthMiddleware } from '../middleware/auth.js';
+import { can, type Capability } from '../lib/permissions.js';
 import { validate } from '../middleware/validate.js';
 import type { AuditService } from '../services/auditService.js';
 import {
   assertCanViewPatient,
   createPatient,
+  getPatientById,
   listPatients,
   softDeletePatient,
   updatePatient,
@@ -34,6 +36,17 @@ import { issueLinkCode, LINK_CODE_TTL_MINUTES, redeemLinkCode } from '../service
 import type { EmailService } from '../services/emailService.js';
 import { asyncHandler } from '../middleware/error.js';
 import { sendVerificationEmail } from './auth.js';
+import rateLimit from 'express-rate-limit';
+import { findUserByEmail } from '../db/index.js';
+import {
+  createInvitedAccount,
+  findPossibleDuplicates,
+  invitationStatus,
+  isAwaitingActivation,
+  revokeInvitation,
+  revokeInvitationsForReaddress,
+  sendInvitation,
+} from '../services/patientInvitations.js';
 
 const patientInputSchema = z.object({
   fullName: z.string().min(2, 'Enter the full name').max(120),
@@ -42,6 +55,14 @@ const patientInputSchema = z.object({
   phone: z.string().max(40).optional(),
   email: z.string().email('Enter a valid email address').max(120).optional(),
   address: z.string().max(300).optional(),
+});
+
+/** Walk-in registration (P6): the record, plus two staff decisions. */
+const createPatientSchema = patientInputSchema.extend({
+  /** Email an account invitation (needs an email address and patients.invite). */
+  invite: z.boolean().optional(),
+  /** Staff reviewed the possible duplicates shown and confirmed this is a different person. */
+  duplicatesReviewed: z.boolean().optional(),
 });
 
 /** A Patient List row: what the list shows, nothing more. `id` is the UUID. */
@@ -129,7 +150,6 @@ const listQuerySchema = z.object({
   sort: z.enum(['name', 'code', 'created']).default('created'),
 });
 
-const PATIENT_WRITE_ROLES = ['superadmin', 'admin', 'healthworker'];
 const PATIENT_DELETE_ROLES = ['superadmin', 'admin'];
 const EMAIL_OVERRIDE_ROLES = ['superadmin', 'admin'];
 
@@ -147,10 +167,17 @@ export function createPatientsRouter(
   emailService?: EmailService,
 ): Router {
   const router = Router();
-  const { requireAuth, requireRole, requirePortal } = createAuthMiddleware(db, config);
-  // Write/delete are an operator route group: role checks first
-  // (unchanged), then the portal claim.
-  const writeRoles: RequestHandler[] = [requireRole(...PATIENT_WRITE_ROLES), requirePortal('admin', 'healthworker')];
+  const { requireAuth, requireRole, requireCapability, requireCapabilityOrPatient, requirePortal } = createAuthMiddleware(db, config);
+  // Staff route groups by capability (lib/permissions.ts, P3), portal-bound.
+  const staff = (capability: Capability): RequestHandler[] => [requireCapability(capability), requirePortal('admin', 'healthworker')];
+  /** Patient directory (list): every clinic role. */
+  const directory = staff('patients.directory');
+  /** Walk-in registration: front desk (Secretary, Admin, SuperAdmin). */
+  const register = staff('patients.register');
+  /** Demographics, contact details and the linked online account: front desk. */
+  const edit = staff('patients.edit');
+  /** Consent (and its stored signature): Secretary and Doctor / Specialist alike (D4). */
+  const consent = staff('consent.record');
   const deleteRoles: RequestHandler[] = [requireRole(...PATIENT_DELETE_ROLES), requirePortal('admin', 'healthworker')];
   // Email override: Admins only (superadmin + admin), via the Admin portal.
   const emailVerifyRoles: RequestHandler[] = [requireRole(...EMAIL_OVERRIDE_ROLES), requirePortal('admin')];
@@ -162,7 +189,7 @@ export function createPatientsRouter(
    */
   router.get(
     '/',
-    ...writeRoles,
+    ...directory,
     validate(listQuerySchema, 'query'),
     (req, res) => {
       const query = req.query as unknown as z.infer<typeof listQuerySchema>;
@@ -253,7 +280,10 @@ export function createPatientsRouter(
     // issued. The record itself remains readable so the portal can show the
     // pending-ID notice.
     // Patients see unreleased screenings listed without their results.
-    const screenings = patientIdNotIssued(db, req.user!)
+    // Staff without screening.view (Secretary) get the record without its
+    // screening history; `screeningsHidden` describes the viewer, not the patient.
+    const screeningsHidden = req.user!.role !== 'patient' && !can(req.user!, 'screening.view');
+    const screenings = patientIdNotIssued(db, req.user!) || screeningsHidden
       ? []
       : screeningsForViewer(
           db,
@@ -265,6 +295,7 @@ export function createPatientsRouter(
     res.json({
       patient: publicPatient(patient),
       screenings: (screenings as unknown as { patient_id: number }[]).map((s) => withPatientUuid(db, s)),
+      ...(screeningsHidden ? { screeningsHidden: true } : {}),
       emailVerification: emailVerificationFor(db, patient),
       consents: publicConsents(consentSummary(db, id)),
       // In-person account link (staff only): is the online account confirmed for this record?
@@ -273,7 +304,7 @@ export function createPatientsRouter(
   });
 
   /** Screening history for a patient. */
-  router.get('/:id/screenings', requireAuth, (req, res) => {
+  router.get('/:id/screenings', requireCapabilityOrPatient('screening.view'), (req, res) => {
     const id = patientIdFromPublic(db, req.params.id);
     assertCanViewPatient(db, id, req.user!);
     // Server-side gate: no screenings until the Patient ID is issued.
@@ -292,20 +323,126 @@ export function createPatientsRouter(
     res.json({ screenings: (screenings as unknown as { patient_id: number }[]).map((s) => withPatientUuid(db, s)) });
   });
 
+  /** Invitations sent per staff account (create + resend), per 15 minutes. */
+  const inviteLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: config.PATIENT_INVITE_RATE_LIMIT_MAX,
+    standardHeaders: true,
+    legacyHeaders: false,
+    skip: (req) => req.method === 'POST' && req.path === '/' && (req.body as { invite?: unknown } | undefined)?.invite !== true,
+    keyGenerator: (req) => `invite:${req.user?.id ?? req.ip}`,
+    message: { error: { code: 'RATE_LIMITED', message: 'Too many invitations sent. Try again in a few minutes.' } },
+  });
+  const getPatient = (id: number): PatientRow => getPatientById(db, id)!;
+  const origin = (req: { protocol: string; get(name: string): string | undefined }) => `${req.protocol}://${req.get('host')}`;
+
   router.post(
     '/',
-    ...writeRoles,
-    validate(patientInputSchema),
-    (req, res) => {
-      const body = req.body as z.infer<typeof patientInputSchema>;
-      const patient = createPatient(db, audit, body, req.user!.id);
-      res.status(201).json({ patient: publicPatient(patient) });
-    },
+    ...register,
+    validate(createPatientSchema),
+    inviteLimiter,
+    asyncHandler(async (req, res) => {
+      const { invite, duplicatesReviewed, ...body } = req.body as z.infer<typeof createPatientSchema>;
+      const actorId = req.user!.id;
+      if (invite) {
+        if (!can(req.user!, 'patients.invite')) throw Errors.forbidden();
+        if (!body.email) throw new ApiError(400, 'VALIDATION', 'Enter the email address to send the invitation to', { email: 'Required for an invitation' });
+      }
+      // Possible duplicates are shown to staff for review; never merged.
+      if (!duplicatesReviewed) {
+        const matches = findPossibleDuplicates(db, body);
+        if (matches.length > 0) {
+          throw new ApiError(409, 'POSSIBLE_DUPLICATE', 'This patient may already be registered. Review the matching records first.', {
+            matches,
+          });
+        }
+      }
+      if (invite && findUserByEmail(db, body.email!)) {
+        throw new ApiError(
+          409,
+          'ACCOUNT_EXISTS',
+          'A PeekSee account already uses this email address, so no invitation is needed. Register the patient without an invitation; they can link their account at the screening with their link code.',
+        );
+      }
+      // Record and account in one transaction: the UNIQUE email indexes stop
+      // a concurrent registration with the same address.
+      let created: { patient: PatientRow; userId: number | null };
+      try {
+        created = db.transaction(() => {
+          const patient = createPatient(db, audit, body, actorId);
+          const userId = invite ? createInvitedAccount(db, patient, body.email!) : null;
+          return { patient, userId };
+        })();
+      } catch (err) {
+        if ((err as { code?: string }).code === 'SQLITE_CONSTRAINT_UNIQUE') {
+          throw Errors.conflict('An account or patient with this email already exists');
+        }
+        throw err;
+      }
+      if (created.userId != null) {
+        audit.log({
+          actorId,
+          action: 'patient.account_created',
+          entityType: 'patient',
+          entityId: created.patient.id,
+          details: { patientId: created.patient.id, userId: created.userId, method: 'walk_in_invitation' },
+        });
+      }
+      if (duplicatesReviewed) {
+        audit.log({
+          actorId,
+          action: 'patient.duplicate_review_confirmed',
+          entityType: 'patient',
+          entityId: created.patient.id,
+          details: { patientId: created.patient.id },
+        });
+      }
+      // The registration stands even when the email cannot be sent now.
+      let invitation: ReturnType<typeof invitationStatus> | undefined;
+      if (created.userId != null && emailService) {
+        await sendInvitation(db, config, emailService, audit, { patientId: created.patient.id, actorId, origin: origin(req) });
+      }
+      if (created.userId != null) invitation = invitationStatus(db, getPatient(created.patient.id));
+      res.status(201).json({ patient: publicPatient(getPatient(created.patient.id)), invitation });
+    }),
   );
+
+  /** Possible duplicates before registering (POST: names and birth dates stay out of URLs and logs). */
+  router.post('/possible-duplicates', ...register, validate(patientInputSchema.pick({ fullName: true, dob: true, phone: true })), (req, res) => {
+    res.json({ matches: findPossibleDuplicates(db, req.body as { fullName: string; dob: string; phone?: string }) });
+  });
+
+  const invite = staff('patients.invite');
+
+  /** Secretary view of the account invitation: account, link and email state. Never the token. */
+  router.get('/:id/invitation', ...invite, (req, res) => {
+    const patient = assertCanViewPatient(db, patientIdFromPublic(db, req.params.id), req.user!);
+    res.json(invitationStatus(db, patient));
+  });
+
+  /** Send a new invitation (first send or resend): earlier links stop working. */
+  router.post(
+    '/:id/invitation',
+    ...invite,
+    inviteLimiter,
+    asyncHandler(async (req, res) => {
+      const patient = assertCanViewPatient(db, patientIdFromPublic(db, req.params.id), req.user!);
+      if (!emailService) throw new ApiError(503, 'EMAIL_UNAVAILABLE', 'Email is not available on this unit');
+      await sendInvitation(db, config, emailService, audit, { patientId: patient.id, actorId: req.user!.id, origin: origin(req) });
+      res.json(invitationStatus(db, getPatient(patient.id)));
+    }),
+  );
+
+  /** Withdraw the outstanding invitation link. */
+  router.post('/:id/invitation/revoke', ...invite, (req, res) => {
+    const patient = assertCanViewPatient(db, patientIdFromPublic(db, req.params.id), req.user!);
+    revokeInvitation(db, audit, patient.id, req.user!.id);
+    res.json(invitationStatus(db, getPatient(patient.id)));
+  });
 
   router.patch(
     '/:id',
-    ...writeRoles,
+    ...edit,
     validate(patientInputSchema.partial()),
     (req, res) => {
       const id = patientIdFromPublic(db, req.params.id);
@@ -342,6 +479,9 @@ export function createPatientsRouter(
       const user = findUserById(db, patient.user_id);
       if (!user) throw Errors.notFound('Linked account');
       if (user.email_verified === 1) throw Errors.conflict('This email is already verified');
+      if (isAwaitingActivation(user)) {
+        throw new ApiError(409, 'NOT_ACTIVATED', 'The patient has not chosen a password yet. Send them an account invitation instead.');
+      }
 
       // Per the activation rule, verifying the email (even manually) makes
       // the account active — no Admin approval is needed to sign in.
@@ -376,7 +516,7 @@ export function createPatientsRouter(
    * Only linked accounts see released results. A code is used up only when
    * the link succeeds.
    */
-  router.post('/:id/link-account', ...writeRoles, validate(linkCodeSchema), (req, res) => {
+  router.post('/:id/link-account', ...edit, validate(linkCodeSchema), (req, res) => {
     const { code } = req.body as z.infer<typeof linkCodeSchema>;
     const patientId = patientIdFromPublic(db, req.params.id);
     const patient = db.transaction(() => {
@@ -395,13 +535,23 @@ export function createPatientsRouter(
    */
   router.post(
     '/:id/reassign-email',
-    ...writeRoles,
+    ...edit,
     validate(accountEmailSchema),
     asyncHandler(async (req, res) => {
       const { email } = req.body as z.infer<typeof accountEmailSchema>;
-      const result = reassignAccountEmail(db, audit, patientIdFromPublic(db, req.params.id), email, req.user!.id);
+      const patientId = patientIdFromPublic(db, req.params.id);
+      const before = getPatient(patientId);
+      const invited = before.user_id != null && isAwaitingActivation(findUserById(db, before.user_id));
+      if (invited && !can(req.user!, 'patients.invite')) throw Errors.forbidden();
+      const result = reassignAccountEmail(db, audit, patientId, email, req.user!.id);
       let delivery: string | undefined;
-      if (emailService) {
+      if (invited) {
+        // The old address's links die; a new invitation goes to the new one.
+        revokeInvitationsForReaddress(db, result.userId);
+        if (emailService) {
+          delivery = (await sendInvitation(db, config, emailService, audit, { patientId, actorId: req.user!.id, origin: origin(req) })).delivery;
+        }
+      } else if (emailService) {
         const origin = `${req.protocol}://${req.get('host')}`;
         delivery = (await sendVerificationEmail(db, config, emailService, audit, { id: result.userId, email }, origin)).delivery;
       }
@@ -410,7 +560,7 @@ export function createPatientsRouter(
   );
 
   /** Staff-assisted consent at the Pi (walk-ins): signature captured and stored with the record. */
-  router.post('/:id/consents', ...writeRoles, validate(staffConsentSchema), (req, res) => {
+  router.post('/:id/consents', ...consent, validate(staffConsentSchema), (req, res) => {
     const id = patientIdFromPublic(db, req.params.id);
     assertCanViewPatient(db, id, req.user!);
     const body = req.body as z.infer<typeof staffConsentSchema>;
@@ -436,7 +586,7 @@ export function createPatientsRouter(
    * nothing. A resent request (same requestId) writes nothing new and
    * returns the recorded state (duplicate-submission protection).
    */
-  router.post('/:id/consents/assisted', ...writeRoles, validate(assistedConsentSchema), (req, res) => {
+  router.post('/:id/consents/assisted', ...consent, validate(assistedConsentSchema), (req, res) => {
     const id = patientIdFromPublic(db, req.params.id);
     assertCanViewPatient(db, id, req.user!);
     const body = req.body as z.infer<typeof assistedConsentSchema>;
@@ -498,7 +648,7 @@ export function createPatientsRouter(
   });
 
   /** A stored signature (staff only), served from the encrypted database. */
-  router.get('/:id/consents/:consentId/signature', ...writeRoles, (req, res) => {
+  router.get('/:id/consents/:consentId/signature', ...consent, (req, res) => {
     const id = patientIdFromPublic(db, req.params.id);
     const row = db
       .prepare(`SELECT signature_png FROM consents WHERE uuid = ? AND patient_id = ?`)

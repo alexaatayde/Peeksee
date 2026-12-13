@@ -3,7 +3,7 @@ import { ApiError, Errors } from '../lib/ApiError.js';
 import type { AuditService } from './auditService.js';
 import { clinicParts, clinicWallTimeToUtc, isCalendarDate, type UtcRange } from '../lib/clinicTime.js';
 
-export type AppointmentStatus = 'pending' | 'confirmed' | 'completed' | 'declined' | 'cancelled';
+export type AppointmentStatus = 'pending' | 'confirmed' | 'completed' | 'declined' | 'cancelled' | 'no_show';
 export type SlotPeriod = 'morning' | 'afternoon';
 
 /** Bookable times per day (HANDOFF §4.5), as CLINIC wall-clock times (config
@@ -21,14 +21,21 @@ const SLOT_MS = 60 * 60 * 1000;
 /** Statuses that hold a slot. */
 const ACTIVE = ['pending', 'confirmed'];
 
-/** Staff status changes. Completed, declined and cancelled are final. */
+/** Staff status changes. Completed, declined, cancelled and no-show are final. */
 const TRANSITIONS: Record<AppointmentStatus, AppointmentStatus[]> = {
   pending: ['confirmed', 'declined', 'cancelled'],
-  confirmed: ['completed', 'cancelled'],
+  confirmed: ['completed', 'cancelled', 'no_show'],
   completed: [],
   declined: [],
   cancelled: [],
+  no_show: [],
 };
+
+/** When a visit's slot ends: its stored end, or (rows from before ends_at was
+ *  always written) the start plus the one fixed slot length every slot has. */
+export function appointmentEnd(appt: { scheduled_at: string; ends_at: string | null }): Date {
+  return appt.ends_at ? new Date(appt.ends_at) : new Date(new Date(appt.scheduled_at).getTime() + SLOT_MS);
+}
 
 export interface AppointmentRecord {
   id: number;
@@ -63,7 +70,8 @@ export interface PublicAppointment {
   status: AppointmentStatus;
   notes: string | null;
   healthWorker: { name: string; role: string } | null;
-  /** Staff only: the live screening started from this appointment (null = none). */
+  /** Clinical staff only (patients.clinical): the live screening started from
+   *  this appointment (null = none). Never sent to a Secretary or a patient. */
   screening?: LinkedScreening | null;
   createdAt: string;
   updatedAt: string;
@@ -100,7 +108,7 @@ export function linkedScreening(db: Database.Database, appointmentId: number): L
   return row ?? null;
 }
 
-function toPublic(db: Database.Database, row: JoinedRow, forPatient: boolean): PublicAppointment {
+function toPublic(db: Database.Database, row: JoinedRow, forPatient: boolean, withScreening = !forPatient): PublicAppointment {
   return {
     id: row.id,
     patientId: row.patient_uuid,
@@ -114,16 +122,22 @@ function toPublic(db: Database.Database, row: JoinedRow, forPatient: boolean): P
     healthWorker: row.handler_name
       ? { name: row.handler_name, role: ROLE_LABEL[row.handler_role ?? ''] ?? 'Staff' }
       : null,
-    // Staff navigation only; patients follow the release rules on their own screens.
-    ...(forPatient ? {} : { screening: linkedScreening(db, row.id) }),
+    // Clinical staff navigation only: patients follow the release rules on their
+    // own screens, and a Secretary gets no screening id or clinical status (P3).
+    ...(withScreening && !forPatient ? { screening: linkedScreening(db, row.id) } : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
 }
 
-export function getAppointment(db: Database.Database, id: number, forPatient = false): PublicAppointment | null {
+export function getAppointment(
+  db: Database.Database,
+  id: number,
+  forPatient = false,
+  withScreening = !forPatient,
+): PublicAppointment | null {
   const row = db.prepare(`${SELECT_JOINED} WHERE a.id = ?`).get(id) as JoinedRow | undefined;
-  return row ? toPublic(db, row, forPatient) : null;
+  return row ? toPublic(db, row, forPatient, withScreening) : null;
 }
 
 function getRecord(db: Database.Database, id: number): AppointmentRecord {
@@ -198,10 +212,152 @@ export function assertBookable(db: Database.Database, tz: string, start: string,
   return when;
 }
 
+/**
+ * Confirming a request (P3): only a live record that isn't archived, and only
+ * while the slot hasn't ended (a request nobody handled in time is declined
+ * or cancelled, not confirmed after the fact).
+ */
+function assertConfirmable(db: Database.Database, appt: AppointmentRecord, now = new Date()): void {
+  assertPatientBookable(db, appt);
+  const ends = new Date(appt.ends_at ?? appt.scheduled_at);
+  if (ends <= now) {
+    throw new ApiError(409, 'APPOINTMENT_EXPIRED', 'This appointment time has passed. Decline it or ask the patient to book again.');
+  }
+}
+
+/** The appointment's patient record is live (not deleted) and not archived. */
+function assertPatientBookable(db: Database.Database, appt: AppointmentRecord): void {
+  const patient = db.prepare(`SELECT status, deleted_at FROM patients WHERE id = ?`).get(appt.patient_id) as
+    | { status: string; deleted_at: string | null }
+    | undefined;
+  if (!patient || patient.deleted_at) throw Errors.notFound('Appointment');
+  if (patient.status === 'archived') {
+    throw new ApiError(409, 'PATIENT_ARCHIVED', "This patient record is archived and can't be booked.");
+  }
+}
+
+/**
+ * Completing a visit (P3): the appointment's screening has been finished
+ * (awaiting review or released). A visit with no screening, or one still in
+ * progress, can't be marked Completed. Cancelled screenings don't count.
+ * Every PeekSee appointment is a screening appointment (there are no other
+ * visit types), so the rule applies to all of them; see docs/clinic-roles.md.
+ */
+function assertCompletable(db: Database.Database, appt: AppointmentRecord): void {
+  const screening = linkedScreening(db, appt.id);
+  if (!screening) {
+    throw new ApiError(409, 'SCREENING_REQUIRED', 'Start and finish this appointment’s screening before marking it completed.');
+  }
+  if (screening.status !== 'pending_review' && screening.status !== 'released') {
+    throw new ApiError(409, 'SCREENING_NOT_FINISHED', 'Finish this appointment’s screening before marking it completed.');
+  }
+}
+
+/**
+ * No-Show (P7): the patient did not come to a Confirmed visit. Only once its
+ * slot has ended (stored UTC instants, so the clinic timezone is already
+ * applied), and only if no screening was started for it: a live or finished
+ * screening means the patient did come. Cancelled screenings don't count.
+ */
+function assertNoShowable(db: Database.Database, appt: AppointmentRecord, now = new Date()): void {
+  if (appointmentEnd(appt) > now) {
+    throw new ApiError(
+      409,
+      'APPOINTMENT_NOT_ENDED',
+      'This appointment has not ended yet. Mark it No-Show only after its time has passed.',
+      { endsAt: appointmentEnd(appt).toISOString() },
+    );
+  }
+  if (linkedScreening(db, appt.id)) {
+    throw new ApiError(
+      409,
+      'APPOINTMENT_HAS_SCREENING',
+      'A screening was started for this appointment, so the patient attended. It cannot be marked No-Show.',
+    );
+  }
+}
+
 const slotTaken = () => new ApiError(409, 'SLOT_TAKEN', 'That time was just taken. Please pick another time.');
 
 function isUniqueSlotViolation(err: unknown): boolean {
   return err instanceof Error && /UNIQUE constraint failed: appointments\.scheduled_at/.test(err.message);
+}
+
+/**
+ * Correcting an erroneous No-Show (P8, Admin / SuperAdmin only). The only
+ * correction is back to Confirmed, and only into a slot that is bookable
+ * now (assertBookable: a real slot, in the future, not taken). A No-Show is
+ * recorded after its slot ended, so the original time is normally gone: the
+ * caller then picks a new time (`scheduledAt`, the same slot rules as a
+ * reschedule) and the appointment becomes Confirmed there, in one step. The
+ * original No-Show audit entry stays; this writes its own
+ * 'appointment.no_show_corrected' entry. A second request finds the
+ * appointment no longer No-Show and is refused without writing anything.
+ */
+export function correctNoShow(
+  db: Database.Database,
+  audit: AuditService,
+  id: number,
+  input: { reason: string; scheduledAt?: string; expectedScheduledAt?: string },
+  actorId: number,
+  tz: string,
+): { appointment: AppointmentRecord; rescheduled: boolean } {
+  return db.transaction(() => {
+    const appt = getRecord(db, id);
+    if (appt.status !== 'no_show') {
+      throw new ApiError(
+        409,
+        'NOT_NO_SHOW',
+        `This appointment is ${appt.status}, not No-Show. It may already have been corrected.`,
+        { status: appt.status },
+      );
+    }
+    if (input.expectedScheduledAt !== undefined && new Date(input.expectedScheduledAt).toISOString() !== appt.scheduled_at) {
+      throw new ApiError(409, 'APPOINTMENT_CHANGED', 'This appointment was changed by someone else. Review it and try again.');
+    }
+    assertPatientBookable(db, appt);
+    const target = input.scheduledAt ?? appt.scheduled_at;
+    let when: Date;
+    try {
+      when = assertBookable(db, tz, target, id);
+    } catch (err) {
+      if (input.scheduledAt === undefined && err instanceof ApiError) {
+        throw new ApiError(
+          409,
+          'ORIGINAL_SLOT_UNAVAILABLE',
+          'The original time has passed or is taken, so it cannot be confirmed again. Choose a new time.',
+          { reason: err.code },
+        );
+      }
+      throw err;
+    }
+    const rescheduled = when.toISOString() !== appt.scheduled_at;
+    try {
+      db.prepare(
+        `UPDATE appointments SET status = 'confirmed', handled_by = ?, scheduled_at = ?, ends_at = ?, updated_at = datetime('now')
+         WHERE id = ? AND status = 'no_show'`,
+      ).run(actorId, when.toISOString(), new Date(when.getTime() + SLOT_MS).toISOString(), id);
+    } catch (err) {
+      if (isUniqueSlotViolation(err)) throw slotTaken();
+      throw err;
+    }
+    const updated = getRecord(db, id);
+    audit.log({
+      actorId,
+      action: 'appointment.no_show_corrected',
+      entityType: 'appointment',
+      entityId: id,
+      details: {
+        from: 'no_show',
+        to: 'confirmed',
+        reason: input.reason.trim(),
+        previousScheduledAt: appt.scheduled_at,
+        scheduledAt: updated.scheduled_at,
+        rescheduled,
+      },
+    });
+    return { appointment: updated, rescheduled };
+  })();
 }
 
 /* ----------------------------------------------------------------- list --- */
@@ -221,6 +377,8 @@ export interface ListOptions {
   /** Staff caller: rows keep staff notes and the linked screening even when
    *  filtered to one patient. Without it, a patient filter means a patient viewer. */
   staffView?: boolean;
+  /** Include each row's linked screening (clinical staff). Default: staff rows do. */
+  withScreening?: boolean;
 }
 
 export function listAppointments(db: Database.Database, opts: ListOptions, now = new Date()) {
@@ -276,7 +434,10 @@ export function listAppointments(db: Database.Database, opts: ListOptions, now =
     .prepare(`${SELECT_JOINED} ${whereSql} ORDER BY ${order}, a.id DESC LIMIT @limit OFFSET @offset`)
     .all({ ...params, limit: opts.pageSize, offset: (opts.page - 1) * opts.pageSize }) as JoinedRow[];
   return {
-    appointments: rows.map((r) => toPublic(db, r, opts.patientId !== undefined && !opts.staffView)),
+    appointments: rows.map((r) => {
+      const forPatient = opts.patientId !== undefined && !opts.staffView;
+      return toPublic(db, r, forPatient, opts.withScreening ?? !forPatient);
+    }),
     total,
     page: opts.page,
     pageSize: opts.pageSize,
@@ -332,7 +493,17 @@ export const appointmentHasScreening = (screeningId: number | null) =>
 export function createAppointment(
   db: Database.Database,
   audit: AuditService,
-  input: { patientId: number; start: string; notes?: string; clientUuid?: string; actorId: number; tz: string },
+  input: {
+    patientId: number;
+    start: string;
+    notes?: string;
+    clientUuid?: string;
+    actorId: number;
+    tz: string;
+    /** Staff booking confirmed at once (the caller checked appointments.review).
+     *  The slot rules are the same as for a request. */
+    confirm?: boolean;
+  },
 ): { appointment: AppointmentRecord; created: boolean } {
   // Same idempotency key = same booking (double click, retry after a dropped response).
   if (input.clientUuid) {
@@ -350,16 +521,18 @@ export function createAppointment(
     id = Number(
       db
         .prepare(
-          `INSERT INTO appointments (patient_id, scheduled_at, ends_at, status, notes, created_by, client_uuid)
-           VALUES (?, ?, ?, 'pending', ?, ?, ?)`,
+          `INSERT INTO appointments (patient_id, scheduled_at, ends_at, status, notes, created_by, client_uuid, handled_by)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           input.patientId,
           when.toISOString(),
           new Date(when.getTime() + SLOT_MS).toISOString(),
+          input.confirm ? 'confirmed' : 'pending',
           input.notes?.trim() || null,
           input.actorId,
           input.clientUuid ?? null,
+          input.confirm ? input.actorId : null,
         ).lastInsertRowid,
     );
   } catch (err) {
@@ -371,7 +544,7 @@ export function createAppointment(
     action: 'appointment.booked',
     entityType: 'appointment',
     entityId: id,
-    details: { scheduledAt: when.toISOString() },
+    details: { scheduledAt: when.toISOString(), status: input.confirm ? 'confirmed' : 'pending' },
   });
   return { appointment: getRecord(db, id), created: true };
 }
@@ -416,7 +589,14 @@ export function updateAppointment(
   db: Database.Database,
   audit: AuditService,
   id: number,
-  changes: { status?: AppointmentStatus; scheduledAt?: string; notes?: string | null; expectedScheduledAt?: string },
+  changes: {
+    status?: AppointmentStatus;
+    scheduledAt?: string;
+    notes?: string | null;
+    expectedScheduledAt?: string;
+    /** No-Show only: why, kept in the audit entry (never sent to the patient). */
+    reason?: string;
+  },
   actorId: number,
   tz: string,
 ): { appointment: AppointmentRecord; changed: boolean; rescheduled: boolean } {
@@ -429,6 +609,9 @@ export function updateAppointment(
       if (!TRANSITIONS[appt.status].includes(changes.status)) {
         throw Errors.conflict(`A ${appt.status} appointment cannot be marked ${changes.status}.`);
       }
+      if (changes.status === 'confirmed') assertConfirmable(db, appt);
+      if (changes.status === 'completed') assertCompletable(db, appt);
+      if (changes.status === 'no_show') assertNoShowable(db, appt);
       sets.push('status = ?', 'handled_by = ?');
       params.push(changes.status, actorId);
     }
@@ -487,6 +670,9 @@ export function updateAppointment(
         ...(updated.status !== appt.status ? { from: appt.status, to: updated.status } : {}),
         ...(rescheduled ? { previousScheduledAt: appt.scheduled_at, scheduledAt: updated.scheduled_at } : {}),
         ...(changes.notes !== undefined ? { notesChanged: true } : {}),
+        ...(updated.status === 'no_show' && appt.status !== 'no_show' && changes.reason?.trim()
+          ? { reason: changes.reason.trim() }
+          : {}),
       },
     });
     return { appointment: updated, changed: true, rescheduled };

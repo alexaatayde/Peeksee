@@ -8,7 +8,18 @@ import { createAuthMiddleware } from '../middleware/auth.js';
 import { asyncHandler } from '../middleware/error.js';
 import { validate } from '../middleware/validate.js';
 import type { AuditService } from '../services/auditService.js';
-import { EXPIRED_ERROR, OFFLINE_PREFIX, SUPERSEDED_ERROR, resolveSmtpSettings, type EmailService } from '../services/emailService.js';
+import {
+  ALREADY_VERIFIED_ERROR,
+  CHANGE_GONE_ERROR,
+  EXPIRED_ERROR,
+  OFFLINE_PREFIX,
+  PERMANENT_PREFIX,
+  REVOKED_ERROR,
+  outboxBlocker,
+  resolveSmtpSettings,
+  type EmailService,
+  type OutboxRow,
+} from '../services/emailService.js';
 import { maskEmail, saveSmtpSettings, storedSmtp } from '../services/smtpSettings.js';
 import { getJsonSetting, setJsonSetting } from '../services/systemSettings.js';
 
@@ -55,34 +66,34 @@ interface LastCheck {
   hint: string | null;
 }
 
-const VERIFY_SUBJECT = 'Verify your PeekSee account';
 const TEST_SUBJECT = 'PeekSee test email';
 
-function emailType(subject: string): string {
-  if (subject === VERIFY_SUBJECT) return 'Email verification';
-  if (subject === TEST_SUBJECT) return 'Test email';
-  return subject.slice(0, 60);
-}
+/** Outbox list label per purpose (migration 027), never the subject or body. */
+const PURPOSE_LABEL: Record<string, string> = {
+  email_verification: 'Email verification',
+  email_change: 'Email change confirmation',
+  email_change_notice: 'Email change notice',
+  password_reset: 'Password reset',
+  patient_invitation: 'Patient invitation',
+  smtp_test: 'Test email',
+  unclassified: 'Unclassified (pre-upgrade)',
+};
 
-interface OutboxDbRow {
-  id: number;
-  user_id: number | null;
-  to: string;
-  subject: string;
-  status: 'pending' | 'sent' | 'failed';
-  attempts: number;
-  last_error: string | null;
-  sent_at: string | null;
-  created_at: string;
-  email_verified: number | null;
-}
+type OutboxDbRow = OutboxRow & { sent_at: string | null };
 
 /** Plain reason for a row that hasn't gone out (no raw server replies). */
 function reasonFor(row: OutboxDbRow): string | null {
   const err = row.last_error ?? '';
   if (row.status === 'sent') return null;
-  if (err === SUPERSEDED_ERROR) return 'Replaced by a newer verification email';
-  if (err === EXPIRED_ERROR) return 'Link expired before it could be sent';
+  if (err.startsWith('superseded:')) return 'Replaced by a newer email of the same kind';
+  if (err === EXPIRED_ERROR || row.status === 'expired') return 'Link expired before it could be sent';
+  if (err === REVOKED_ERROR) return 'Its link is no longer valid';
+  if (err === ALREADY_VERIFIED_ERROR) return 'The account is already verified';
+  if (err === CHANGE_GONE_ERROR) return 'The email change was confirmed, cancelled or replaced';
+  if (err.startsWith('unclassified:')) return 'Not sent: unknown purpose';
+  // Other cancellations (patient invitations, P6) carry their own reason.
+  if (row.status === 'cancelled' && err.startsWith('cancelled: ')) return `Not sent: ${err.slice('cancelled: '.length)}`;
+  if (err.startsWith(PERMANENT_PREFIX)) return 'Refused by the mail server';
   if (err.startsWith(OFFLINE_PREFIX)) return 'Waiting for the network';
   if (err.startsWith('SMTP not configured')) return 'SMTP not configured';
   const stage = /stage=(\w+)/.exec(err)?.[1];
@@ -186,6 +197,7 @@ export function createSystemSmtpRouter(db: Database.Database, config: AppConfig,
       to,
       subject: TEST_SUBJECT,
       text: `This is a test email from PeekSee, sent by ${req.user!.full_name} from the SuperAdmin Email screen.\n\nIf it reached you, the mail server accepts PeekSee's messages.`,
+      purpose: 'smtp_test',
     });
     audit.log({
       actorId: req.user!.id,
@@ -201,24 +213,19 @@ export function createSystemSmtpRouter(db: Database.Database, config: AppConfig,
   const outboxRows = () =>
     db
       .prepare(
-        `SELECT o.id, o.user_id, o."to", o.subject, o.status, o.attempts, o.last_error, o.sent_at, o.created_at, u.email_verified
-         FROM email_outbox o LEFT JOIN users u ON u.id = o.user_id
-         ORDER BY o.id DESC LIMIT 100`,
+        `SELECT * FROM email_outbox ORDER BY id DESC LIMIT 100`,
       )
       .all() as OutboxDbRow[];
 
-  /** A failed email is worth retrying only while its link (if any) still works. */
+  /** A failed email is worth retrying only while its link (if any) still
+   *  works: the same per-purpose check the worker makes before every send. */
   function retryBlocker(row: OutboxDbRow): string | null {
     if (row.status !== 'failed') return 'Only failed emails can be retried';
-    if (row.last_error === SUPERSEDED_ERROR) return 'A newer verification email replaced this one';
-    if (row.user_id !== null) {
-      if (row.email_verified === 1) return 'This account is already verified';
-      const ageMs = Date.now() - new Date(`${row.created_at.replace(' ', 'T')}Z`).getTime();
-      if (row.last_error === EXPIRED_ERROR || ageMs > config.EMAIL_VERIFICATION_TTL_MINUTES * 60_000) {
-        return 'The verification link has expired — the patient must request a new email';
-      }
-    }
-    return null;
+    const blocked = outboxBlocker(db, row);
+    if (!blocked) return null;
+    if (blocked.status === 'expired') return 'The link has expired — the patient must request a new email';
+    if (blocked.reason === ALREADY_VERIFIED_ERROR) return 'This account is already verified';
+    return 'The link in this email is no longer valid — a new email must be requested';
   }
 
   router.get('/email-outbox', ...superadminOnly, (_req, res) => {
@@ -227,9 +234,9 @@ export function createSystemSmtpRouter(db: Database.Database, config: AppConfig,
       emails: rows.map((row) => ({
         id: row.id,
         to: maskEmail(row.to),
-        type: emailType(row.subject),
+        type: PURPOSE_LABEL[row.purpose] ?? 'Email',
         // 'queued' covers pending rows: nothing is called sent until the server accepted it.
-        status: row.status === 'sent' ? 'sent' : row.status === 'failed' ? 'failed' : 'queued',
+        status: row.status === 'pending' ? 'queued' : row.status,
         tries: row.attempts,
         queuedAt: row.created_at,
         sentAt: row.sent_at,

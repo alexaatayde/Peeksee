@@ -13,7 +13,7 @@ function fetchSequence(meStatus: number) {
         return Promise.resolve(
           new Response(
             meStatus === 200
-              ? JSON.stringify({ user: { id: 1, email: 'a@b.c', fullName: 'A User', role: 'healthworker', status: 'active' } })
+              ? JSON.stringify({ user: { id: 1, email: 'a@b.c', fullName: 'A User', role: 'healthworker', status: 'active', subrole: 'doctor' } })
               : JSON.stringify({ error: { code: 'UNAUTHORIZED' } }),
             { status: meStatus, headers: { 'Content-Type': 'application/json' } },
           ),
@@ -53,7 +53,8 @@ describe('route guards', () => {
         <App />
       </MemoryRouter>,
     );
-    expect(await screen.findByRole('heading', { name: 'Recent screenings' })).toBeInTheDocument();
+    // A Doctor / Specialist lands on their portal dashboard (P4).
+    expect(await screen.findByRole('heading', { name: "Today's Confirmed Patients" })).toBeInTheDocument();
     // The camera preview lives only in the Screening Session.
     expect(screen.queryByText('Camera Preview')).toBeNull();
     expect(screen.getByText('Patient Reports')).toBeInTheDocument();

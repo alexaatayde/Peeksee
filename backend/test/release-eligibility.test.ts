@@ -2,7 +2,7 @@ import { io as ioc, type Socket } from 'socket.io-client';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import { attachSocket } from '../src/socket.js';
-import { createTestContext, insertActiveUser, loginCookie, type TestContext, loginPath } from './helpers.js';
+import { createTestContext, insertActiveUser, loginCookie, type TestContext, loginPath, deskAgent } from './helpers.js';
 import { setJsonSetting } from '../src/services/systemSettings.js';
 import type { Classification } from '../src/services/inferenceService.js';
 
@@ -39,7 +39,7 @@ describe('release eligibility', () => {
     ctx.db.prepare(`UPDATE users SET email_verified = 1 WHERE id = ?`).run(ptUserId);
     hw = request.agent(ctx.app);
     await hw.post(loginPath('hw@test.local')).send({ email: 'hw@test.local', password: 'password-123' });
-    patientId = (await hw.post('/api/patients').send({ fullName: 'Release Gate', dob: '1955-06-07', gender: 'female' })).body.patient.id;
+    patientId = (await (await deskAgent(ctx)).post('/api/patients').send({ fullName: 'Release Gate', dob: '1955-06-07', gender: 'female' })).body.patient.id;
     ctx.db.prepare(`UPDATE patients SET user_id = ?, verified_at = datetime('now') WHERE uuid = ?`).run(ptUserId, patientId);
     patient = request.agent(ctx.app);
     await patient.post('/api/auth/patient/login').send({ email: 'pt@test.local', password: 'password-123' });

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { createTransport, type Transporter } from 'nodemailer';
 import type { SMTPTransportOptions } from 'nodemailer';
 import type Database from 'better-sqlite3-multiple-ciphers';
@@ -14,18 +15,65 @@ import type { AuditService } from './auditService.js';
  *    rows stay pending without using up attempts and are retried every
  *    OFFLINE_RETRY_MS, so an offline Pi sends everything once it is online;
  *  - SMTP may be unconfigured: rows wait until a relay is configured;
- *  - a verification email whose link expired while queued is dropped
- *    (marked failed), never sent dead — the user can ask for a new one;
- *  - no verification link is ever console-logged or exposed through an
+ *  - every row says what it is for (purpose, migration 027). An email whose
+ *    link carries a one-time token records that token's hash and expiry, and
+ *    is sent only while the token is still live (present, unused,
+ *    unexpired): a used, replaced or cancelled token makes it 'cancelled',
+ *    an expired one 'expired' — checked again immediately before each send;
+ *  - no link or token is ever console-logged or exposed through an
  *    endpoint — it only exists inside the outbox row and the email itself.
  *
  * The UI must never claim "email sent" unless delivery === 'sent'.
  */
 
+/** What an outbox email is for (migration 027 CHECKs the same list). */
+export const EMAIL_PURPOSES = [
+  'email_verification',
+  'email_change',
+  'email_change_notice',
+  'password_reset',
+  'patient_invitation',
+  'smtp_test',
+] as const;
+export type EmailPurpose = (typeof EMAIL_PURPOSES)[number];
+/** Stored on rows whose purpose could not be recognised (027 upgrade): never sent. */
+export const UNCLASSIFIED = 'unclassified';
+
+/** Purposes whose email carries a one-time link token (email_tokens.purpose
+ *  of the same name). They are sent only while that token is live. */
+export const LINK_PURPOSES: readonly EmailPurpose[] = ['email_verification', 'email_change', 'password_reset', 'patient_invitation'];
+
+/** A message with no link and no expiry of its own (notices, test mail) is
+ *  still not worth sending once it is this old: it would arrive out of
+ *  context. It becomes 'expired' instead. */
+export const UNTIMED_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
+
 export interface OutgoingEmail {
   to: string;
   subject: string;
   text: string;
+  purpose: EmailPurpose;
+  /** Link purposes: the one-time token the link carries (its SHA-256 hash, as
+   *  stored in email_tokens, and its expiry). Required for them, refused for others. */
+  token?: { hash: string; expiresAt: string };
+}
+
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+
+/** Server-side check of an email's purpose metadata before anything is queued.
+ *  A mistake here is a programming error, so it throws (nothing is stored). */
+export function validateOutgoing(email: OutgoingEmail): void {
+  if (!(EMAIL_PURPOSES as readonly string[]).includes(email.purpose)) {
+    throw new Error(`Unknown email purpose: ${String(email.purpose)}`);
+  }
+  const needsToken = LINK_PURPOSES.includes(email.purpose);
+  if (needsToken) {
+    if (!email.token || !SHA256_HEX.test(email.token.hash) || Number.isNaN(Date.parse(email.token.expiresAt))) {
+      throw new Error(`A ${email.purpose} email must record its link token (hash and expiry)`);
+    }
+  } else if (email.token) {
+    throw new Error(`A ${email.purpose} email carries no link token`);
+  }
 }
 
 /** Honest per-request delivery status (sent = SMTP accepted it). */
@@ -54,7 +102,10 @@ export interface OutboxRow {
   to: string;
   subject: string;
   body: string;
-  status: 'pending' | 'sent' | 'failed';
+  purpose: EmailPurpose | typeof UNCLASSIFIED;
+  token_hash: string | null;
+  expires_at: string | null;
+  status: 'pending' | 'sent' | 'failed' | 'expired' | 'cancelled';
   attempts: number;
   last_error: string | null;
   created_at: string;
@@ -94,8 +145,110 @@ const MAX_ERROR_LEN = 500;
 export const OFFLINE_RETRY_MS = 2 * 60_000;
 /** last_error prefix for rows waiting on the network. */
 export const OFFLINE_PREFIX = 'offline: ';
-/** last_error for rows dropped because their link expired while queued. */
-export const EXPIRED_ERROR = 'expired: the verification link expired before the email could be sent';
+/** last_error for rows dropped because their link (or time) ran out while queued. */
+export const EXPIRED_ERROR = 'expired: the link expired before the email could be sent';
+/** last_error for link emails whose token was used, replaced or cancelled. */
+export const REVOKED_ERROR = 'revoked: the link in this email is no longer valid';
+/** last_error for verification emails to an account that is already verified. */
+export const ALREADY_VERIFIED_ERROR = 'cancelled: the account is already verified';
+/** last_error for email-change links whose change was confirmed, cancelled or replaced. */
+export const INVITATION_GONE_ERROR = 'cancelled: the account was activated, deactivated or re-addressed, so the invitation no longer applies';
+/** Mirrors patientInvitations.INVITED_PASSWORD_HASH (kept here to avoid an import cycle). */
+const INVITED_PASSWORD_HASH = '!invited';
+export const CHANGE_GONE_ERROR = 'cancelled: the email change was confirmed, cancelled or replaced';
+/** last_error for rows whose purpose is unknown: never sent on a guessed workflow. */
+export const UNCLASSIFIED_ERROR = 'unclassified: purpose unknown; not sent';
+/** last_error prefix for SMTP refusals that retrying cannot fix (5xx on the recipient or message). */
+export const PERMANENT_PREFIX = 'permanent: ';
+
+const sha256 = (raw: string) => createHash('sha256').update(raw).digest('hex');
+/** The token in a pre-027 email's link (verify-email?token=…, #token=…). */
+const LINK_TOKEN = /[?#&]token=([A-Za-z0-9_-]{20,})/;
+
+export interface OutboxBlock {
+  status: 'expired' | 'cancelled';
+  reason: string;
+}
+
+/**
+ * Why a queued or failed row must not be sent (null = it may be sent now).
+ * Pure apart from recording a pre-027 row's token hash and expiry once they
+ * are found from its link. Called before every attempt, retry and re-queue.
+ */
+export function outboxBlocker(db: Database.Database, row: OutboxRow, now = Date.now()): OutboxBlock | null {
+  if (row.purpose === UNCLASSIFIED) return { status: 'cancelled', reason: UNCLASSIFIED_ERROR };
+  if (row.expires_at && Date.parse(row.expires_at) <= now) return { status: 'expired', reason: EXPIRED_ERROR };
+  if (!LINK_PURPOSES.includes(row.purpose)) {
+    if (!row.expires_at && now - parseStored(row.created_at) > UNTIMED_MAX_AGE_MS) return { status: 'expired', reason: EXPIRED_ERROR };
+    return null;
+  }
+  let tokenHash = row.token_hash;
+  if (!tokenHash) {
+    // Pre-027 row: find the token from its own link; no token, no send.
+    const raw = LINK_TOKEN.exec(row.body)?.[1];
+    if (!raw) return { status: 'cancelled', reason: REVOKED_ERROR };
+    tokenHash = sha256(raw);
+  }
+  const token = db
+    .prepare(`SELECT user_id, expires_at, used_at, revoked_at FROM email_tokens WHERE token_hash = ? AND purpose = ?`)
+    .get(tokenHash, row.purpose) as
+    | { user_id: number; expires_at: string; used_at: string | null; revoked_at: string | null }
+    | undefined;
+  if (!token || token.used_at || token.revoked_at || token.user_id !== row.user_id) {
+    return { status: 'cancelled', reason: REVOKED_ERROR };
+  }
+  if (!row.token_hash) {
+    db.prepare(`UPDATE email_outbox SET token_hash = ?, expires_at = ? WHERE id = ?`).run(tokenHash, token.expires_at, row.id);
+  }
+  if (Date.parse(token.expires_at) <= now) return { status: 'expired', reason: EXPIRED_ERROR };
+  if (row.purpose === 'email_verification') {
+    const user = db.prepare(`SELECT email_verified FROM users WHERE id = ?`).get(row.user_id) as { email_verified: number } | undefined;
+    if (!user) return { status: 'cancelled', reason: REVOKED_ERROR };
+    if (user.email_verified === 1) return { status: 'cancelled', reason: ALREADY_VERIFIED_ERROR };
+  }
+  if (row.purpose === 'patient_invitation') {
+    // Only for an account still waiting for its password, at the address the
+    // invitation was made for, with a live patient record (P6).
+    const user = db.prepare(`SELECT email, role, status, password_hash FROM users WHERE id = ?`).get(row.user_id) as
+      | { email: string; role: string; status: string; password_hash: string }
+      | undefined;
+    const record = db.prepare(`SELECT 1 FROM patients WHERE user_id = ? AND deleted_at IS NULL`).get(row.user_id);
+    if (
+      !user ||
+      user.role !== 'patient' ||
+      user.password_hash !== INVITED_PASSWORD_HASH ||
+      user.status === 'disabled' ||
+      user.email.toLowerCase() !== row.to.toLowerCase() ||
+      !record
+    ) {
+      return { status: 'cancelled', reason: INVITATION_GONE_ERROR };
+    }
+  }
+  if (row.purpose === 'email_change') {
+    const user = db.prepare(`SELECT pending_email FROM users WHERE id = ?`).get(row.user_id) as { pending_email: string | null } | undefined;
+    if (!user?.pending_email || user.pending_email.toLowerCase() !== row.to.toLowerCase()) {
+      return { status: 'cancelled', reason: CHANGE_GONE_ERROR };
+    }
+  }
+  return null;
+}
+
+/** SQLite datetime('now') is 'YYYY-MM-DD HH:MM:SS' UTC; ISO strings parse as they are. */
+function parseStored(value: string): number {
+  return Date.parse(value.includes('T') ? value : `${value.replace(' ', 'T')}Z`);
+}
+
+/** Records why a row will never be sent (only rows not already sent). */
+function markBlocked(db: Database.Database, id: number, block: OutboxBlock): void {
+  db.prepare(
+    `UPDATE email_outbox SET status = ?, last_error = ?, updated_at = datetime('now') WHERE id = ? AND status IN ('pending', 'failed')`,
+  ).run(block.status, block.reason, id);
+}
+
+/** SMTP refusals a retry cannot fix: a 5xx reply to the recipient or the message. */
+function isPermanent(failure: SmtpFailureSummary): boolean {
+  return (failure.stage === 'envelope' || failure.stage === 'message') && (failure.responseCode ?? 0) >= 500;
+}
 
 /** DNS or TCP connect failures mean "no network", not "bad message/config". */
 function isOfflineStage(stage: SmtpStage): boolean {
@@ -275,13 +428,30 @@ export function createEmailService(
    *  row holds only to/subject/body — never credentials — so every retry
    *  uses this process's transporter, built from the current .env. */
   async function deliverRow(
-    row: OutboxRow,
+    snapshot: OutboxRow,
     source: 'send' | 'retry',
-  ): Promise<{ ok: boolean; offline?: boolean; failure?: SmtpFailureSummary }> {
+  ): Promise<{ ok: boolean; offline?: boolean; blocked?: OutboxBlock; failure?: SmtpFailureSummary }> {
     if (!transporter || !mailFrom) return { ok: false };
     // A row is never sent twice at the same time (overlapping worker ticks,
     // or a tick racing the immediate send) — that would duplicate the email.
-    if (inFlight.has(row.id)) return { ok: false };
+    if (inFlight.has(snapshot.id)) return { ok: false };
+    // Re-read and re-check right before the send, with no await in between:
+    // a row sent, cancelled or superseded since it was selected, or whose
+    // token was used or revoked meanwhile, is not sent.
+    const row = db.prepare(`SELECT * FROM email_outbox WHERE id = ?`).get(snapshot.id) as OutboxRow | undefined;
+    if (!row || row.status !== 'pending') return { ok: false };
+    const blocked = outboxBlocker(db, row);
+    if (blocked) {
+      markBlocked(db, row.id, blocked);
+      audit.log({
+        actorId: row.user_id,
+        action: 'email.not_sent',
+        entityType: 'user',
+        entityId: row.user_id ?? undefined,
+        details: { outboxId: row.id, purpose: row.purpose, status: blocked.status, reason: blocked.reason },
+      });
+      return { ok: false, blocked };
+    }
     inFlight.add(row.id);
     try {
       const info = await transporter.sendMail({
@@ -307,9 +477,9 @@ export function createEmailService(
         action: 'email.sent',
         entityType: 'user',
         entityId: row.user_id ?? undefined,
-        details: { outboxId: row.id, to: row.to, response: info.response },
+        details: { outboxId: row.id, purpose: row.purpose, to: row.to, response: info.response },
       });
-      log('info', 'SMTP send OK — accepted by server', { outboxId: row.id, source, response: info.response });
+      log('info', 'SMTP send OK — accepted by server', { outboxId: row.id, purpose: row.purpose, source, response: info.response });
       return { ok: true };
     } catch (err) {
       lastAttemptOk = false;
@@ -339,12 +509,16 @@ export function createEmailService(
         return { ok: false, offline: true, failure };
       }
       const attempts = row.attempts + 1;
-      const failed = attempts >= MAX_ATTEMPTS;
+      // Bounded retries with backoff; a refusal no retry can fix fails at once.
+      const permanent = isPermanent(failure);
+      const failed = permanent || attempts >= MAX_ATTEMPTS;
       // This catch is what makes signup show "We couldn't reach the email
       // server" (delivery = 'queued'). Log the real SMTP error and stage.
       log('error', source === 'send' ? 'SMTP send FAILED — email queued for retry' : 'SMTP retry FAILED', {
         outboxId: row.id,
+        purpose: row.purpose,
         attempts,
+        permanent,
         gaveUp: failed,
         host: smtp?.host,
         port: smtp?.port,
@@ -353,13 +527,13 @@ export function createEmailService(
         hint: failure.hint,
         ...details,
       });
-      updateFailed.run(failed ? 'failed' : 'pending', attempts, message, row.id);
+      updateFailed.run(failed ? 'failed' : 'pending', attempts, permanent ? `${PERMANENT_PREFIX}${message}`.slice(0, MAX_ERROR_LEN) : message, row.id);
       audit.log({
         actorId: row.user_id,
         action: 'email.send_failed',
         entityType: 'user',
         entityId: row.user_id ?? undefined,
-        details: { outboxId: row.id, to: row.to, attempts, gaveUp: failed, error: message },
+        details: { outboxId: row.id, purpose: row.purpose, to: row.to, attempts, gaveUp: failed, permanent, error: message },
       });
       return { ok: false, failure };
     } finally {
@@ -397,6 +571,14 @@ export function createEmailService(
     },
 
     async retry(outboxId) {
+      // Never revive an email whose link no longer works (or that is not 'failed').
+      const current = db.prepare(`SELECT * FROM email_outbox WHERE id = ?`).get(outboxId) as OutboxRow | undefined;
+      if (!current || current.status !== 'failed') return { delivery: 'queued' };
+      const blocked = outboxBlocker(db, current);
+      if (blocked) {
+        markBlocked(db, outboxId, blocked);
+        return { delivery: 'queued' };
+      }
       db.prepare(
         `UPDATE email_outbox SET status = 'pending', attempts = 0, last_error = NULL, updated_at = datetime('now') WHERE id = ? AND status = 'failed'`,
       ).run(outboxId);
@@ -415,10 +597,14 @@ export function createEmailService(
     },
 
     async send(email, userId) {
+      validateOutgoing(email);
       const insert = db.prepare(
-        `INSERT INTO email_outbox (user_id, "to", subject, body) VALUES (?, ?, ?, ?)`,
+        `INSERT INTO email_outbox (user_id, "to", subject, body, purpose, token_hash, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
       );
-      const outboxId = Number(insert.run(userId ?? null, email.to, email.subject, email.text).lastInsertRowid);
+      const outboxId = Number(
+        insert.run(userId ?? null, email.to, email.subject, email.text, email.purpose, email.token?.hash ?? null, email.token?.expiresAt ?? null)
+          .lastInsertRowid,
+      );
 
       if (!isConfigured()) {
         // Honest unavailable: nothing was attempted; the row stays pending
@@ -431,7 +617,7 @@ export function createEmailService(
           action: 'email.send_unavailable',
           entityType: 'user',
           entityId: userId ?? undefined,
-          details: { outboxId, to: email.to, reason },
+          details: { outboxId, purpose: email.purpose, to: email.to, reason },
         });
         return { delivery: 'unavailable', outboxId };
       }
@@ -460,7 +646,6 @@ export function createEmailService(
     },
 
     async flushDue() {
-      if (!isConfigured()) return 0;
       // Ticks run every 30s but a slow SMTP failure can take longer; never
       // run two flushes at once (that would send the same row twice).
       if (flushing) return 0;
@@ -469,17 +654,16 @@ export function createEmailService(
         const rows = db
           .prepare(`SELECT * FROM email_outbox WHERE status = 'pending' ORDER BY id`)
           .all() as OutboxRow[];
+        // Each row by its own purpose and token: an expired or revoked link is
+        // retired now (even with SMTP down), never sent later.
+        const live = rows.filter((row) => {
+          const blocked = outboxBlocker(db, row);
+          if (blocked) markBlocked(db, row.id, blocked);
+          return !blocked;
+        });
+        if (!isConfigured()) return 0;
         let sent = 0;
-        for (const row of rows) {
-          // SQLite datetime('now') is 'YYYY-MM-DD HH:MM:SS' UTC — normalize to
-          // an ISO string before parsing.
-          // Every outbox email today is a verification email: once its link has
-          // expired, sending it would only deliver a dead link.
-          const createdMs = new Date(`${row.created_at.replace(' ', 'T')}Z`).getTime();
-          if (row.user_id != null && Date.now() - createdMs > config.EMAIL_VERIFICATION_TTL_MINUTES * 60_000) {
-            updateFailed.run('failed', row.attempts, EXPIRED_ERROR, row.id);
-            continue;
-          }
+        for (const row of live) {
           const ageMs = Date.now() - new Date(`${row.updated_at.replace(' ', 'T')}Z`).getTime();
           const waitMs = row.last_error?.startsWith(OFFLINE_PREFIX) ? OFFLINE_RETRY_MS : backoffMs(row.attempts);
           if (ageMs < waitMs) continue;
@@ -496,39 +680,53 @@ export function createEmailService(
   };
 }
 
-/** last_error marker for rows whose link was replaced by a newer email. */
-export const SUPERSEDED_ERROR = 'superseded: a newer verification email replaced this one';
+/** last_error marker for rows whose link was replaced by a newer email of the same kind. */
+export const SUPERSEDED_ERROR = 'superseded: a newer email of the same kind replaced this one';
 
-/** A new verification token makes every earlier link for the user dead.
- *  Stop retrying their older unsent rows so the user never receives
- *  duplicate emails with links that no longer work. */
-export function supersedePendingEmails(db: Database.Database, userId: number): number {
+/** A new token for one purpose kills that purpose's earlier links for the
+ *  user (and only those): stop their older unsent emails so the user never
+ *  receives duplicates with links that no longer work. Other purposes'
+ *  mail (a password reset while a verification is queued) is untouched. */
+export function supersedePendingEmails(db: Database.Database, userId: number, purpose: EmailPurpose): number {
+  return cancelPendingEmails(db, userId, purpose, SUPERSEDED_ERROR);
+}
+
+/** Cancels every unsent email of one purpose for one account, with the given reason. */
+export function cancelPendingEmails(
+  db: Database.Database,
+  userId: number,
+  purpose: EmailPurpose,
+  reason: string = SUPERSEDED_ERROR,
+): number {
   return db
     .prepare(
-      `UPDATE email_outbox SET status = 'failed', last_error = ?, updated_at = datetime('now')
-        WHERE user_id = ? AND status = 'pending'`,
+      `UPDATE email_outbox SET status = 'cancelled', last_error = ?, updated_at = datetime('now')
+        WHERE user_id = ? AND purpose = ? AND status IN ('pending', 'failed')`,
     )
-    .run(SUPERSEDED_ERROR, userId).changes;
+    .run(reason, userId, purpose).changes;
 }
 
 /** Startup: give undelivered emails a fresh start under the current SMTP
- *  config. Re-arms at most ONE row per user — their newest — and only when
- *  that newest row is undelivered, was not superseded, is younger than the
- *  verification-link TTL (no expired link is mailed), and the user is still
- *  unverified. It goes back to 'pending' with attempts reset, due on the
- *  worker's first tick. Returns rows re-armed. */
-export function requeueUndelivered(db: Database.Database, ttlMinutes: number): number {
+ *  config. Re-arms at most ONE row per user and purpose — the newest — when
+ *  it is still pending or failed (not superseded, cancelled, expired or
+ *  permanently refused) and not past its own expiry. It goes back to
+ *  'pending' with attempts reset, due on the worker's first tick, where
+ *  outboxBlocker checks its token again before anything is sent. Test mail
+ *  and unclassified rows are never re-armed. Returns rows re-armed. */
+export function requeueUndelivered(db: Database.Database): number {
   return db
     .prepare(
       `UPDATE email_outbox
           SET status = 'pending', attempts = 0, updated_at = datetime('now', '-2 minutes')
         WHERE status IN ('pending', 'failed')
-          AND (last_error IS NULL OR last_error <> ?)
-          AND created_at > datetime('now', ?)
-          AND id IN (SELECT MAX(id) FROM email_outbox WHERE user_id IS NOT NULL GROUP BY user_id)
-          AND user_id IN (SELECT id FROM users WHERE email_verified = 0)`,
+          AND purpose NOT IN ('smtp_test', 'unclassified')
+          AND (last_error IS NULL OR last_error NOT LIKE ?)
+          AND (expires_at IS NULL OR expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+          AND id IN (SELECT MAX(id) FROM email_outbox
+                      WHERE user_id IS NOT NULL AND status IN ('pending', 'failed')
+                      GROUP BY user_id, purpose)`,
     )
-    .run(SUPERSEDED_ERROR, `-${ttlMinutes} minutes`).changes;
+    .run(`${PERMANENT_PREFIX}%`).changes;
 }
 
 /** Background outbox worker: retries pending rows with backoff until they

@@ -2,7 +2,7 @@ import { io as ioc, type Socket } from 'socket.io-client';
 import { afterEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import { attachSocket } from '../src/socket.js';
-import { createTestContext, insertActiveUser, loginCookie, type TestContext, loginPath } from './helpers.js';
+import { createTestContext, insertActiveUser, loginCookie, type TestContext, loginPath, deskAgent } from './helpers.js';
 
 function connect(port: number, cookie: string): Promise<Socket> {
   return new Promise((resolve, reject) => {
@@ -26,7 +26,7 @@ describe('live screening room: patients only after release', () => {
     ctx.db.prepare(`UPDATE users SET email_verified = 1 WHERE id = ?`).run(ptUser);
     const hw = request.agent(ctx.app);
     await hw.post(loginPath('hw@test.local')).send({ email: 'hw@test.local', password: 'password-123' });
-    const created = await hw.post('/api/patients').send({ fullName: 'Socket Patient', dob: '1960-01-01', gender: 'female' });
+    const created = await (await deskAgent(ctx)).post('/api/patients').send({ fullName: 'Socket Patient', dob: '1960-01-01', gender: 'female' });
     ctx.db.prepare(`UPDATE patients SET user_id = ?, verified_at = datetime('now') WHERE uuid = ?`).run(ptUser, created.body.patient.id);
     const id = (await hw.post('/api/screenings').send({ patientId: created.body.patient.id, laterality: 'od' })).body.screening.id;
 

@@ -40,7 +40,8 @@ function nextEvent<T>(socket: Socket, event: string): Promise<T> {
 }
 
 async function agentFor(ctx: TestContext, role: 'healthworker' | 'admin' | 'patient', email: string) {
-  const userId = await insertActiveUser(ctx.db, role, email);
+  // Front-desk work (P3): a Health Worker here is a Secretary.
+  const userId = await insertActiveUser(ctx.db, role, email, 'password-123', { subrole: 'secretary' });
   const agent = request.agent(ctx.app);
   await agent.post(loginPath(email)).send({ email, password: 'password-123' });
   return { agent, userId };
@@ -86,7 +87,7 @@ describe('staff booking', () => {
       .prepare(`SELECT actor_id, details FROM audit_logs WHERE action = 'appointment.booked' AND entity_id = ?`)
       .get(appt.id) as { actor_id: number; details: string };
     expect(audit.actor_id).toBe(hwId);
-    expect(JSON.parse(audit.details)).toEqual({ scheduledAt: start });
+    expect(JSON.parse(audit.details)).toEqual({ scheduledAt: start, status: 'pending' });
 
     // Live update to staff and to the patient's own room.
     for (const heard of [await staffHeard, await patientHeard]) {

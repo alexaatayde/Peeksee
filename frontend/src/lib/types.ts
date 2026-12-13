@@ -21,6 +21,26 @@ export interface Patient {
 }
 
 /** In-person account link (staff view, GET /api/patients/:id `account`). */
+/** Secretary view of a walk-in's account invitation (P6). Never carries the token. */
+export interface InvitationStatus {
+  account: 'none' | 'awaiting_activation' | 'unverified' | 'active' | 'disabled';
+  email: string | null;
+  invitation: { state: 'none' | 'active' | 'expired' | 'used' | 'revoked'; issuedAt: string | null; expiresAt: string | null; usedAt: string | null };
+  delivery: { status: 'queued' | 'sent' | 'failed' | 'expired' | 'cancelled'; attempts: number; updatedAt: string; message: string } | null;
+  canSend: boolean;
+  canRevoke: boolean;
+}
+
+/** A record that may be the same person as a new registration (P6). */
+export interface DuplicateCandidate {
+  id: string;
+  patient_code: string | null;
+  full_name: string;
+  dob: string;
+  reason: 'name_and_dob' | 'phone_and_dob';
+  account: 'none' | 'linked' | 'not_linked';
+}
+
 export interface PatientAccount {
   /** Staff confirmed the patient's identity and linked the account to this record. */
   linked: boolean;
@@ -231,17 +251,22 @@ export interface GpioStatus {
   details?: string;
 }
 
+/** Screening fields are sent only to accounts with dashboard.clinical
+ *  (`clinical: true`); a Secretary gets the patient numbers only. */
 export interface DashboardStats {
+  clinical?: boolean;
   totalPatients: number;
-  activeSessions: number;
-  screeningsToday: number;
-  completedToday: number;
+  activeSessions?: number;
+  screeningsToday?: number;
+  completedToday?: number;
   ageDistribution: { label: string; male: number; female: number }[];
   monthly: Record<string, { male: number; female: number }>;
-  trends: Record<'patients' | 'sessions' | 'completed', { current: number; previous: number }>;
-  recentScreenings: DashboardScreening[];
+  trends: { patients: { current: number; previous: number } } & Partial<
+    Record<'sessions' | 'completed', { current: number; previous: number }>
+  >;
+  recentScreenings?: DashboardScreening[];
   /** Screening counts keyed by clinic calendar date (YYYY-MM-DD, CLINIC_TIMEZONE). */
-  screeningDays: Record<string, number>;
+  screeningDays?: Record<string, number>;
   /** The clinic's current calendar date (YYYY-MM-DD) and its IANA zone (audit M4). */
   clinicToday?: string;
   timeZone?: string;
@@ -279,6 +304,12 @@ export interface ManagedUser {
   patientCode?: string | null;
   /** Patient accounts only. */
   emailVerified?: boolean;
+  /** Health Worker clinic role; null = not assigned. */
+  subrole?: string | null;
+  /** Display only. */
+  professionalTitle?: string | null;
+  /** Health Worker rows: when the clinic role was last set. */
+  subroleAssignedAt?: string | null;
 }
 
 /** GET /api/users/:id/deletion-check */
@@ -315,10 +346,11 @@ export interface ReportListResponse {
   total: number;
   page: number;
   pageSize: number;
-  counts: { all: number; released: number; pending: number };
+  /** `open` / `review`: Screening Sessions filters (P4). */
+  counts: { all: number; released: number; pending: number; open?: number; review?: number };
 }
 
-export type AppointmentStatus = 'pending' | 'confirmed' | 'completed' | 'declined' | 'cancelled';
+export type AppointmentStatus = 'pending' | 'confirmed' | 'completed' | 'declined' | 'cancelled' | 'no_show';
 
 /** Row of `GET /api/appointments` (docs/architecture.md §4). */
 export interface AppointmentRow {
@@ -575,7 +607,7 @@ export interface OutboxEmail {
   id: number;
   to: string;
   type: string;
-  status: 'sent' | 'queued' | 'failed';
+  status: 'sent' | 'queued' | 'failed' | 'expired' | 'cancelled';
   tries: number;
   queuedAt: string;
   sentAt: string | null;
@@ -639,4 +671,36 @@ export interface SystemSettingsResponse {
     cookieSecure: boolean;
     emailVerificationTtlMinutes: number;
   };
+}
+
+/** `GET /api/dashboard/summary` (P4): one section per dashboard capability.
+ *  A section the caller may not see is absent. Front-desk rows never carry
+ *  a linked screening. */
+export interface FrontDeskSummary {
+  counts: { today: number; pendingRequests: number; confirmedUpcoming: number; registeredThisWeek: number };
+  pendingRequests: AppointmentRow[];
+  today: AppointmentRow[];
+  upcomingConfirmed: AppointmentRow[];
+  recentPatients: { id: PatientUuid; patientCode: string | null; patientName: string; createdAt: string }[];
+}
+
+export interface ClinicalSummary {
+  counts: { todayConfirmed: number; awaitingScreening: number; sessionsOpen: number; awaitingReview: number; finishedToday: number };
+  todayConfirmed: AppointmentRow[];
+  openSessions: {
+    id: number;
+    status: Screening['status'];
+    createdAt: string;
+    startedAt: string | null;
+    patientId: PatientUuid;
+    patientCode: string | null;
+    patientName: string;
+  }[];
+}
+
+export interface DashboardSummary {
+  clinicToday: string;
+  timeZone: string;
+  frontDesk?: FrontDeskSummary;
+  clinical?: ClinicalSummary;
 }

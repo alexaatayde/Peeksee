@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import { createTestContext, insertActiveUser, type TestContext, loginPath } from './helpers.js';
+import { createTestContext, insertActiveUser, type TestContext, loginPath, deskAgent } from './helpers.js';
 import { buildReportContext } from '../src/services/reportService.js';
 import { aggregateResult, type AiResultRecord } from '../src/services/currentResults.js';
 import type { Classification } from '../src/services/inferenceService.js';
@@ -35,7 +35,7 @@ describe('current AI result per eye', () => {
 
     hw = request.agent(ctx.app);
     await hw.post(loginPath('hw@test.local')).send({ email: 'hw@test.local', password: 'password-123' });
-    const created = await hw.post('/api/patients').send({ fullName: 'Current Result', dob: '1951-02-03', gender: 'male' });
+    const created = await (await deskAgent(ctx)).post('/api/patients').send({ fullName: 'Current Result', dob: '1951-02-03', gender: 'male' });
     patientId = created.body.patient.id;
     // Linked in person, so the patient may read released results.
     ctx.db.prepare(`UPDATE patients SET user_id = ?, verified_at = datetime('now') WHERE uuid = ?`).run(ptUserId, patientId);

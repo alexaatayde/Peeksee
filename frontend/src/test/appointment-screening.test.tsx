@@ -75,7 +75,7 @@ function Where({ label }: { label: string }) {
 beforeEach(() => {
   useMeta.setState({ clinicTimeZone: 'Asia/Manila', consentRequired: true });
   useAuth.setState({
-    user: { id: 3, email: 'hw@x.y', fullName: 'HW', role: 'healthworker', status: 'active' } as never,
+    user: { id: 3, email: 'hw@x.y', fullName: 'HW', role: 'healthworker', subrole: 'doctor', status: 'active' } as never,
     status: 'signedIn',
   });
 });
@@ -117,9 +117,10 @@ describe('Appointments → Start Screening', () => {
     const starts = screen.getAllByRole('link', { name: /^Start screening for/ });
     expect(starts).toHaveLength(1);
     expect(starts[0]).toHaveAccessibleName("Start screening for Patient 1's appointment");
-    // Pending keeps its explicit Confirm; no shortcut around it.
+    // Pending keeps its explicit Confirm — the front desk's (P3), so not offered
+    // to this Doctor / Specialist; and no shortcut around it either.
     const pendingRow = within(screen.getByText('Patient 2').closest('tr')!);
-    expect(pendingRow.getByRole('button', { name: /Confirm appointment/ })).toBeInTheDocument();
+    expect(pendingRow.queryByRole('button', { name: /Confirm appointment/ })).not.toBeInTheDocument();
     expect(pendingRow.queryByRole('link', { name: /Start screening/ })).not.toBeInTheDocument();
   });
 
@@ -216,6 +217,9 @@ describe('New Screening from an appointment', () => {
   });
 
   it('Pending: start is blocked until the appointment is explicitly confirmed', async () => {
+    // Confirm + screen on one screen: an Admin (front desk and clinical). A Doctor
+    // never gets a Pending appointment from the server (P3).
+    useAuth.setState({ user: { id: 3, email: 'admin@x.y', fullName: 'Admin', role: 'admin', status: 'active' } as never });
     serve(appt(7, 'pending'));
     renderNew(`?patientId=${PATIENT_ID}&appointmentId=7`);
     expect(await screen.findByText(/still Pending. Confirm it before starting its screening/)).toBeInTheDocument();
