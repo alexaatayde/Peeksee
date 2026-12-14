@@ -64,17 +64,45 @@ const LED_MODES = [
 
 type PreviewLedMode = 'off' | 'ir' | 'white';
 
-function IlluminationBrightnessPreview({ mode }: { mode: PreviewLedMode }) {
+/**
+ * Brightness preview: UI only. Its own mode selector and sliders keep local
+ * state and never call the API, GPIO or Socket.IO. It is kept apart from the
+ * unit's LED controls (rendered elsewhere) so a preview selection can never
+ * read as the real light output.
+ */
+export function IlluminationBrightnessPreview() {
+  const [mode, setMode] = useState<PreviewLedMode>('ir');
   const [irPct, setIrPct] = useState(0);
   const [whitePct, setWhitePct] = useState(0);
 
   return (
-    <div className="stack tight mt-3">
-      <Note tone="blue">
+    <section
+      className="stack tight mt-3"
+      aria-labelledby="st-led-preview"
+      data-testid="illumination-preview"
+      style={{ border: '1px dashed var(--line, #cbd5e1)', borderRadius: 8, padding: 10 }}
+    >
+      <p id="st-led-preview" className="t2" style={{ margin: 0 }}>
         <strong>UI Preview — Hardware integration pending</strong>
-        <br />
-        Preview percentages show slider positions only. Adjusting them has no effect on light output.
-      </Note>
+      </p>
+      <p className="t2" style={{ margin: 0 }}>
+        Not sent to the unit. These controls do not change or show the real light output.
+      </p>
+      <div role="group" aria-label="Preview mode (not sent to the unit)" className="grid grid-cols-3 gap-2">
+        {LED_MODES.map((m) => (
+          <button
+            key={m.key}
+            type="button"
+            aria-label={`Preview: ${m.label}`}
+            aria-pressed={mode === m.key}
+            onClick={() => setMode(m.key)}
+            className={mode === m.key ? 'choice on' : 'choice'}
+            style={{ minHeight: 40, fontSize: 12 }}
+          >
+            {m.label}
+          </button>
+        ))}
+      </div>
       {mode === 'off' ? (
         <p className="t2" style={{ margin: 0 }}>Illumination Off</p>
       ) : mode === 'ir' ? (
@@ -110,8 +138,33 @@ function IlluminationBrightnessPreview({ mode }: { mode: PreviewLedMode }) {
           />
         </div>
       )}
-    </div>
+    </section>
   );
+}
+
+const LED_OUTPUT_LABEL: Record<PreviewLedMode, string> = { off: 'off', ir: 'IR on', white: 'white on' };
+
+/**
+ * What the unit's LEDs are actually doing, from the backend's reported GPIO
+ * status and the fail-safe gate. Never from the preview selection.
+ */
+export function ledOutputState(args: {
+  cameraOnly: boolean;
+  ledsAllowed: boolean;
+  unitDown: boolean;
+  gpio: GpioStatus | null;
+}): string {
+  const { cameraOnly, ledsAllowed, unitDown, gpio } = args;
+  if (cameraOnly) return 'Not used: camera-only unit, no LEDs installed';
+  if (!ledsAllowed) {
+    return unitDown
+      ? 'Unknown: unit disconnected, no LED commands are sent'
+      : 'Unknown: hardware mode not confirmed, no LED commands are sent';
+  }
+  if (gpio?.safety?.locked) return 'Off: physical illumination locked until the hardware is validated';
+  if (!gpio?.available) return 'Unavailable';
+  if (gpio.provider === 'mock') return `Simulated (mock GPIO): ${LED_OUTPUT_LABEL[gpio.mode]} · no physical LEDs`;
+  return `Physical LEDs: ${LED_OUTPUT_LABEL[gpio.mode]}`;
 }
 
 export function fmtMs(ms: number): string {
@@ -229,7 +282,6 @@ export function ScreeningSession() {
   const [elapsed, setElapsed] = useState(0);
   const [gpio, setGpio] = useState<GpioStatus | null>(null);
   const [ending, setEnding] = useState<'finish' | 'cancel' | null>(null);
-  const [previewMode, setPreviewMode] = useState<PreviewLedMode>('ir');
   const stepRef = useRef(step);
   stepRef.current = step;
 
@@ -272,6 +324,8 @@ export function ScreeningSession() {
   });
   const ledsAllowedRef = useRef(ledsAllowed);
   ledsAllowedRef.current = ledsAllowed;
+  /** The unit says physical illumination is locked (not validated): send nothing. */
+  const gpioLockedRef = useRef(false);
   const [cameraRetry, setCameraRetry] = useState(0);
   /* The unit's hardware mode decides every camera/LED label: if it could not be
      read when the app started (unit offline), read it again on open and on
@@ -304,7 +358,8 @@ export function ScreeningSession() {
   useEffect(() => {
     if (!operator) return;
     return () => {
-      if (!ledsAllowedRef.current) return; // camera-only / unknown / disconnected: never a GPIO command
+      // camera-only / unknown / disconnected / locked physical LEDs: never a GPIO command
+      if (!ledsAllowedRef.current || gpioLockedRef.current) return;
       void post('/api/gpio/mode', { mode: 'off' }).catch(() => undefined);
     };
   }, [operator]);
@@ -377,7 +432,9 @@ export function ScreeningSession() {
 
   const refreshGpio = useCallback(async () => {
     try {
-      setGpio(await get<GpioStatus>('/api/gpio/status'));
+      const status = await get<GpioStatus>('/api/gpio/status');
+      gpioLockedRef.current = Boolean(status.safety?.locked);
+      setGpio(status);
     } catch {
       setGpio(null);
     }
@@ -468,7 +525,8 @@ export function ScreeningSession() {
 
   async function setMode(mode: 'off' | 'ir' | 'white') {
     // Camera-only, unknown, stale or disconnected hardware: GPIO/LEDs are never used.
-    if (!ledsAllowedRef.current) return;
+    // A unit that reports physical illumination locked is not asked either.
+    if (!ledsAllowedRef.current || gpioLockedRef.current) return;
     setBusy('gpio');
     setActionError(null);
     try {
@@ -759,7 +817,6 @@ export function ScreeningSession() {
             <button
               type="button"
               onClick={() => {
-                setPreviewMode('ir');
                 void setMode('ir');
                 setStep('alignment');
               }}
@@ -982,50 +1039,63 @@ export function ScreeningSession() {
                       ? 'Not used'
                       : !ledsAllowed
                         ? 'Disabled'
-                        : gpio?.available
-                          ? (gpio.provider === 'mock' ? 'Simulated · mock GPIO' : `Active · ${gpio.provider}`)
-                          : 'Unavailable'}
+                        : gpio?.safety?.locked
+                          ? 'Locked · not validated'
+                          : gpio?.available
+                            ? (gpio.provider === 'mock' ? 'Simulated · mock GPIO' : 'Physical LEDs')
+                            : 'Unavailable'}
                   </span>
                 </PanelHeader>
+                {/* Real output first, from the unit's reported state; the preview below is UI only. */}
+                <p className="t2" style={{ margin: '0 0 8px' }}>
+                  <strong>Unit LED output:</strong>{' '}
+                  <span data-testid="led-output-state">{ledOutputState({ cameraOnly, ledsAllowed, unitDown, gpio })}</span>
+                </p>
                 {cameraOnly ? (
                   <p className="t2" style={{ margin: '0 0 8px' }}>
                     Camera-only development mode: no IR or white LEDs are installed and GPIO is never switched. Images are
-                    captured under room light only. The buttons below select the preview only.
+                    captured under room light only.
                   </p>
                 ) : !ledsAllowed ? (
                   <p className="t2" style={{ margin: '0 0 8px' }} data-testid="illumination-disabled">
                     {unitDown
                       ? 'The unit is disconnected: no LED commands are sent. Illumination stays off until the unit is back and its hardware mode is confirmed.'
                       : 'Waiting to confirm this unit’s hardware mode: no LED commands are sent until it is known to have illumination.'}
-                    {' '}The buttons below select the preview only.
+                  </p>
+                ) : gpio?.safety?.locked ? (
+                  <p className="t2" style={{ margin: '0 0 8px' }} data-testid="illumination-locked">
+                    Physical illumination is locked: the LED hardware and its optical safety have not been validated, so no
+                    LED command is sent and captures that need illumination are refused.
                   </p>
                 ) : gpio?.available && gpio.provider === 'mock' ? (
                   <p className="t2" style={{ margin: '0 0 8px' }}>
                     Simulated illumination: GPIO is in mock mode, so no IR or white LEDs are switched on this unit.
                   </p>
                 ) : null}
-                <div className="grid grid-cols-3 gap-2">
-                  {LED_MODES.map((m) => (
-                    <button
-                      key={m.key}
-                      type="button"
-                      aria-pressed={previewMode === m.key}
-                      disabled={(ledsAllowed && !gpio?.available) || busy !== null}
-                      onClick={() => {
-                        setPreviewMode(m.key);
-                        void setMode(m.key);
-                      }}
-                      className={previewMode === m.key ? 'choice on' : 'choice'}
-                      style={{ minHeight: 76, fontSize: 13 }}
-                    >
-                      <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
-                        {m.icon}
-                      </span>
-                      {m.label}
-                    </button>
-                  ))}
-                </div>
-                <IlluminationBrightnessPreview mode={previewMode} />
+                {/* Unit LED commands: only when the unit is confirmed LED-capable and its GPIO
+                    answers (mock or validated physical). Pressed = the unit's reported mode. */}
+                {ledsAllowed && gpio?.available && !gpio.safety?.locked ? (
+                  <div role="group" aria-label="Unit LED commands" className="grid grid-cols-3 gap-2">
+                    {LED_MODES.map((m) => (
+                      <button
+                        key={m.key}
+                        type="button"
+                        aria-label={`Unit LEDs: ${m.label}`}
+                        aria-pressed={gpio.mode === m.key}
+                        disabled={busy !== null}
+                        onClick={() => void setMode(m.key)}
+                        className={gpio.mode === m.key ? 'choice on' : 'choice'}
+                        style={{ minHeight: 76, fontSize: 13 }}
+                      >
+                        <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
+                          {m.icon}
+                        </span>
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+                <IlluminationBrightnessPreview />
               </Panel>
             )}
 

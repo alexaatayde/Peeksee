@@ -83,6 +83,13 @@ async function main(): Promise<void> {
   const gpio = createGpioService(config);
   // A crash or power loss can leave an LED lit: start with both off.
   await gpio.shutdown?.();
+  const gpioSafety = (await gpio.getStatus()).safety;
+  if (gpioSafety?.locked) {
+    logger.warn(
+      { missing: gpioSafety.missing },
+      'PHYSICAL ILLUMINATION LOCKED — GPIO_MODE=raspberrypi but the LED hardware and its optical safety are not validated (ILLUMINATION_SAFETY_PROFILE). No LED or PWM command will be sent; captures that need illumination are refused. Keep the LEDs physically disconnected until validation is complete.',
+    );
+  }
   const imageProcessing = createImageProcessingService(config);
   const inference = createInferenceService(config);
   const printer = createPrinterService(config);
