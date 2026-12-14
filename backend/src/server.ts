@@ -9,6 +9,7 @@ import { createApp } from './app.js';
 import { findUserByEmail, openDatabase } from './db/index.js';
 import { createFileVault, findPlaintextFiles } from './lib/fileVault.js';
 import { createAuditService } from './services/auditService.js';
+import { backfillPatientSheets } from './services/patientSheetBackfill.js';
 import { createCameraService } from './services/camera/index.js';
 import { createGpioService } from './services/gpio/index.js';
 import { createImageProcessingService } from './services/imageProcessingService.js';
@@ -199,6 +200,16 @@ async function main(): Promise<void> {
       },
       'peeksee backend listening',
     );
+    // Released screenings from before patient sheets were generated at
+    // release get their sheet once, in the background (released only;
+    // services/patientSheetBackfill.ts).
+    void backfillPatientSheets(db, config, audit)
+      .then(({ generated, failed }) => {
+        if (generated > 0 || failed > 0) {
+          logger.info({ generated, failed }, 'patient information sheets generated for earlier released screenings');
+        }
+      })
+      .catch((err: unknown) => logger.warn({ err }, 'patient information sheet backfill failed'));
   });
 
   const shutdown = (signal: string, exitCode = 0) => {

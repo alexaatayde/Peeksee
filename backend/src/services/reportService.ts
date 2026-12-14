@@ -146,6 +146,47 @@ export function referralRecommendation(classification: Classification): string {
   return 'No referral recommended at this time. Routine follow-up per the clinic schedule.';
 }
 
+/* ----------------------------------------------- patient-facing text --- */
+/*
+ * The patient information sheet is the only report a patient can open. It
+ * makes no claim the prototype cannot support: no confidence percentage, no
+ * findings, no "normal" verdict, and a not-clinically-validated notice on
+ * every sheet. A development result (simulated AI, camera-only or other
+ * development capture) shows no result at all.
+ */
+
+/** Printed on every patient information sheet. */
+export const PATIENT_PROTOTYPE_NOTICE =
+  'PeekSee is a research prototype. Its AI screening has not been clinically validated, so this sheet is not a ' +
+  'diagnosis and cannot rule out eye disease. Please follow the advice of your health worker or eye doctor.';
+
+/** Shown in place of the result when the screening used development inputs. */
+export const PATIENT_DEVELOPMENT_RESULT =
+  'Development result: this screening used test equipment or a simulated AI result. It is not a real screening ' +
+  'result and says nothing about the health of your eyes.';
+
+/** Plain-language patient wording for a (real-input) preliminary result. */
+export function patientResultText(classification: Classification): { label: string; text: string } {
+  if (classification === 'referral') {
+    return {
+      label: 'Referral suggested',
+      text: 'This preliminary screening suggests an eye examination by an ophthalmologist. Please arrange one within two weeks.',
+    };
+  }
+  if (classification === 'inconclusive') {
+    return {
+      label: 'Repeat screening',
+      text: 'The photos were not clear enough for a preliminary screening result. A repeat screening is suggested.',
+    };
+  }
+  return {
+    label: 'No referral suggested',
+    text:
+      'This preliminary screening did not suggest a referral. This does not rule out eye disease: see a health ' +
+      'worker if you notice any change in your vision, and keep your routine check-ups.',
+  };
+}
+
 // OD (oculus dexter) = patient's RIGHT eye; OS (oculus sinister) = LEFT eye.
 const EYE_LABEL = { od: 'RIGHT EYE', os: 'LEFT EYE' } as const;
 const EYE_TITLE = { od: 'Right Eye', os: 'Left Eye' } as const;
@@ -587,23 +628,33 @@ export async function renderPatientSheetPdf(ctx: ReportContext, outPath: string)
     );
     y += 18;
 
+    // Not clinically validated: on every patient sheet, above any result.
+    doc.font('Helvetica-Bold').fontSize(8).fill('#92400e');
+    const noticeH = doc.heightOfString(PATIENT_PROTOTYPE_NOTICE, { width: 516 });
+    doc.roundedRect(40, y, 532, noticeH + 12, 4).fill('#fef3c7');
+    doc.fill('#92400e').text(PATIENT_PROTOTYPE_NOTICE, 48, y + 6, { width: 516, lineGap: 1 });
+    y += noticeH + 22;
+
+    // A development result (simulated AI, camera-only or development capture)
+    // shows no result: it carries no information about the patient's eyes.
+    const development = simulationFlags(ctx).length > 0;
+
     // Per-eye summary rows.
     for (const eye of ['od', 'os'] as const) {
       const state = ctx.eyes[eye];
       doc.font('Helvetica-Bold').fontSize(8.5).fill(INK).text(EYE_TITLE[eye], 40, y, { continued: true, width: 60 });
-      if (state.result) {
-        const r = state.result;
-        const style = CLASS_STYLE[r.classification];
-        const badgeW = doc.widthOfString(style.label) + 14;
+      if (state.result && development) {
+        doc.font('Helvetica-Bold').fontSize(8).fill('#92400e').text(PATIENT_DEVELOPMENT_RESULT, 110, y, { width: 462, lineGap: 1 });
+        y += doc.heightOfString(PATIENT_DEVELOPMENT_RESULT, { width: 462 }) + 10;
+      } else if (state.result) {
+        // No confidence percentage and no findings: the model is not clinically validated.
+        const wording = patientResultText(state.result.classification);
+        const style = CLASS_STYLE[state.result.classification];
+        const badgeW = doc.widthOfString(wording.label) + 14;
         doc.roundedRect(110, y - 1, badgeW, 13, 6.5).fill(style.fill);
-        doc.font('Helvetica-Bold').fontSize(7.5).fill(style.text).text(style.label, 117, y + 2);
-        doc.font('Helvetica').fontSize(8).fill(INK).text(
-          `Confidence ${Math.round(r.confidence * 100)}%   ·   ${referralRecommendation(r.classification)}`,
-          40,
-          y + 16,
-          { width: 532, lineGap: 1 },
-        );
-        y += 16 + doc.heightOfString(referralRecommendation(r.classification), { width: 532 }) + 8;
+        doc.font('Helvetica-Bold').fontSize(7.5).fill(style.text).text(wording.label, 117, y + 2);
+        doc.font('Helvetica').fontSize(8).fill(INK).text(wording.text, 40, y + 16, { width: 532, lineGap: 1 });
+        y += 16 + doc.heightOfString(wording.text, { width: 532 }) + 8;
       } else {
         doc.font('Helvetica').fontSize(8).fill(MUTED).text(
           state.captured ? 'No result recorded in this session.' : 'Not screened in this session.',
@@ -625,14 +676,103 @@ export async function renderPatientSheetPdf(ctx: ReportContext, outPath: string)
 
 /* ------------------------------------------------------- persistence --- */
 
-/** Generates (or regenerates) a report: renders the PDF, bumps the version,
- *  upserts the reports row, returns it. Caller audit-logs. */
-export async function generateReport(
+/**
+ * One generation at a time per (screening, report type) in this process:
+ * rendering is async, so two first generations (release + auto-print, a
+ * double click) would otherwise both INSERT and hit
+ * UNIQUE(screening_id, report_type), or two regenerations would write the
+ * same version. Calls for the same report queue behind each other.
+ */
+const generationQueue = new Map<string, Promise<unknown>>();
+
+export function withReportLock<T>(screeningId: number, reportType: ReportType, fn: () => Promise<T>): Promise<T> {
+  const key = `${screeningId}:${reportType}`;
+  const previous = generationQueue.get(key) ?? Promise.resolve();
+  const run = previous.then(fn, fn);
+  const settled = run.catch(() => undefined);
+  generationQueue.set(key, settled);
+  void settled.then(() => {
+    if (generationQueue.get(key) === settled) generationQueue.delete(key);
+  });
+  return run;
+}
+
+/**
+ * The report if its PDF exists, else generated once (idempotent and
+ * serialized: concurrent callers get the same row, never a second insert).
+ * `generated` is false when nothing was rendered. Caller audit-logs.
+ */
+export function ensureReport(
   db: Database.Database,
   config: Pick<AppConfig, 'DATA_DIR' | 'DB_KEY' | 'NODE_ENV'>,
   screeningId: number,
   reportType: ReportType,
-  actorId: number,
+  actorId: number | null,
+): Promise<{ report: ReportRow; generated: boolean }> {
+  return withReportLock(screeningId, reportType, async () => {
+    const existing = getReport(db, screeningId, reportType);
+    if (existing && fs.existsSync(existing.pdf_path)) return { report: existing, generated: false };
+    const { report } = await renderAndStore(db, config, screeningId, reportType, actorId);
+    return { report, generated: true };
+  });
+}
+
+/**
+ * The patient information sheet of a RELEASED screening, generated if it is
+ * missing. Never generates for any other status, so it cannot hand a patient
+ * a result before a clinician released it. Attributed to the clinician who
+ * released the results (screenings.reviewed_by). Returns null when the
+ * screening is not released.
+ */
+export async function ensureReleasedPatientSheet(
+  db: Database.Database,
+  config: Pick<AppConfig, 'DATA_DIR' | 'DB_KEY' | 'NODE_ENV'>,
+  screeningId: number,
+): Promise<{ report: ReportRow; generated: boolean; actorId: number | null } | null> {
+  const row = db.prepare(`SELECT status, reviewed_by FROM screenings WHERE id = ?`).get(screeningId) as
+    | { status: string; reviewed_by: number | null }
+    | undefined;
+  if (!row || row.status !== 'released') return null;
+  const result = await ensureReport(db, config, screeningId, 'patient_sheet', row.reviewed_by);
+  return { ...result, actorId: row.reviewed_by };
+}
+
+/**
+ * Released screenings that have no patient information sheet yet (released
+ * before sheets were generated at release). Read-only.
+ */
+export function releasedWithoutPatientSheet(db: Database.Database): number[] {
+  return (
+    db
+      .prepare(
+        `SELECT s.id FROM screenings s
+         WHERE s.status = 'released'
+           AND NOT EXISTS (SELECT 1 FROM reports r WHERE r.screening_id = s.id AND r.report_type = 'patient_sheet')
+         ORDER BY s.id`,
+      )
+      .all() as { id: number }[]
+  ).map((r) => r.id);
+}
+
+/** Generates (or regenerates) a report: renders the PDF, bumps the version,
+ *  upserts the reports row, returns it. Caller audit-logs. Serialized per
+ *  report (withReportLock). */
+export function generateReport(
+  db: Database.Database,
+  config: Pick<AppConfig, 'DATA_DIR' | 'DB_KEY' | 'NODE_ENV'>,
+  screeningId: number,
+  reportType: ReportType,
+  actorId: number | null,
+): Promise<{ report: ReportRow; regenerated: boolean }> {
+  return withReportLock(screeningId, reportType, () => renderAndStore(db, config, screeningId, reportType, actorId));
+}
+
+async function renderAndStore(
+  db: Database.Database,
+  config: Pick<AppConfig, 'DATA_DIR' | 'DB_KEY' | 'NODE_ENV'>,
+  screeningId: number,
+  reportType: ReportType,
+  actorId: number | null,
 ): Promise<{ report: ReportRow; regenerated: boolean }> {
   const reportsDir = path.join(config.DATA_DIR, 'reports');
   fs.mkdirSync(reportsDir, { recursive: true });

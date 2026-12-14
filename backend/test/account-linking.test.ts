@@ -295,13 +295,18 @@ describe('account linking UI contract (audit H1)', () => {
     const other = (await hw.post('/api/patients').send({ fullName: 'Someone Else', dob: '1970-01-01', gender: 'male' })).body.patient;
     const otherScreening = await releasedScreening(other.id);
 
-    const reportUrl = `/api/screenings/${released}/reports/provider_chart/pdf`;
+    // The patient's report is the patient information sheet (generated at release).
+    const reportUrl = `/api/screenings/${released}/reports/patient_sheet/pdf`;
     expect((await pt.agent.get(reportUrl)).status).toBe(403);
 
     await hw.post(`/api/patients/${pt.recordId}/link-account`).send({ code: await linkCode(pt.agent) });
 
     expect((await pt.agent.get(`/api/screenings/${released}/reports`)).status).toBe(200);
     expect((await pt.agent.get(reportUrl)).status).toBe(200);
+    // The clinician-facing provider chart stays staff-only, even once linked.
+    const chart = await pt.agent.get(`/api/screenings/${released}/reports/provider_chart/pdf`);
+    expect(chart.status).toBe(403);
+    expect(chart.body.error.code).toBe('REPORT_NOT_FOR_PATIENTS');
     const stillPending = await pt.agent.get(`/api/screenings/${pending}`);
     expect(stillPending.status).toBe(403);
     expect(stillPending.body.error.code).toBe('RESULTS_NOT_RELEASED');

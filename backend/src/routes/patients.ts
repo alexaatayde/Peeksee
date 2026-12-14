@@ -18,6 +18,7 @@ import {
   type PatientRow,
 } from '../services/patientService.js';
 import { screeningsForViewer } from '../services/resultRelease.js';
+import { patientScreeningView } from '../services/patientReportAccess.js';
 import { withCurrentResult } from '../services/currentResults.js';
 import { emitPatientUpdated } from '../socket/patientEvents.js';
 import { ApiError, Errors } from '../lib/ApiError.js';
@@ -289,7 +290,9 @@ export function createPatientsRouter(
           ),
       req.user!,
     );
-    res.json({ screenings: (screenings as unknown as { patient_id: number }[]).map((s) => withPatientUuid(db, s)) });
+    const rows = (screenings as unknown as { patient_id: number }[]).map((s) => withPatientUuid(db, s));
+    // Patients get whitelisted fields only (no file paths, findings, operator ids or timings).
+    res.json({ screenings: req.user!.role === 'patient' ? rows.map(patientScreeningView) : rows });
   });
 
   router.post(

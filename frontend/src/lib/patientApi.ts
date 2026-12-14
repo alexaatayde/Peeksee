@@ -14,11 +14,25 @@ import type {
   Session,
   Slot,
 } from './patientTypes';
-import type { AppointmentListResponse, AppointmentRow, Patient as PatientRow, ReportInfo, Screening } from './types';
+import type { AppointmentListResponse, AppointmentRow, Patient as PatientRow, Screening } from './types';
 import type { AuthUser } from '../stores/auth';
 
-/** The only report type the patient portal shows (provider chart). */
-const REPORT_TYPE = 'provider_chart';
+/** The only report type the patient portal shows: the patient information
+ *  sheet. The provider chart is a clinician document; the server refuses it
+ *  to patients. */
+const REPORT_TYPE = 'patient_sheet';
+
+/** A report as the server returns it to a patient (no server paths). */
+interface PatientReportInfo {
+  id: number;
+  report_type: 'patient_sheet';
+  reference: string;
+  version: number;
+  generated_at: string;
+  title: string;
+  /** Download filename (the attachment name the PDF route sends). */
+  fileName: string;
+}
 
 /** Thrown when a screening has no generated report yet. */
 export const REPORT_PENDING = 'REPORT_PENDING';
@@ -66,7 +80,7 @@ export async function getPatient(): Promise<Patient> {
 
 type ScreeningRow = Screening & { remarks?: string | null };
 
-function hasPatientReport(reports: ReportInfo[]): boolean {
+function hasPatientReport(reports: PatientReportInfo[]): boolean {
   return reports.some((r) => r.report_type === REPORT_TYPE);
 }
 
@@ -87,7 +101,7 @@ export async function listReports(patient: Patient): Promise<ReportSummary[]> {
       let ready = false;
       if (s.status === 'released') {
         try {
-          const { reports } = await get<{ reports: ReportInfo[] }>(`/api/screenings/${s.id}/reports`);
+          const { reports } = await get<{ reports: PatientReportInfo[] }>(`/api/screenings/${s.id}/reports`);
           ready = hasPatientReport(reports);
         } catch (err) {
           // Released, but the account is not linked in person yet
@@ -110,7 +124,7 @@ export async function listReports(patient: Patient): Promise<ReportSummary[]> {
 /** One screening result with its report PDF. Throws ApiError(REPORT_PENDING)
  *  when the PDF has not been generated yet. */
 export async function getReport(screeningId: number): Promise<{ report: Report; patient: Patient }> {
-  const res = await get<{ screening: ScreeningRow; reports: ReportInfo[]; patient: PatientRow }>(
+  const res = await get<{ screening: ScreeningRow; reports: PatientReportInfo[]; patient: PatientRow }>(
     `/api/screenings/${screeningId}`,
   );
   const info = res.reports.find((r) => r.report_type === REPORT_TYPE);
@@ -129,7 +143,7 @@ export async function getReport(screeningId: number): Promise<{ report: Report; 
       pdfUrl: base,
       downloadUrl: `${base}?download=1`,
       // The server sends the same name as the attachment filename.
-      fileName: info.pdf_path.split(/[\\/]/).pop() ?? '',
+      fileName: info.fileName,
       // The server sends the current result (superseded runs excluded); no result → null.
       aiResult: patientResultOf(s.classification),
       status: 'completed',

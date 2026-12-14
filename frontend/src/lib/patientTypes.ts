@@ -37,7 +37,7 @@ export interface ReportSummary {
   /** ISO start/end of the screening session; end is null while it runs. */
   start: string;
   end: string | null;
-  /** False until the provider_chart PDF exists ("Pending Results"). */
+  /** False until the patient information sheet exists ("Pending Results"). */
   ready: boolean;
 }
 
@@ -49,7 +49,7 @@ export interface Report {
   /** Inline PDF (preview) and attachment URL (download). */
   pdfUrl: string;
   downloadUrl: string;
-  /** Server filename, e.g. P001_20260802_1030-1130_ScreeningResult_v1.pdf. */
+  /** Server filename, e.g. P001_20260802_1030-1130_PatientInfo_v1.pdf. */
   fileName: string;
   /** null when the screening has no current AI result (nothing to show). */
   aiResult: AiResult | null;

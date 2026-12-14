@@ -18,12 +18,19 @@ import type { ImageProcessingProvider } from '../services/imageProcessingService
 import type { InferenceProvider } from '../services/inferenceService.js';
 import type { PrinterProvider } from '../services/printerService.js';
 import {
+  ensureReleasedPatientSheet,
+  ensureReport,
   generateReport,
   getReport,
   listReports,
   REPORT_TYPE_TITLES,
   type ReportType,
 } from '../services/reportService.js';
+import {
+  assertPatientMayOpenReportType,
+  patientReports,
+  patientScreeningView,
+} from '../services/patientReportAccess.js';
 import {
   assertMayDistributeReport,
   assertPatientMaySeeResults,
@@ -406,6 +413,20 @@ export function createScreeningsRouter(
     const screening = getScreening(db, Number(req.params.id));
     // Patient role: own screening, Patient ID assigned, results released.
     assertPatientMaySeeResults(db, screening, req.user!);
+    if (req.user!.role === 'patient') {
+      // Patients: whitelisted screening fields and the patient information
+      // sheet only. No images, AI runs, file paths, token hashes or provider
+      // chart (services/patientReportAccess.ts).
+      const owner = db.prepare(`SELECT * FROM patients WHERE id = ?`).get(screening.patient_id);
+      res.json({
+        screening: patientScreeningView(publicScreening(screening)),
+        reports: patientReports(listReports(db, screening.id)),
+        patient: owner ? publicPatient(owner as PatientRow) : null,
+        // Empty = real IMX219 captures analyzed by the real model.
+        nonClinical: nonClinicalReasons(db, screening.id),
+      });
+      return;
+    }
     const images = db
       .prepare(`SELECT * FROM screening_images WHERE screening_id = ? ORDER BY captured_at, id`)
       .all(screening.id);
@@ -422,10 +443,9 @@ export function createScreeningsRouter(
       firstCaptureAt: firstCaptureAt(screening.id),
       // Empty = real IMX219 captures analyzed by the real model.
       nonClinical: nonClinicalReasons(db, screening.id),
-      // Staff only: whether Release is available and, if not, why (same check as POST /release).
-      ...(req.user!.role === 'patient'
-        ? {}
-        : { releaseEligibility: releaseCheck(screening.id), appointment: appointmentOf(screening) }),
+      // Staff only (patients returned above): whether Release is available and, if not, why (same check as POST /release).
+      releaseEligibility: releaseCheck(screening.id),
+      appointment: appointmentOf(screening),
     });
   });
 
@@ -791,7 +811,7 @@ export function createScreeningsRouter(
    * regenerate route below, which today re-renders a released report in place
    * (reports.version + 1) without any patient-facing change history.
    */
-  router.post('/:id/release', ...write, (req, res) => {
+  router.post('/:id/release', ...write, asyncHandler(async (req, res) => {
     const id = Number(req.params.id);
     // Every check and the status change run in ONE transaction against the
     // current database state, so a retake or analysis that lands in between
@@ -835,14 +855,48 @@ export function createScreeningsRouter(
     const owner = db.prepare(`SELECT user_id FROM patients WHERE id = ?`).get(screening.patient_id) as
       | { user_id: number | null }
       | undefined;
+    // The patient information sheet is part of the authorized release: it is
+    // generated here, after the release committed, so the patient has a
+    // report to open (the provider chart is staff-only). Idempotent and
+    // serialized with any other generation of the same report. A failure
+    // never undoes the release; it is audited and staff can generate the
+    // sheet from the results page.
+    let patientSheet: 'ready' | 'failed' = 'ready';
+    try {
+      const sheet = await ensureReleasedPatientSheet(db, config, screening.id);
+      if (sheet?.generated) auditPatientSheet(sheet.report, req.user!.id, 'release');
+    } catch {
+      patientSheet = 'failed';
+      audit.log({
+        actorId: req.user!.id,
+        action: 'report.generation_failed',
+        entityType: 'screening',
+        entityId: screening.id,
+        details: { reportType: 'patient_sheet', trigger: 'release' },
+      });
+    }
     if (owner?.user_id) emitUserEvent(owner.user_id, 'screening:released', { screeningId: screening.id });
-    res.json({ screening: publicScreening(released) });
+    res.json({ screening: publicScreening(released), patientSheet });
     // System Settings → "Auto-print after release": after the answer, never blocking or
     // failing the release. Outcomes are real print jobs (printed / failed) in the queue.
     if (getPortalSettings(db).autoPrintAfterRelease) {
       void printReport(screening.id, 'patient_sheet', req.user!.id, 'auto').catch(() => undefined);
     }
-  });
+  }));
+
+  function auditPatientSheet(
+    report: { id: number; screening_id: number; reference: string; version: number },
+    actorId: number | null,
+    trigger: 'release',
+  ) {
+    audit.log({
+      actorId,
+      action: 'report.generated',
+      entityType: 'screening',
+      entityId: report.screening_id,
+      details: { reportId: report.id, reportType: 'patient_sheet', reference: report.reference, version: report.version, trigger },
+    });
+  }
 
   router.get('/:id/timings', requireAuth, (req, res) => {
     const screening = getScreening(db, Number(req.params.id));
@@ -860,6 +914,11 @@ export function createScreeningsRouter(
     const screening = getScreening(db, Number(req.params.id));
     // Patients see reports only once the results are released.
     assertPatientMaySeeResults(db, screening, req.user!);
+    if (req.user!.role === 'patient') {
+      // Patient information sheet only; no paths, hashes or print jobs.
+      res.json({ reports: patientReports(listReports(db, screening.id)) });
+      return;
+    }
     const reports = listReports(db, screening.id).map((r) => {
       const lastJob = db
         .prepare(`SELECT status, job_ref, created_at FROM print_jobs WHERE report_id = ? ORDER BY id DESC LIMIT 1`)
@@ -873,13 +932,13 @@ export function createScreeningsRouter(
     const screening = getScreening(db, Number(req.params.id));
     const type = parseReportType(req.params.type);
     // Idempotent: an existing report is returned unchanged (regenerate is the
-    // explicit re-render path).
-    const existing = getReport(db, screening.id, type);
-    if (existing && fs.existsSync(existing.pdf_path)) {
-      res.status(200).json({ report: existing, regenerated: false });
+    // explicit re-render path). Serialized, so a double click or a release
+    // generating the same report at the same time never inserts twice.
+    const { report, generated } = await ensureReport(db, config, screening.id, type, req.user!.id);
+    if (!generated) {
+      res.status(200).json({ report, regenerated: false });
       return;
     }
-    const { report } = await generateReport(db, config, screening.id, type, req.user!.id);
     audit.log({
       actorId: req.user!.id,
       action: 'report.generated',
@@ -908,9 +967,12 @@ export function createScreeningsRouter(
 
   router.get('/:id/reports/:type/pdf', requireAuth, (req, res) => {
     const screening = getScreening(db, Number(req.params.id));
-    // Patients get PDFs only once the results are released.
+    // Patients get PDFs only once the results are released, and only the
+    // patient information sheet: the provider chart is refused for view and
+    // download alike, whether or not it exists.
     assertPatientMaySeeResults(db, screening, req.user!);
     const type = parseReportType(req.params.type);
+    assertPatientMayOpenReportType(req.user!, type);
     const report = getReport(db, screening.id, type);
     if (!report || !fs.existsSync(report.pdf_path)) throw Errors.notFound('Report');
     const download = req.query.download === '1';
@@ -936,10 +998,9 @@ export function createScreeningsRouter(
    * Shared by the Print button and "Auto-print after release" (System Settings).
    */
   async function printReport(screeningId: number, type: ReportType, actorId: number, trigger: 'manual' | 'auto') {
-    let report = getReport(db, screeningId, type);
-    if (!report) {
-      const generated = await generateReport(db, config, screeningId, type, actorId);
-      report = generated.report;
+    const ensured = await ensureReport(db, config, screeningId, type, actorId);
+    const report = ensured.report;
+    if (ensured.generated) {
       audit.log({
         actorId,
         action: 'report.generated',
