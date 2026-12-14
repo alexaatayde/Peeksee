@@ -101,6 +101,11 @@ const envSchema = z.object({
   GPIO_MODE: z.enum(['mock', 'raspberrypi']).default('mock'),
   PWM_CHIP: z.string().default('pwmchip2'),
   PWM_PERIOD_NS: z.coerce.number().int().positive().default(1_000_000),
+  // Illumination safety profile (JSON) recording the electrical and optical-
+  // safety validation and the validated LED limits. Unset/incomplete =
+  // physical illumination LOCKED (services/gpio/illuminationSafety.ts).
+  // No default exists: there are no validated limits yet.
+  ILLUMINATION_SAFETY_PROFILE: z.string().trim().min(1).optional(),
   REGISTER_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(10),
   REGISTER_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(15 * 60 * 1000),
   // Sign-ins are less abused than registrations; a shared kiosk must never
@@ -207,6 +212,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
  *    configured as pi-camera-only, so its captures are marked non-clinical.
  */
 export function assertHardwareModes(config: Pick<AppConfig, 'HARDWARE_MODE' | 'GPIO_MODE'>): void {
+  // The mock camera never needs real light, and every mock capture runs the
+  // illumination sequence: physical LEDs would flash for simulated images.
+  if (config.HARDWARE_MODE === 'mock' && config.GPIO_MODE !== 'mock') {
+    throw new Error(
+      'HARDWARE_MODE=mock (simulated camera) cannot drive physical LEDs: set GPIO_MODE=mock. Physical illumination is only for HARDWARE_MODE=raspberrypi, and stays locked until the hardware is validated.',
+    );
+  }
   if (config.HARDWARE_MODE === 'pi-camera-only' && config.GPIO_MODE !== 'mock') {
     throw new Error(
       'HARDWARE_MODE=pi-camera-only never uses the LEDs: set GPIO_MODE=mock (or use HARDWARE_MODE=raspberrypi with the illumination hardware installed)',

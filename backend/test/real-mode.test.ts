@@ -20,6 +20,7 @@ import {
   resolveCameraApps,
 } from '../src/services/camera/raspberrypi.js';
 import { simulationFlags } from '../src/services/reportService.js';
+import { syntheticIlluminationProfile } from './fixtures/synthetic-illumination-profile.js';
 
 /* ------------------------------------------------------- fake sidecar --- */
 
@@ -164,12 +165,27 @@ function makeSysfs(chipName = 'pwmchip2') {
 const shot = { id: 'x', path: 'x.jpg', mime: 'image/jpeg', width: 1, height: 1, provider: 'raspberrypi' as const, capturedAt: '' };
 
 describe('raspberrypi LED control', () => {
-  it('uses PWM_CHIP and PWM_PERIOD_NS from the configuration', async () => {
+  it('without a validated safety profile the factory is locked and never touches the PWM tree', async () => {
     const { base, chip } = makeSysfs('pwmchip0');
     const gpio = createGpioService({ GPIO_MODE: 'raspberrypi', PWM_CHIP: 'pwmchip0', PWM_PERIOD_NS: 2_000_000 }, { sysfsBase: base });
+    await expect(gpio.setMode('ir')).rejects.toMatchObject({ status: 409, code: 'ILLUMINATION_NOT_VALIDATED' });
+    await gpio.setMode('off');
+    await gpio.shutdown?.();
+    expect(fs.readdirSync(path.join(chip, 'pwm1'))).toEqual([]);
+    expect((await gpio.getStatus()).safety).toMatchObject({ physical: true, locked: true });
+  });
+
+  it('uses PWM_CHIP and PWM_PERIOD_NS from the configuration (synthetic profile; level capped at its ceiling)', async () => {
+    const { base, chip } = makeSysfs('pwmchip0');
+    const gpio = createGpioService(
+      { GPIO_MODE: 'raspberrypi', PWM_CHIP: 'pwmchip0', PWM_PERIOD_NS: 2_000_000 },
+      { sysfsBase: base, safetyProfile: syntheticIlluminationProfile() },
+    );
     await gpio.setMode('ir');
     expect(fs.readFileSync(path.join(chip, 'pwm1', 'period'), 'utf8')).toBe('2000000');
-    expect(fs.readFileSync(path.join(chip, 'pwm1', 'duty_cycle'), 'utf8')).toBe('2000000');
+    // Stored level 100 % is lowered to the synthetic 50 % ceiling before IR lights.
+    expect(fs.readFileSync(path.join(chip, 'pwm1', 'duty_cycle'), 'utf8')).toBe('1000000');
+    await gpio.shutdown?.();
   });
 
   it('a failed LED restore never hides the camera error, and the white LED ends up off', async () => {

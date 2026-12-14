@@ -63,8 +63,8 @@ const detail = {
 };
 
 /** A fake backend. `up` decides whether the (proxied) unit answers. */
-function fakeBackend(meta: unknown, opts: { firstFrameDelayMs?: number; screeningStatus?: number } = {}) {
-  const state = { up: true };
+function fakeBackend(meta: unknown, opts: { firstFrameDelayMs?: number; screeningStatus?: number; gpioStatus?: object } = {}) {
+  const state = { up: true, gpioMode: 'off' as 'off' | 'ir' | 'white' };
   const streams: FakePreviewStream[] = [];
   const calls: { method: string; url: string }[] = [];
   vi.stubGlobal(
@@ -93,7 +93,12 @@ function fakeBackend(meta: unknown, opts: { firstFrameDelayMs?: number; screenin
       if (url.endsWith('/api/screenings/1/capture') && method === 'POST') {
         return json({ shots: 3, group: 'g', steps: [], captureMs: 900, illumination: 'none', clinical: false, captureSource: 'pi-camera-only' }, 201);
       }
-      if (url.endsWith('/api/gpio/status')) return json({ provider: 'mock', mode: 'off', intensity: 100, levels: { ir: 100, white: 100 }, available: true });
+      if (url.endsWith('/api/gpio/mode') && method === 'POST') {
+        state.gpioMode = (JSON.parse(String(init?.body ?? '{}')) as { mode: 'off' | 'ir' | 'white' }).mode;
+        return json({ mode: state.gpioMode });
+      }
+      if (url.endsWith('/api/gpio/status') && opts.gpioStatus) return json(opts.gpioStatus);
+      if (url.endsWith('/api/gpio/status')) return json({ provider: 'mock', mode: state.gpioMode, intensity: 100, levels: { ir: 100, white: 100 }, available: true });
       if (url.endsWith('/api/health')) return json({ inference: { ok: true } });
       return json({});
     }),
@@ -374,15 +379,26 @@ describe('illuminationAllowed (fail-safe gate)', () => {
   });
 });
 
+/** The unit's LED command buttons (only rendered when commands may be sent). */
+const unitButton = (label: string) => screen.getByRole('button', { name: `Unit LEDs: ${label}` });
+const unitButtons = () => screen.queryAllByRole('button', { name: /^Unit LEDs:/ });
+/** The UI-only brightness preview selector. */
+const previewButton = (label: string) => screen.getByRole('button', { name: `Preview: ${label}` });
+const outputState = () => screen.getByTestId('led-output-state').textContent ?? '';
+
 describe('Screening Session never sends illumination commands unless LED-capable is confirmed', () => {
-  it('unknown hardware mode (meta unavailable): LED panel disabled, zero GPIO commands through the whole flow and on leaving', async () => {
+  it('unknown hardware mode (meta unavailable): no LED command buttons, zero GPIO commands through the whole flow and on leaving', async () => {
     // Production-like (served by the unit), /api/meta unavailable: hardware mode unknown.
     useMeta.setState({ loaded: true, modes: null, camera: null, raspberryPiHost: null });
     const be = fakeBackend(null);
     const view = renderWizard();
     fireEvent.click(await screen.findByRole('button', { name: /Continue to alignment/ }));
     expect(await screen.findByTestId('illumination-disabled')).toHaveTextContent(/no LED commands are sent/);
-    expect(screen.queryByRole('button', { name: /IR Alignment/ })).toBeNull();
+    expect(unitButtons()).toEqual([]);
+    expect(outputState()).toMatch(/^Unknown: hardware mode not confirmed/);
+    // The preview stays usable and sends nothing.
+    fireEvent.click(previewButton('White Capture'));
+    fireEvent.click(previewButton('IR Alignment'));
     fireEvent.click(screen.getByRole('button', { name: /Alignment confirmed/ }));
     view.unmount();
     await new Promise((r) => setTimeout(r, 30));
@@ -398,6 +414,15 @@ describe('Screening Session never sends illumination commands unless LED-capable
     fireEvent.click(screen.getByRole('button', { name: /Continue to alignment/ }));
     expect(await screen.findByAltText('Live fundus camera preview')).toBeTruthy();
     expect(screen.getByText('Not used')).toBeTruthy();
+    expect(outputState()).toMatch(/^Not used: camera-only unit/);
+    expect(unitButtons()).toEqual([]);
+    const preview = screen.getByRole('slider', { name: 'IR LED Brightness' });
+    const callsBeforeAdjustment = be.calls.length;
+    fireEvent.change(preview, { target: { value: '50' } });
+    expect(preview).toHaveAttribute('aria-valuetext', '50% preview');
+    fireEvent.click(previewButton('White Capture'));
+    fireEvent.click(previewButton('IR Alignment'));
+    expect(be.calls).toHaveLength(callsBeforeAdjustment);
     fireEvent.click(screen.getByRole('button', { name: /Alignment confirmed/ }));
     await waitFor(() => expect(screen.getByRole('button', { name: /Capture \(triple shot\)/ })).toBeEnabled());
     fireEvent.click(screen.getByRole('button', { name: /Capture \(triple shot\)/ }));
@@ -424,7 +449,7 @@ describe('Screening Session never sends illumination commands unless LED-capable
     expect(gpioCommands(be.calls)).toEqual([]);
   }, 8000);
 
-  it('LED-capable remote unit: disabled while disconnected and until its modes are re-read; never restores a previous LED state', async () => {
+  it('LED-capable remote unit: command buttons disappear while disconnected; reconnecting never restores a previous LED state', async () => {
     const LED_META = { ...LOCAL_MOCK_META, host: { raspberryPi: true } }; // simulated GPIO on the unit
     useDevBackend.setState({ backend: { remote: true, target: 'http://raspberry5.local:3000' }, connection: 'checking', pollMs: 30, metaSynced: false });
     useMeta.setState({ loaded: true, modes: null, camera: null, raspberryPiHost: null });
@@ -433,19 +458,23 @@ describe('Screening Session never sends illumination commands unless LED-capable
     await waitFor(() => expect(useDevBackend.getState().metaSynced).toBe(true));
     // Confirmed LED-capable: the operator's own action switches IR on (one command).
     fireEvent.click(await screen.findByRole('button', { name: /Continue to alignment/ }));
-    expect(await screen.findByRole('button', { name: /IR Alignment/ })).toBeTruthy();
     await waitFor(() => expect(gpioCommands(be.calls)).toHaveLength(1));
+    await waitFor(() => expect(unitButton('IR Alignment')).toHaveAttribute('aria-pressed', 'true'));
 
     be.state.up = false;
     expect(await screen.findByTestId('unit-disconnected')).toBeTruthy();
     expect(screen.getByTestId('illumination-disabled')).toHaveTextContent(/disconnected: no LED commands are sent/);
-    expect(screen.queryByRole('button', { name: /IR Alignment/ })).toBeNull();
+    expect(unitButtons()).toEqual([]);
+    expect(outputState()).toMatch(/^Unknown: unit disconnected/);
+    fireEvent.click(previewButton('White Capture'));
+    await Promise.resolve();
+    expect(gpioCommands(be.calls)).toHaveLength(1); // zero added while disconnected
 
     be.state.up = true;
     await waitFor(() => expect(screen.queryByTestId('unit-disconnected')).toBeNull());
-    expect(await screen.findByRole('button', { name: /IR Alignment/ })).toBeTruthy(); // back only after re-reading modes
+    await waitFor(() => expect(unitButtons()).toHaveLength(3));
     await new Promise((r) => setTimeout(r, 100));
-    // Disconnect + reconnect added nothing: no "off", no automatic restore of IR.
+    // Disconnect + reconnect added nothing: no "off", no automatic restore of the previous mode.
     expect(gpioCommands(be.calls)).toHaveLength(1);
   }, 8000);
 
@@ -468,12 +497,151 @@ describe('Screening Session never sends illumination commands unless LED-capable
     expect(gpioCommands(be.calls)).toEqual([]);
   });
 
-  it('explicit local mock development keeps its simulated LED sequence (LED-capable, confirmed)', async () => {
+  it('a unit reporting physical illumination LOCKED: no command buttons and zero GPIO commands, even on Continue', async () => {
+    const PHYSICAL_META = { ...LOCAL_MOCK_META, modes: { ...LOCAL_MOCK_META.modes, hardware: 'raspberrypi', gpio: 'raspberrypi' }, camera: { ...LOCAL_MOCK_META.camera, browserSources: false } };
+    useMeta.setState({ loaded: true, modes: PHYSICAL_META.modes as never, camera: PHYSICAL_META.camera, raspberryPiHost: true });
+    const be = fakeBackend(PHYSICAL_META, {
+      gpioStatus: { provider: 'raspberrypi', mode: 'off', intensity: 0, levels: { ir: 0, white: 0 }, available: false, safety: { physical: true, locked: true, missing: ['optical-safety validation record'] } },
+    });
+    const view = renderWizard();
+    await waitFor(() => expect(be.calls.some((c) => c.url.endsWith('/api/gpio/status'))).toBe(true));
+    fireEvent.click(await screen.findByRole('button', { name: /Continue to alignment/ }));
+    expect(await screen.findByTestId('illumination-locked')).toHaveTextContent(/have not been validated/);
+    expect(screen.getByText('Locked · not validated')).toBeTruthy();
+    expect(outputState()).toMatch(/^Off: physical illumination locked/);
+    expect(unitButtons()).toEqual([]);
+    fireEvent.click(previewButton('White Capture'));
+    view.unmount();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(gpioCommands(be.calls)).toEqual([]);
+  });
+
+  it('preview selection never changes or claims the real output; unit buttons follow the unit-reported mode', async () => {
     useDevBackend.setState({ backend: { remote: false, target: 'http://localhost:3000' }, connection: 'checking', pollMs: 30, metaSynced: false });
     useMeta.setState({ loaded: true, modes: LOCAL_MOCK_META.modes as never, camera: LOCAL_MOCK_META.camera, raspberryPiHost: false });
     const be = fakeBackend(LOCAL_MOCK_META);
     renderWizard();
     fireEvent.click(await screen.findByRole('button', { name: /Continue to alignment/ }));
     await waitFor(() => expect(gpioCommands(be.calls)).toEqual([{ method: 'POST', url: '/api/gpio/mode' }]));
+    await waitFor(() => expect(unitButton('IR Alignment')).toHaveAttribute('aria-pressed', 'true'));
+    expect(outputState()).toBe('Simulated (mock GPIO): IR on · no physical LEDs');
+    expect(screen.getByText('UI Preview — Hardware integration pending')).toBeInTheDocument();
+
+    // Preview: White — no request, the unit stays IR and says so.
+    const before = be.calls.length;
+    fireEvent.click(previewButton('White Capture'));
+    expect(previewButton('White Capture')).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.change(screen.getByRole('slider', { name: 'White Superflux LED Brightness' }), { target: { value: '100' } });
+    fireEvent.click(previewButton('Off'));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(be.calls).toHaveLength(before);
+    expect(unitButton('IR Alignment')).toHaveAttribute('aria-pressed', 'true');
+    expect(unitButton('White Capture')).toHaveAttribute('aria-pressed', 'false');
+    expect(outputState()).toMatch(/IR on/);
+
+    // Unit commands: one request each; the pressed state comes from the unit's status.
+    fireEvent.click(unitButton('White Capture'));
+    await waitFor(() => expect(gpioCommands(be.calls)).toHaveLength(2));
+    await waitFor(() => expect(unitButton('White Capture')).toHaveAttribute('aria-pressed', 'true'));
+    expect(outputState()).toMatch(/white on/);
+    fireEvent.click(unitButton('Off'));
+    await waitFor(() => expect(gpioCommands(be.calls)).toHaveLength(3));
+    await waitFor(() => expect(unitButton('Off')).toHaveAttribute('aria-pressed', 'true'));
+    // The preview selection was not touched by the unit commands.
+    expect(previewButton('Off')).toHaveAttribute('aria-pressed', 'true');
   });
+});
+
+/* ---------------------------------------- brightness preview (UI only) --- */
+
+describe('Illumination brightness preview: UI only, never sent to the unit', () => {
+  async function setupAndGoToAlignment() {
+    useDevBackend.setState({ backend: { remote: false, target: 'http://localhost:3000' }, connection: 'checking', pollMs: 30, metaSynced: false });
+    useMeta.setState({ loaded: true, modes: LOCAL_MOCK_META.modes as never, camera: LOCAL_MOCK_META.camera, raspberryPiHost: false });
+    const be = fakeBackend(LOCAL_MOCK_META);
+    renderWizard();
+    fireEvent.click(await screen.findByRole('button', { name: /Continue to alignment/ }));
+    // "Continue" switches the (mock) unit to IR; wait until that command is done.
+    await waitFor(() => expect(unitButton('IR Alignment')).toHaveAttribute('aria-pressed', 'true'));
+    await waitFor(() => expect(unitButton('IR Alignment')).toBeEnabled());
+    return be;
+  }
+
+  it('is labelled as a preview pending hardware integration, separate from the unit controls', async () => {
+    await setupAndGoToAlignment();
+    const preview = screen.getByTestId('illumination-preview');
+    expect(preview).toHaveTextContent('UI Preview — Hardware integration pending');
+    expect(preview).toHaveTextContent(/Not sent to the unit/);
+    // The unit buttons are not inside the preview, and the preview buttons are not unit commands.
+    expect(preview.querySelector('[aria-label^="Unit LEDs:"]')).toBeNull();
+    expect(screen.getByRole('group', { name: 'Unit LED commands' }).querySelector('[aria-label^="Preview:"]')).toBeNull();
+  });
+
+  it('defaults to IR: only the IR slider is visible', async () => {
+    await setupAndGoToAlignment();
+    expect(screen.getByRole('slider', { name: 'IR LED Brightness' })).toBeInTheDocument();
+    expect(screen.queryByRole('slider', { name: 'White Superflux LED Brightness' })).not.toBeInTheDocument();
+    expect(screen.queryByText('Illumination Off')).not.toBeInTheDocument();
+  });
+
+  it('Off hides both sliders; White shows only the White Superflux slider', async () => {
+    await setupAndGoToAlignment();
+    fireEvent.click(previewButton('Off'));
+    expect(screen.queryByRole('slider')).not.toBeInTheDocument();
+    expect(screen.getByText('Illumination Off')).toBeInTheDocument();
+    fireEvent.click(previewButton('White Capture'));
+    expect(screen.queryByRole('slider', { name: 'IR LED Brightness' })).not.toBeInTheDocument();
+    expect(screen.getByRole('slider', { name: 'White Superflux LED Brightness' })).toBeInTheDocument();
+  });
+
+  it('IR and White sliders each keep their value across preview mode changes', async () => {
+    await setupAndGoToAlignment();
+    fireEvent.change(screen.getByRole('slider', { name: 'IR LED Brightness' }), { target: { value: '72' } });
+    fireEvent.click(previewButton('White Capture'));
+    fireEvent.change(screen.getByRole('slider', { name: 'White Superflux LED Brightness' }), { target: { value: '55' } });
+    fireEvent.click(previewButton('Off'));
+    fireEvent.click(previewButton('White Capture'));
+    expect(screen.getByRole('slider', { name: 'White Superflux LED Brightness' })).toHaveValue('55');
+    fireEvent.click(previewButton('IR Alignment'));
+    expect(screen.getByRole('slider', { name: 'IR LED Brightness' })).toHaveValue('72');
+  });
+
+  it('slider moves and preview mode changes send zero requests of any kind', async () => {
+    const be = await setupAndGoToAlignment();
+    await new Promise((r) => setTimeout(r, 20));
+    const before = be.calls.length;
+    for (let v = 0; v <= 100; v += 10) {
+      fireEvent.change(screen.getByRole('slider', { name: 'IR LED Brightness' }), { target: { value: String(v) } });
+    }
+    fireEvent.click(previewButton('White Capture'));
+    for (let v = 0; v <= 100; v += 25) {
+      fireEvent.change(screen.getByRole('slider', { name: 'White Superflux LED Brightness' }), { target: { value: String(v) } });
+    }
+    fireEvent.click(previewButton('Off'));
+    await new Promise((r) => setTimeout(r, 20));
+    // Not just GPIO: no request at all (the camera preview stream is already open).
+    expect(be.calls.slice(before).filter((c) => !c.url.startsWith('/api/camera/preview') && !c.url.startsWith('/api/camera/pupil'))).toEqual([]);
+  });
+
+  it('disconnection: unit buttons go away, the preview keeps working, no GPIO command fires', async () => {
+    const LED_META = { ...LOCAL_MOCK_META, host: { raspberryPi: true } };
+    useDevBackend.setState({ backend: { remote: true, target: 'http://raspberry5.local:3000' }, connection: 'checking', pollMs: 30, metaSynced: false });
+    useMeta.setState({ loaded: true, modes: null, camera: null, raspberryPiHost: null });
+    const be = fakeBackend(LED_META);
+    renderWizard();
+    await waitFor(() => expect(useDevBackend.getState().metaSynced).toBe(true));
+    fireEvent.click(await screen.findByRole('button', { name: /Continue to alignment/ }));
+    await waitFor(() => expect(gpioCommands(be.calls)).toHaveLength(1));
+
+    be.state.up = false;
+    expect(await screen.findByTestId('unit-disconnected')).toBeTruthy();
+    expect(unitButtons()).toEqual([]);
+    fireEvent.click(previewButton('White Capture'));
+    expect(previewButton('White Capture')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('slider', { name: 'White Superflux LED Brightness' })).toBeInTheDocument();
+    // The preview never claims an output: the real state says unknown / disconnected.
+    expect(outputState()).toMatch(/^Unknown: unit disconnected/);
+    await Promise.resolve();
+    expect(gpioCommands(be.calls)).toHaveLength(1);
+  }, 8000);
 });

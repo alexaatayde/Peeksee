@@ -148,7 +148,11 @@ describe('screening wizard', () => {
     renderSession();
     // The LED panel lives in the viewport steps (alignment/capture/processing).
     (await screen.findByRole('button', { name: /Continue to alignment/i })).click();
-    expect(await screen.findByText('Unavailable')).toBeInTheDocument();
+    // Badge and the unit-output line both say so; no LED command is offered.
+    expect((await screen.findAllByText('Unavailable')).length).toBe(2);
+    expect(screen.getByTestId('led-output-state')).toHaveTextContent('Unavailable');
+    expect(screen.queryAllByRole('button', { name: /^Unit LEDs:/ })).toEqual([]);
+    expect(screen.getByTestId('illumination-preview')).toBeInTheDocument();
   });
 
   it('renders the results page for a finished screening (pending review): classification, disclaimer, timings, reports', async () => {

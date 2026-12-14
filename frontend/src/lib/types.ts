@@ -229,6 +229,13 @@ export interface GpioStatus {
   intensity: number;
   available: boolean;
   details?: string;
+  /** Physical GPIO only: locked until the LED hardware and optical safety are validated. */
+  safety?: {
+    physical: boolean;
+    locked: boolean;
+    missing?: string[];
+    lastCutoff?: { mode: 'off' | 'ir' | 'white'; reason: string; at: string; ledsOff: boolean } | null;
+  };
 }
 
 export interface DashboardStats {

@@ -42,7 +42,54 @@ PWM period: 1,000,000 ns (1 kHz). Duty cycle = period × intensity%.
 GPIO_MODE=raspberrypi      # mock | raspberrypi
 PWM_CHIP=pwmchip2          # sysfs chip name
 PWM_PERIOD_NS=1000000      # 1 kHz
+# ILLUMINATION_SAFETY_PROFILE=...   # see "Physical illumination lock" — none exists yet
 ```
+
+### Physical illumination lock (fail-closed)
+
+`GPIO_MODE=raspberrypi` does **not** by itself enable the LEDs. Unless
+`ILLUMINATION_SAFETY_PROFILE` points to a complete profile, the backend uses a
+**locked** provider (`backend/src/services/gpio/illuminationSafety.ts`):
+
+- it never opens the PWM sysfs tree (no export, no duty-cycle write);
+- every on-command (`/api/gpio/mode` IR/white, `/api/gpio/intensity`,
+  `PUT /api/system/device/leds`, `POST /api/system/device/leds/flash`, the
+  capture illumination sequence) returns `409 ILLUMINATION_NOT_VALIDATED`
+  with the list of missing requirements; "off" is a no-op;
+- the start-up log warns `PHYSICAL ILLUMINATION LOCKED`, and the Screening
+  Session shows "Locked · not validated" with no LED command buttons.
+
+`HARDWARE_MODE=mock` with `GPIO_MODE=raspberrypi` is refused at start-up (a
+simulated camera never drives real LEDs). `HARDWARE_MODE=pi-camera-only`
+still requires `GPIO_MODE=mock`, and its four `ILLUMINATION_DISABLED` route
+refusals are unchanged.
+
+A profile is a JSON **record** of validation done elsewhere. It must contain
+all of:
+
+| Field | Content |
+|---|---|
+| `hardware` | Interface PCB revision, IR LED part, white LED part |
+| `electricalValidation` | report reference, date, validated by |
+| `opticalSafetyValidation` | standard applied (e.g. the ophthalmic light-hazard standard the panel accepts), report reference, date, validated by |
+| `independentHardwareCutoff` | the fail-off mechanism that does **not** depend on this software, report reference, date, validated by |
+| `limits.ir`, `limits.white` | `maxDutyPct` and `maxOnMs` **taken from the validation measurements** |
+
+No default limits exist in the code, and none may be guessed. With a complete
+profile the software additionally refuses levels above `maxDutyPct`, lowers a
+stored level to the ceiling before a LED lights, cuts each LED off after
+`maxOnMs`, aborts a capture whose white illumination outlasts
+`limits.white.maxOnMs` (`ILLUMINATION_TIMEOUT`), and leaves both LEDs off after
+any failure. These are software safeguards **on top of** the independent
+hardware cutoff, never a replacement: a software timer cannot turn LEDs off if
+the process, the Pi or the PWM driver fails.
+
+> ⚠️ **Status (2026-12-14): incomplete.** No electrical validation, no
+> optical-safety measurement, no independent hardware fail-off and no
+> validated limits exist. Physical illumination stays locked; keep the LEDs
+> physically disconnected from the Interface PCB until all of the above is
+> done. The test suite uses clearly labelled **synthetic** limits only to
+> exercise the enforcement mechanics.
 
 Channel/period overrides are code constants in
 `backend/src/services/gpio/raspberrypi.ts` (DEFAULTS) and can be promoted to
