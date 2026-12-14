@@ -92,7 +92,7 @@ describe('patient report view model', () => {
           new Response(
             JSON.stringify({
               screening: { id: 7, status: 'released', classification, started_at: '2026-08-02 02:30:00', completed_at: '2026-08-02 03:30:00', created_at: '2026-08-02 02:30:00' },
-              reports: [{ report_type: 'provider_chart', pdf_path: '/d/reports/r.pdf' }],
+              reports: [{ id: 1, report_type: 'patient_sheet', reference: 'PSR-7-PI', version: 1, generated_at: '2026-08-02 03:30:00', title: 'PATIENT INFORMATION SHEET', fileName: 'S7_PatientInfo_v1.pdf' }],
               patient: { id: 'p', patient_code: 'P1', full_name: 'P', dob: '1970-01-01', gender: 'male', phone: null, address: null },
             }),
             { status: 200, headers: { 'Content-Type': 'application/json' } },

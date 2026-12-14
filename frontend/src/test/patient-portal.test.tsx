@@ -134,7 +134,7 @@ function stubApi({
         return Promise.resolve(json({ screenings: [screening(2, 'released'), screening(1, 'analyzed'), screening(3, 'cancelled')] }));
       }
       if (url === '/api/screenings/2/reports') {
-        return Promise.resolve(json({ reports: [{ id: 5, screening_id: 2, report_type: 'provider_chart', pdf_path: '/data/x.pdf' }] }));
+        return Promise.resolve(json({ reports: [{ id: 5, report_type: 'patient_sheet', reference: 'PSR-2-PI', version: 1, generated_at: '2026-08-02 03:30:00', title: 'PATIENT INFORMATION SHEET', fileName: 'S2_PatientInfo_v1.pdf' }] }));
       }
       if (url === '/api/dashboard/stats') return Promise.resolve(json({ recentScreenings: [], activeSessions: 0, monthly: {}, screeningDays: {}, ageDistribution: [], trends: { patients: { current: 0, previous: 0 }, sessions: { current: 0, previous: 0 }, completed: { current: 0, previous: 0 } } }));
       return Promise.resolve(json({}, 404));
