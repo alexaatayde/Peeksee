@@ -19,9 +19,25 @@ export interface SidecarErrorBody {
 }
 
 export class SidecarError extends ApiError {
-  constructor(status: number, code: string, message: string) {
+  /**
+   * Connection failures only: the OS error code (ECONNREFUSED, ENOENT,
+   * EACCES, ...) for diagnostics logs. Never a message, path or body.
+   */
+  readonly reason: string | null;
+
+  constructor(status: number, code: string, message: string, reason: string | null = null) {
     super(status, code, message);
+    this.reason = reason;
   }
+}
+
+/** The OS error code behind a failed connection (fetch wraps it in `cause`), or null. */
+export function connectionErrorCode(err: unknown): string | null {
+  for (const candidate of [err, (err as { cause?: unknown } | null)?.cause]) {
+    const code = (candidate as { code?: unknown } | null)?.code;
+    if (typeof code === 'string' && /^E[A-Z0-9_]+$/.test(code)) return code;
+  }
+  return null;
 }
 
 /** `http://unix:/path/to.sock:` → socket path; anything else → null. */
@@ -106,7 +122,7 @@ export async function sidecarRequest<T>(
       throw new SidecarError(504, 'SIDECAR_TIMEOUT', `Vision sidecar did not answer within ${Math.round(timeoutMs / 1000)} s`);
     }
     // Connection refused, missing socket, DNS: the sidecar is down.
-    throw new SidecarError(503, 'SIDECAR_UNAVAILABLE', 'Vision sidecar is not reachable');
+    throw new SidecarError(503, 'SIDECAR_UNAVAILABLE', 'Vision sidecar is not reachable', connectionErrorCode(err));
   }
 
   let parsed: unknown = null;

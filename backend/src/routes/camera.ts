@@ -12,6 +12,7 @@ import type { CameraService } from '../services/camera/index.js';
 import { createFileVault } from '../lib/fileVault.js';
 import { ApiError } from '../lib/ApiError.js';
 import { sidecarPost } from '../services/sidecarClient.js';
+import { classifyPupilFailure, createPupilStateLogger, pupilApiError, type SidecarLog } from '../services/sidecarDiagnostics.js';
 
 const BOUNDARY = 'peeksee-frame';
 /** Camera access: operator roles only (patient portal never touches the camera). */
@@ -31,11 +32,36 @@ interface PupilResult {
   elapsedMs: number;
 }
 
+/**
+ * Field-by-field copy of a sidecar /pupil reply, or null when it is not one.
+ * `detected` must be a real boolean (a truthy string or number never becomes
+ * a detection), and a detection must carry a numeric centre.
+ */
+export function parsePupilResult(raw: unknown) {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Partial<PupilResult>;
+  if (typeof r.detected !== 'boolean') return null;
+  const center = r.center ?? null;
+  if (center !== null && (typeof center !== 'object' || !Number.isFinite(center.x) || !Number.isFinite(center.y))) return null;
+  if (r.detected && center === null) return null;
+  const confidence = Number(r.confidence);
+  return {
+    detected: r.detected,
+    confidence: Number.isFinite(confidence) ? confidence : 0,
+    center,
+    ellipse: r.ellipse ?? null,
+    frame: r.frame,
+    metrics: r.metrics ?? null,
+    detectMs: r.elapsedMs,
+  };
+}
+
 export function createCameraRouter(
   db: Database.Database,
   config: AppConfig,
   camera: CameraService,
   audit: AuditService,
+  sidecarLog?: SidecarLog,
 ): Router {
   const router = Router();
   const vault = createFileVault(config);
@@ -114,6 +140,8 @@ export function createCameraRouter(
    * never a capture trigger.
    */
   let pupilInFlight = 0;
+  // One log line per state change (not per frame); see services/sidecarDiagnostics.
+  const pupilState = createPupilStateLogger(sidecarLog, () => config.SIDECAR_URL);
   router.post(
     '/pupil',
     ...operator,
@@ -129,28 +157,26 @@ export function createCameraRouter(
       }
       pupilInFlight++;
       const t0 = Date.now();
+      let r: unknown;
       try {
-        const r = await sidecarPost<PupilResult>(config.SIDECAR_URL, '/pupil', { imageB64: body.toString('base64') }, PUPIL_TIMEOUT_MS);
-        res.json({
-          detected: Boolean(r.detected),
-          confidence: Number(r.confidence) || 0,
-          center: r.center ?? null,
-          ellipse: r.ellipse ?? null,
-          frame: r.frame,
-          metrics: r.metrics ?? null,
-          detectMs: r.elapsedMs,
-          roundTripMs: Date.now() - t0,
-        });
+        r = await sidecarPost<unknown>(config.SIDECAR_URL, '/pupil', { imageB64: body.toString('base64') }, PUPIL_TIMEOUT_MS);
       } catch (err) {
-        const status = (err as { status?: number }).status;
-        // Sidecar down / slow: guidance is unavailable, the preview carries on.
-        if (status === 503 || status === 504) {
-          throw new ApiError(503, 'PUPIL_UNAVAILABLE', 'Pupil guidance is unavailable (vision sidecar not reachable)');
-        }
-        throw err;
+        // Guidance is unavailable; the preview carries on. Each kind has its
+        // own code so the screen names the real cause (never a fake detection).
+        const failure = classifyPupilFailure(err);
+        pupilState.failure(failure);
+        throw pupilApiError(failure.kind);
       } finally {
         pupilInFlight--;
       }
+      const result = parsePupilResult(r);
+      if (!result) {
+        // A reply we cannot trust is never shown as a detection.
+        pupilState.failure({ kind: 'failed', sidecarStatus: 200, reason: null });
+        throw pupilApiError('failed');
+      }
+      pupilState.ok();
+      res.json({ ...result, roundTripMs: Date.now() - t0 });
     }),
   );
 

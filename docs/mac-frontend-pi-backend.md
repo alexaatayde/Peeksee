@@ -28,6 +28,22 @@ curl -s http://127.0.0.1:3000/api/camera/status
 hostname -I                       # note the LAN IP in case mDNS (.local) doesn't resolve
 ```
 
+**The backend must use the sidecar's address.** `npm run dev:backend` reads only `backend/.env`
+(not `/etc/peeksee/peeksee.env`). Without `SIDECAR_URL` there it uses TCP `http://127.0.0.1:8400`.
+If uvicorn was started with `--uds /run/peeksee/sidecar.sock`, add
+`SIDECAR_URL=http://unix:/run/peeksee/sidecar.sock:` to `backend/.env` and restart the backend.
+At start-up the backend logs `vision sidecar reachable` or `vision sidecar NOT reachable`, with the
+transport (`unix-socket` / `tcp`) and target it used.
+
+| Pupil guidance message | Backend code | Meaning |
+|---|---|---|
+| "cannot connect to its vision service" | `PUPIL_SIDECAR_UNREACHABLE` (503) | Nothing at `SIDECAR_URL`: sidecar stopped, or the address doesn't match (log shows the OS error code, e.g. `ECONNREFUSED`, `ENOENT`) |
+| "responding too slowly" | `PUPIL_TIMEOUT` (504) | Sidecar connected but no answer within 2 s |
+| "does not support it" | `PUPIL_UNSUPPORTED` (501) | Sidecar answered 404/405 for `/pupil` (older build) |
+| "could not read the last frame" | `PUPIL_FAILED` (502) | Sidecar error or unusable reply for one frame; never shown as a detection |
+
+Each kind is logged once when it starts and once when guidance recovers, not once per frame.
+
 The Pi backend's accounts are the ones you sign in with. The Mac's accounts don't exist on the Pi.
 
 ## On the Mac
