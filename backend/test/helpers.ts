@@ -1,5 +1,7 @@
+import type { SidecarLog } from '../src/services/sidecarDiagnostics.js';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -76,6 +78,8 @@ export async function createTestContext(
     smtpTransportFactory?: (smtp: SmtpSettings) => Transporter;
     /** Replaces the HARDWARE_MODE camera (e.g. the real Pi provider over a fake process). */
     camera?: CameraService;
+    /** Receives vision-sidecar state-change logs (pupil guidance). */
+    sidecarLog?: SidecarLog;
   } = {},
 ): Promise<TestContext> {
   const config = { ...makeTestConfig(), ...overrides };
@@ -90,7 +94,7 @@ export async function createTestContext(
   const printer = createPrinterService(config);
   // Unconfigured SMTP in tests (emails stay queued); quiet logger.
   const email = createEmailService(db, config, audit, () => undefined, { transportFactory: extra.smtpTransportFactory });
-  const app = createApp({ db, config, camera, gpio, imageProcessing, inference, printer, email, audit, logger: false, host: extra.host });
+  const app = createApp({ db, config, camera, gpio, imageProcessing, inference, printer, email, audit, logger: false, host: extra.host, sidecarLog: extra.sidecarLog });
   const server = await new Promise<http.Server>((resolve) => {
     const s = app.listen(0, () => resolve(s));
   });
@@ -231,4 +235,14 @@ export function extractPdfText(file: string): string {
     }
   }
   return text.join(' ');
+}
+
+/** A TCP port that was just free and now has nothing listening (a real ECONNREFUSED; fetch blocks "bad ports" like 9 before connecting). */
+export function closedPort(): Promise<number> {
+  return new Promise((resolve) => {
+    const s = net.createServer().listen(0, '127.0.0.1', () => {
+      const { port } = s.address() as net.AddressInfo;
+      s.close(() => resolve(port));
+    });
+  });
 }

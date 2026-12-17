@@ -57,7 +57,16 @@ export function usePupilGuidance(preview: CameraPreview | null, enabled: boolean
           stats: { hz: stamps.length / 2, detectMs: d.detectMs ?? null, roundTripMs: d.roundTripMs ?? null },
         });
       },
-      onUnavailable: (message) => setState((s) => ({ ...s, unavailable: message })),
+      onUnavailable: (message) => {
+        if (message === null) {
+          setState((s) => ({ ...s, unavailable: null }));
+          return;
+        }
+        // Guidance stopped: drop the last marker, so a stale "centered" pupil
+        // is never shown while the vision service is failing.
+        tracker.reset();
+        setState((s) => ({ ...s, track: tracker.state, guidance: null, unavailable: message }));
+      },
       onIdle: () => {
         // No live picture (capturing, reconnecting): never leave a stale marker.
         if (tracker.state.status !== 'searching' || tracker.state.pupil) {

@@ -386,14 +386,41 @@ describe('screening wizard in camera-only development mode', () => {
         s.frame();
         const id = setInterval(() => (s.aborted ? clearInterval(id) : s.frame()), 100);
       },
-      pupil: () => json({ error: { code: 'PUPIL_UNAVAILABLE', message: 'down' } }, 503),
+      pupil: () => json({ error: { code: 'PUPIL_SIDECAR_UNREACHABLE', message: 'down' } }, 503),
     });
     renderWizard();
     fireEvent.click(await screen.findByRole('button', { name: /Continue to alignment/ }));
-    await waitFor(() => expect(screen.getByTestId('pupil-guidance')).toHaveTextContent(/vision service is not running/));
+    await waitFor(() => expect(screen.getByTestId('pupil-guidance')).toHaveTextContent(/cannot connect to its vision service/));
     expect(screen.getByAltText('Live fundus camera preview')).toBeTruthy();
     expect(screen.getByTestId('pupil-overlay')).toHaveAttribute('data-status', 'searching');
   });
+
+  it('pupil guidance: a centred pupil is cleared (no stale "centered") once the vision service starts failing', async () => {
+    const centred = {
+      detected: true,
+      confidence: 0.93,
+      center: { x: 0.505, y: 0.495 },
+      ellipse: { cx: 323, cy: 238, major: 60, minor: 56, angle: 0 },
+      frame: { width: 640, height: 480 },
+      detectMs: 12,
+      roundTripMs: 20,
+    };
+    let failing = false;
+    setup(true, {
+      preview: (_n, s) => {
+        s.frame();
+        const id = setInterval(() => (s.aborted ? clearInterval(id) : s.frame()), 100);
+      },
+      pupil: () => (failing ? json({ error: { code: 'PUPIL_TIMEOUT', message: 'slow' } }, 504) : json(centred)),
+    });
+    renderWizard();
+    fireEvent.click(await screen.findByRole('button', { name: /Continue to alignment/ }));
+    await waitFor(() => expect(screen.getByTestId('pupil-overlay')).toHaveAttribute('data-status', 'centered'), { timeout: 3000 });
+    failing = true;
+    await waitFor(() => expect(screen.getByTestId('pupil-guidance')).toHaveTextContent(/responding too slowly/), { timeout: 3000 });
+    expect(screen.getByTestId('pupil-overlay')).toHaveAttribute('data-status', 'searching');
+    expect(screen.getByTestId('pupil-guidance')).not.toHaveTextContent(/Pupil centered on the target/);
+  }, 8000);
 
   it('a frozen preview disables capture and shows that it is reconnecting', async () => {
     setup(true);

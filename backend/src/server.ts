@@ -14,6 +14,7 @@ import { createGpioService } from './services/gpio/index.js';
 import { createImageProcessingService } from './services/imageProcessingService.js';
 import { createInferenceService } from './services/inferenceService.js';
 import { createPrinterService } from './services/printerService.js';
+import { checkSidecarAtStartup } from './services/sidecarDiagnostics.js';
 import { createEmailService, requeueUndelivered, startOutboxWorker } from './services/emailService.js';
 import { applyStoredSmtpSettings } from './services/smtpSettings.js';
 import { applyPendingRestore } from './services/backupService.js';
@@ -135,6 +136,9 @@ async function main(): Promise<void> {
   const backupScheduler = startBackupScheduler(db, config, audit, (msg, extra) => logger.info(extra, msg));
   // After a restore is staged the process restarts; the swap runs at start-up.
   let restartForRestore: () => void = () => process.exit(EXIT_RESTART);
+  // One sidecar connectivity probe (transport + reachability; the model is
+  // not required). In the background: start-up never waits on the sidecar.
+  void checkSidecarAtStartup(config.SIDECAR_URL, logger);
   const app = createApp({
     db, config, camera, gpio, imageProcessing, inference, printer, email, audit, logger: pinoHttp({ logger }),
     requestRestart: () => restartForRestore(),

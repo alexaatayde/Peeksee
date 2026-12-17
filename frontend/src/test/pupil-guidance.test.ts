@@ -127,7 +127,7 @@ describe('pupil sampler', () => {
     const onIdle = vi.fn();
     const onUnavailable = vi.fn();
     const detect = vi.fn(async () => {
-      throw new ApiError(503, 'PUPIL_UNAVAILABLE', 'down');
+      throw new ApiError(503, 'PUPIL_SIDECAR_UNREACHABLE', 'down');
     });
     const s = createPupilSampler({ getFrame: () => frame, detect, onDetection: vi.fn(), onIdle, onUnavailable, retryMs: 4000 });
     s.start();
@@ -136,12 +136,37 @@ describe('pupil sampler', () => {
     expect(detect).not.toHaveBeenCalled();
     frame = new Blob(['a']);
     await vi.advanceTimersByTimeAsync(100);
-    expect(onUnavailable).toHaveBeenLastCalledWith(expect.stringMatching(/vision service is not running/));
+    expect(onUnavailable).toHaveBeenLastCalledWith(expect.stringMatching(/cannot connect to its vision service/));
     frame = new Blob(['b']);
     await vi.advanceTimersByTimeAsync(2000);
     expect(detect).toHaveBeenCalledTimes(1); // backing off
     await vi.advanceTimersByTimeAsync(2500);
     expect(detect).toHaveBeenCalledTimes(2);
     s.stop();
+  });
+  it('backs off on timeout / unsupported, retries soon after a single-frame failure', async () => {
+    vi.useFakeTimers();
+    for (const [code, status, expectRetryBy] of [
+      ['PUPIL_TIMEOUT', 504, 4000],
+      ['PUPIL_UNSUPPORTED', 501, 4000],
+      ['PUPIL_FAILED', 502, 1000],
+    ] as const) {
+      let n = 0;
+      const frame = () => new Blob([String(n++)]); // a new frame every poll
+      const onUnavailable = vi.fn();
+      const detect = vi.fn(async () => {
+        throw new ApiError(status, code, 'x');
+      });
+      const s = createPupilSampler({ getFrame: frame, detect, onDetection: vi.fn(), onUnavailable, retryMs: 4000, frameRetryMs: 1000 });
+      s.start();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(detect).toHaveBeenCalledTimes(1);
+      expect(onUnavailable).toHaveBeenLastCalledWith(expect.not.stringMatching(/not running/));
+      await vi.advanceTimersByTimeAsync(expectRetryBy - 100);
+      expect(detect).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(detect).toHaveBeenCalledTimes(2);
+      s.stop();
+    }
   });
 });

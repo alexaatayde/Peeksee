@@ -16,6 +16,7 @@ import { createAuditLogsRouter } from './routes/audit-logs.js';
 import { createAdminSessionsRouter } from './routes/adminSessions.js';
 import { createFacilitiesRouter } from './routes/facilities.js';
 import { createCameraRouter } from './routes/camera.js';
+import type { SidecarLog } from './services/sidecarDiagnostics.js';
 import { createDashboardRouter } from './routes/dashboard.js';
 import { createGpioRouter } from './routes/gpio.js';
 import { createMetaRouter } from './routes/meta.js';
@@ -56,6 +57,8 @@ export interface AppDeps {
   email: EmailService;
   audit?: AuditService;
   logger?: HttpLogger | false;
+  /** Vision-sidecar state changes (pupil guidance). Defaults to the HTTP logger's pino instance; tests inject a fake. */
+  sidecarLog?: SidecarLog;
   /** Pi host checks for the Device screen (tests inject a fake). */
   host?: HostProbe;
   /** Restart the process after a restore is staged (server.ts; tests leave it unset). */
@@ -98,9 +101,9 @@ export function createApp(deps: AppDeps): express.Express {
   // guard rejects cross-origin mutating requests outright (Origin/Referer
   // must match the Host when present).
   app.use(createSameOriginGuard({ skip: (req) => req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS' }));
-  if (deps.logger !== false) {
-    app.use(deps.logger ?? pinoHttp({ autoLogging: { ignore: (req) => req.url === '/api/health' } }));
-  }
+  const httpLogger = deps.logger === false ? null : (deps.logger ?? pinoHttp({ autoLogging: { ignore: (req) => req.url === '/api/health' } }));
+  if (httpLogger) app.use(httpLogger);
+  const sidecarLog: SidecarLog | undefined = deps.sidecarLog ?? httpLogger?.logger;
   // 1 MB JSON everywhere except the dev browser-capture upload, which parses
   // its own larger body after its auth checks (routes/screenings.ts).
   app.use(
@@ -120,7 +123,7 @@ export function createApp(deps: AppDeps): express.Express {
   app.use('/api', maintenanceGate);
 
   app.use('/api/auth', createAuthRouter(db, config, audit, email));
-  app.use('/api/camera', createCameraRouter(db, config, camera, audit));
+  app.use('/api/camera', createCameraRouter(db, config, camera, audit, sidecarLog));
   app.use('/api/gpio', createGpioRouter(db, config, gpio, audit));
   app.use('/api/consents', createConsentsRouter(db));
   app.use('/api/patients', createPatientsRouter(db, config, audit, email));

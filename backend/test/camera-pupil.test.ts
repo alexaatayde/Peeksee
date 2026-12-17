@@ -1,7 +1,9 @@
 import http from 'node:http';
-import { afterEach, describe, expect, it } from 'vitest';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
-import { createTestContext, insertActiveUser, loginCookie, type TestContext } from './helpers.js';
+import { closedPort, createTestContext, insertActiveUser, loginCookie, type TestContext } from './helpers.js';
 
 /** Minimal JPEG-looking body (SOI marker + filler); the fake sidecar never decodes it. */
 const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(64, 1), Buffer.from([0xff, 0xd9])]);
@@ -17,6 +19,10 @@ const DETECTION = {
   secret: 'must not pass through',
 };
 
+/** What the fake sidecar answers: status + body (a string is sent as-is). */
+type Reply = { status: number; body: unknown };
+let reply: Reply = { status: 200, body: DETECTION };
+
 function startFakeSidecar(delayMs = 0) {
   const received: string[] = [];
   const server = http.createServer((req, res) => {
@@ -25,8 +31,9 @@ function startFakeSidecar(delayMs = 0) {
     req.on('end', () => {
       received.push(`${req.method} ${req.url} ${(JSON.parse(raw) as { imageB64: string }).imageB64}`);
       setTimeout(() => {
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify(DETECTION));
+        const current = reply;
+        res.writeHead(current.status, { 'Content-Type': 'application/json' });
+        res.end(typeof current.body === 'string' ? current.body : JSON.stringify(current.body));
       }, delayMs);
     });
   });
@@ -43,9 +50,14 @@ describe('POST /api/camera/pupil (alignment guidance)', () => {
   let sidecar: Awaited<ReturnType<typeof startFakeSidecar>>;
   let hw: string;
 
+  const sidecarLog = { info: vi.fn(), warn: vi.fn() };
+
   async function setup(delayMs = 0) {
+    reply = { status: 200, body: DETECTION };
+    sidecarLog.info.mockReset();
+    sidecarLog.warn.mockReset();
     sidecar = await startFakeSidecar(delayMs);
-    ctx = await createTestContext({ HARDWARE_MODE: 'pi-camera-only', SIDECAR_URL: sidecar.url });
+    ctx = await createTestContext({ HARDWARE_MODE: 'pi-camera-only', SIDECAR_URL: sidecar.url }, { sidecarLog });
     await insertActiveUser(ctx.db, 'healthworker', 'hw.pupil@peeksee.local');
     hw = await loginCookie(ctx.app, 'hw.pupil@peeksee.local', 'password-123');
   }
@@ -92,12 +104,108 @@ describe('POST /api/camera/pupil (alignment guidance)', () => {
     expect(statuses).toEqual([200, 200, 429]);
   });
 
-  it('reports PUPIL_UNAVAILABLE when the sidecar is down', async () => {
+  it('connection refused (TCP, nothing listening) → 503 PUPIL_SIDECAR_UNREACHABLE, logged once with transport + errno', async () => {
     await setup();
     sidecar.close();
-    ctx.config.SIDECAR_URL = 'http://127.0.0.1:9';
+    const port = await closedPort();
+    ctx.config.SIDECAR_URL = `http://127.0.0.1:${port}`;
+    for (let i = 0; i < 3; i++) {
+      const res = await post(hw);
+      expect(res.status).toBe(503);
+      expect(res.body.error.code).toBe('PUPIL_SIDECAR_UNREACHABLE');
+    }
+    // Three failing frames, one log line: only the state change is logged.
+    expect(sidecarLog.warn).toHaveBeenCalledTimes(1);
+    expect(sidecarLog.warn.mock.calls[0][0]).toEqual({
+      sidecar: { transport: 'tcp', target: `127.0.0.1:${port}` },
+      kind: 'unreachable',
+      sidecarStatus: null,
+      reason: 'ECONNREFUSED',
+    });
+  });
+
+  it('missing unix socket (SIDECAR_URL socket, sidecar elsewhere) → 503 PUPIL_SIDECAR_UNREACHABLE naming the socket', async () => {
+    await setup();
+    const socketPath = path.join(os.tmpdir(), `peeksee-missing-${process.pid}.sock`);
+    ctx.config.SIDECAR_URL = `http://unix:${socketPath}:`;
     const res = await post(hw);
     expect(res.status).toBe(503);
-    expect(res.body.error.code).toBe('PUPIL_UNAVAILABLE');
+    expect(res.body.error.code).toBe('PUPIL_SIDECAR_UNREACHABLE');
+    expect(sidecarLog.warn.mock.calls[0][0]).toMatchObject({
+      sidecar: { transport: 'unix-socket', target: socketPath },
+      kind: 'unreachable',
+      reason: 'ENOENT',
+    });
+  });
+
+  it('no answer within 2 s → 504 PUPIL_TIMEOUT (not "not running")', async () => {
+    await setup(2_300);
+    const res = await post(hw);
+    expect(res.status).toBe(504);
+    expect(res.body.error.code).toBe('PUPIL_TIMEOUT');
+    expect(sidecarLog.warn.mock.calls[0][0]).toMatchObject({ kind: 'timeout', reason: null });
+  }, 10_000);
+
+  it('sidecar without /pupil (404 from an older build) → 501 PUPIL_UNSUPPORTED', async () => {
+    await setup();
+    reply = { status: 404, body: { detail: 'Not Found' } };
+    const res = await post(hw);
+    expect(res.status).toBe(501);
+    expect(res.body.error.code).toBe('PUPIL_UNSUPPORTED');
+    expect(sidecarLog.warn.mock.calls[0][0]).toMatchObject({ kind: 'unsupported', sidecarStatus: 404 });
+  });
+
+  it('sidecar processing errors (500, 400 BAD_IMAGE) → 502 PUPIL_FAILED, sidecar message not passed on or logged', async () => {
+    await setup();
+    reply = { status: 500, body: { error: { code: 'BOOM', message: 'internal detail' } } };
+    let res = await post(hw);
+    expect(res.status).toBe(502);
+    expect(res.body.error.code).toBe('PUPIL_FAILED');
+    expect(JSON.stringify(res.body)).not.toContain('internal detail');
+    reply = { status: 400, body: { error: { code: 'BAD_IMAGE', message: 'frame is not a decodable image' } } };
+    res = await post(hw);
+    expect(res.status).toBe(502);
+    expect(res.body.error.code).toBe('PUPIL_FAILED');
+    expect(sidecarLog.warn).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(sidecarLog.warn.mock.calls)).not.toContain('internal detail');
+    expect(JSON.stringify(sidecarLog.warn.mock.calls)).not.toContain(JPEG.toString('base64'));
+  });
+
+  it('an unusable 200 reply is never turned into a detection', async () => {
+    await setup();
+    for (const body of [
+      'not json',
+      { ...DETECTION, detected: 'yes' },
+      { ...DETECTION, detected: 1 },
+      { ...DETECTION, detected: true, center: null },
+      { ...DETECTION, center: { x: 'left', y: 0.5 } },
+    ]) {
+      reply = { status: 200, body };
+      const res = await post(hw);
+      expect(res.status).toBe(502);
+      expect(res.body.error.code).toBe('PUPIL_FAILED');
+      expect(res.body.detected).toBeUndefined();
+    }
+  });
+
+  it('a below-threshold candidate stays detected:false (centre passed on for display only)', async () => {
+    await setup();
+    reply = { status: 200, body: { ...DETECTION, detected: false, confidence: 0.31 } };
+    const res = await post(hw);
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ detected: false, confidence: 0.31 });
+  });
+
+  it('logs the recovery once when the sidecar answers again', async () => {
+    await setup();
+    const goodUrl = ctx.config.SIDECAR_URL;
+    ctx.config.SIDECAR_URL = `http://127.0.0.1:${await closedPort()}`;
+    expect((await post(hw)).status).toBe(503);
+    ctx.config.SIDECAR_URL = goodUrl;
+    expect((await post(hw)).status).toBe(200);
+    expect((await post(hw)).status).toBe(200);
+    expect(sidecarLog.warn).toHaveBeenCalledTimes(1);
+    expect(sidecarLog.info).toHaveBeenCalledTimes(1);
+    expect(sidecarLog.info.mock.calls[0][0]).toMatchObject({ previous: 'unreachable' });
   });
 });
